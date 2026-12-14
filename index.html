@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Room Canvas · 空间画布</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/src/style.css">
+  <script type="importmap">{"imports":{"three":"/vendor/three.module.js","three/addons/":"/vendor/addons/"}}</script>
+  <script type="module" src="/src/main.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="identity">
+        <button id="back" class="square" aria-label="返回全屋" title="返回全屋 · Esc" hidden>
+          <svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+        </button>
+        <div><h1 id="title">空间画布</h1><small id="source">Room Canvas</small></div>
+      </div>
+      <nav class="tabs" aria-label="视角">
+        <button data-mode="plan"><svg viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 12h10M13 3v13M13 9h8"/></svg>平面</button>
+        <button data-mode="model"><svg viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>3D 灰模</button>
+        <button data-mode="real" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 17l6-6 4 4 3-3 5 5"/><circle cx="15" cy="8" r="1"/></svg>3D 实景</button>
+      </nav>
+      <div class="tools">
+        <button id="materials"><svg viewBox="0 0 24 24"><path d="M4 3h13v6H4zM17 6h4v7H11v3m-1 0h2v5h-2z"/></svg>换材</button>
+        <button id="lines"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 5h10a3.5 3.5 0 0 1 0 7H7a3.5 3.5 0 0 0 0 7h10"/></svg>水电</button>
+        <button id="snapshot"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>取景</button>
+      </div>
+    </header>
+    <section class="work">
+      <div class="stage">
+        <div id="view"></div>
+        <div id="plan" hidden></div>
+        <p id="status" role="status">正在加载空间…</p>
+      </div>
+      <aside aria-label="查看工具" inert>
+        <div class="side-head">
+          <h2 id="heading"></h2>
+          <button id="close" class="square" aria-label="收起工具"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </div>
+        <div id="panel"></div>
+      </aside>
+    </section>
+    <footer>
+      <div class="left">
+        <select id="rooms" aria-label="房间"></select>
+        <button id="reduce" title="跟随系统或手动减少动态效果">减少动效</button>
+      </div>
+      <span id="hint"></span>
+      <div class="right">
+        <div id="time" class="tabs" role="group" aria-label="光照">
+          <button data-light="day">白天</button><button data-light="night">夜晚</button>
+        </div>
+        <div id="schemes" class="tabs" role="group" aria-label="材质方案">
+          <button data-scheme="A">方案 A</button><button data-scheme="B">方案 B</button>
+        </div>
+      </div>
+    </footer>
+  </main>
+  <dialog id="picture" aria-label="取景预览">
+    <img alt="当前三维视角">
+    <div><button id="cancel">返回</button><a id="save" download="room-view.png">保存 PNG</a></div>
+  </dialog>
+  <noscript>需要在浏览器中启用 JavaScript。</noscript>
+</body>
+</html>

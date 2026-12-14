@@ -1,0 +1,255 @@
+import { drawPlan } from './plan.js'
+import { createScene } from './scene.js'
+
+const $ = selector => document.querySelector(selector)
+const all = selector => document.querySelectorAll(selector)
+const surfaces = { floor: '地面', wall: '墙面', wood: '木饰面' }
+const kinds = { water: '给水', power: '强电', light: '照明', network: '弱电' }
+const motion = matchMedia('(prefers-reduced-motion: reduce)')
+
+function el(tag, text = '', cls = '') {
+  const item = document.createElement(tag)
+  item.textContent = text
+  if (cls) item.className = cls
+  return item
+}
+function button(text, fn, cls) {
+  const b = el('button', text, cls)
+  b.addEventListener('click', fn)
+  return b
+}
+function pressed(item, value) {
+  item.setAttribute('aria-pressed', String(value))
+}
+function notify(text) {
+  $('#status').textContent = text
+  $('#status').hidden = !text
+}
+function download(project) {
+  const a = el('a')
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }))
+  a.download = 'project.json'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+}
+
+function start({ project, source }) {
+  const panel = $('#panel')
+  const rooms = project.rooms
+  const getRoom = id => rooms.find(r => r.id === id)
+  const base = Object.fromEntries(rooms.map(r => [r.id, r.finishes]))
+  const plans = { A: structuredClone(base), B: structuredClone(base) }
+  let mode = 'real', room = null, route = null, tool = '', scheme = 'A'
+  let lighting = 'day', surface = 'wood', scope = '', reduced = false
+  let scene, canRender = true
+
+  function enter(id) {
+    route = null
+    room = id || null
+    scope = room || ''
+    if (mode === 'plan') tool = room ? 'sheet' : ''
+    else if (tool !== 'finish') tool = ''
+    render()
+  }
+  function home() {
+    mode = 'real'
+    tool = ''
+    enter(null)
+  }
+  function switchMode(next) {
+    tool = ''
+    route = null
+    mode = next
+    if (mode === 'plan') room = null
+    render()
+  }
+  function show(next) {
+    tool = tool === next ? '' : next
+    route = null
+    if (tool === 'finish') {
+      mode = 'real'
+      scope = room || ''
+    } else if (tool === 'lines') {
+      mode = 'model'
+      room = null
+    } else if (mode === 'plan') room = null
+    render()
+  }
+
+  function finishes() {
+    const target = el('select')
+    target.setAttribute('aria-label', '应用范围')
+    target.add(new Option('全屋同步', ''))
+    for (const r of rooms) target.add(new Option('仅' + r.name, r.id))
+    target.value = scope
+    target.onchange = () => { scope = target.value; render() }
+
+    const tabs = el('div', '', 'tabs categories')
+    for (const [id, label] of Object.entries(surfaces)) {
+      const b = button(label, () => { surface = id; render() })
+      b.dataset.surface = id
+      pressed(b, surface === id)
+      tabs.append(b)
+    }
+    const selected = rooms.filter(r => !scope || scope === r.id)
+    const grid = el('div', '', 'samples')
+    for (const m of project.materials.filter(m => m.surface === surface)) {
+      const b = button('', () => {
+        for (const r of selected) plans[scheme][r.id][surface] = m.id
+        render()
+      })
+      b.dataset.material = m.id
+      const swatch = el('i', '', m.pattern || 'plain')
+      swatch.style.backgroundColor = m.color
+      if (m.texture) swatch.style.backgroundImage = 'url("/assets/' + encodeURIComponent(m.texture) + '")'
+      b.append(swatch, el('strong', m.name), el('small', m.color.toUpperCase()))
+      pressed(b, selected.every(r => plans[scheme][r.id][surface] === m.id))
+      grid.append(b)
+    }
+    const save = button('导出方案 ' + scheme, () => {
+      download({ ...project, rooms: rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] })) })
+    }, 'primary')
+    panel.append(target, tabs, grid,
+      button('恢复所选范围的' + surfaces[surface], () => {
+        for (const r of selected) plans[scheme][r.id][surface] = base[r.id][surface]
+        render()
+      }, 'muted'),
+      save, el('p', 'A、B 独立试配。刷新前可导出 JSON，贴图和图纸保留文件名引用。'))
+  }
+
+  function lines() {
+    for (const [key, title] of Object.entries(kinds)) {
+      const list = project.routes.filter(r => r.kind === key)
+      if (!list.length) continue
+      panel.append(el('h3', title))
+      for (const line of list) {
+        const b = button(line.name, () => { route = line.id === route ? null : line.id; render() }, 'line')
+        b.dataset.route = line.id
+        b.dataset.kind = key
+        pressed(b, line.id === route)
+        panel.append(b)
+        if (route === line.id) {
+          const info = el('section', '', 'detail')
+          info.append(el('strong', getRoom(line.room).name), el('p', line.detail))
+          for (const [i, point] of line.points.entries()) {
+            const name = i === 0 ? '起点' : i === line.points.length - 1 ? '终点' : '转折'
+            info.append(el('p', name + '　' + point.map(v => +v.toFixed(3)).join(' / ') + ' m'))
+          }
+          panel.append(info)
+        }
+      }
+    }
+    panel.append(el('p', project.routes.length ? '坐标按 X / 高度 / Z 排列。路径仅供查看。' : '当前项目没有录入线路。'))
+  }
+
+  function sheet() {
+    const data = getRoom(room)
+    panel.append(el('h3', '房间尺寸'), el('p', '宽 ' + data.width + ' m　进深 ' + data.depth + ' m'),
+      el('p', '层高 ' + data.height + ' m　面积 ' + (data.width * data.depth).toFixed(2) + ' m²'))
+    if (data.drawing) {
+      const a = el('a', '打开本地图纸')
+      a.href = '/assets/' + encodeURIComponent(data.drawing)
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+      if (!/\.pdf$/i.test(data.drawing)) {
+        const img = el('img')
+        img.src = a.href
+        img.alt = data.name + '图纸'
+        a.prepend(img)
+      }
+      panel.append(a)
+    }
+    panel.append(button('进入 3D 实景', () => switchMode('real'), 'primary'))
+  }
+
+  function render() {
+    const planar = mode === 'plan'
+    const less = motion.matches || reduced
+    const focused = document.activeElement?.dataset
+    const scroll = panel.scrollTop
+    document.body.classList.toggle('reduce', less)
+    $('#title').textContent = room ? getRoom(room).name : '空间画布'
+    $('#source').textContent = room ? '返回全屋 · Esc' : project.title
+    $('#back').hidden = !room
+    $('#rooms').value = room || ''
+    $('#view').hidden = planar
+    $('#plan').hidden = !planar
+    $('#time').hidden = mode !== 'real'
+    $('#schemes').hidden = mode !== 'real'
+    $('#snapshot').disabled = planar
+    $('#reduce').disabled = motion.matches
+    pressed($('#reduce'), less)
+    pressed($('#materials'), tool === 'finish')
+    pressed($('#lines'), tool === 'lines')
+    for (const b of all('[data-mode]')) pressed(b, b.dataset.mode === mode)
+    for (const b of all('[data-light]')) pressed(b, b.dataset.light === lighting)
+    for (const b of all('[data-scheme]')) pressed(b, b.dataset.scheme === scheme)
+    $('.work').classList.toggle('open', !!tool)
+    $('aside').inert = !tool
+    $('#hint').textContent = planar ? '点房间查看尺寸和图纸' : room ? '拖动环视 · 滚轮变焦 · Esc 返回' :
+      route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · 拖动旋转 · 滚轮缩放'
+    $('#heading').textContent = tool === 'finish' ? '材质搭配' : tool === 'lines' ? '水电追踪' : getRoom(room)?.name || ''
+    panel.replaceChildren()
+    if (tool === 'finish') finishes()
+    if (tool === 'lines') lines()
+    if (tool === 'sheet') sheet()
+    panel.scrollTop = scroll
+    for (const key of ['material', 'surface', 'route']) {
+      if (focused?.[key]) panel.querySelector('[data-' + key + '="' + focused[key] + '"]')?.focus({ preventScroll: true })
+    }
+    if (planar) {
+      drawPlan($('#plan'), project, enter, room)
+      return
+    }
+    if (!canRender) return switchMode('plan')
+    if (!scene) {
+      try {
+        scene = createScene($('#view'), project, { onRoom: enter, onError: notify })
+      } catch {
+        canRender = false
+        notify('当前浏览器无法启动三维视图，请检查 WebGL 2。平面仍可用。')
+        return switchMode('plan')
+      }
+    }
+    scene.update({ mode, room, lighting, finishes: plans[scheme], route, reduced: less })
+  }
+
+  $('#rooms').add(new Option('全屋视角', ''))
+  for (const r of rooms) $('#rooms').add(new Option(r.name, r.id))
+  $('#rooms').onchange = e => enter(e.target.value)
+  $('#back').onclick = home
+  $('#materials').onclick = () => show('finish')
+  $('#lines').onclick = () => show('lines')
+  $('#close').onclick = () => show('')
+  $('#reduce').onclick = () => { reduced = !reduced; render() }
+  for (const b of all('[data-mode]')) b.onclick = () => switchMode(b.dataset.mode)
+  for (const b of all('[data-light]')) b.onclick = () => { lighting = b.dataset.light; render() }
+  for (const b of all('[data-scheme]')) b.onclick = () => { scheme = b.dataset.scheme; render() }
+  const picture = $('#picture')
+  $('#snapshot').onclick = () => {
+    try {
+      $('#save').href = $('#picture img').src = scene.snapshot()
+      picture.showModal()
+    } catch { notify('暂时无法取景，请等待画面就绪再试。') }
+  }
+  $('#cancel').onclick = () => picture.close()
+  picture.onclose = () => {
+    $('#picture img').removeAttribute('src')
+    $('#save').removeAttribute('href')
+  }
+  window.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open) return
+    if (room) home()
+    else if (tool) show('')
+  })
+  motion.addEventListener('change', render)
+  window.addEventListener('pagehide', e => { if (!e.persisted) scene?.dispose() })
+  document.body.dataset.source = source
+  notify('')
+  render()
+}
+
+fetch('/api/project').then(r => {
+  if (!r.ok) throw Error()
+  return r.json()
+}).then(start).catch(() => notify('空间加载失败，请运行 npm run check 检查本地数据。'))

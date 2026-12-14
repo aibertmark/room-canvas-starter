@@ -1,0 +1,61 @@
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+
+// Read the index, including any files added with git add --force.
+const allowed = new Set([
+  '.gitignore',
+  'AGENTS.md',
+  'README.md',
+  'docs/ARCHITECTURE.md',
+  'docs/DATA.md',
+  'example/project.json',
+  'index.html',
+  'package-lock.json',
+  'package.json',
+  'scripts/check-public.mjs',
+  'server.mjs',
+  'src/furnish.js',
+  'src/main.js',
+  'src/plan.js',
+  'src/scene.js',
+  'src/style.css',
+  'src/surfaces.js',
+  'src/validate.js',
+  'tests/server.test.mjs',
+  'tests/validate.test.mjs'
+])
+const exampleHash = '4733fd8bacf2364595f96a6d9ea9fcab4ac152776c4a7f62df75555be420bfd4'
+const git = (...args) => execFileSync('git', args, { maxBuffer: 1024 * 1024 * 4 })
+const entries = git('ls-files', '--stage', '-z').toString('utf8').split('\0').filter(Boolean)
+let unsafe = 0
+for (const entry of entries) {
+  const match = /^100644 ([a-f0-9]+) 0\t(.+)$/.exec(entry)
+  if (!match || !allowed.delete(match[2])) {
+    unsafe++
+    continue
+  }
+  const [, oid, name] = match
+  const size = Number(git('cat-file', '-s', oid))
+  if (size > 192 * 1024) { unsafe++; continue }
+  const bytes = git('cat-file', 'blob', oid)
+  const text = bytes.toString('utf8')
+  const risk = [
+    /\x00|\ufffd/,
+    /(?:^|\s|["'\x60])(?:\/(?:Users|home)\/|[a-z]:[\\/]|file:\/\/)/im,
+    /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i,
+    /https?:\/\/(?:drive|docs)\.google\.com/i,
+    /(?:github_pat_|gh[pousr]_|sk-)[\w-]{15,}/,
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+  ].some(rule => rule.test(text))
+  const changed = name === 'example/project.json' && createHash('sha256').update(bytes).digest('hex') !== exampleHash
+  if (risk || changed) {
+    console.error(name, changed ? '示例与公开版本不一致' : '可能包含个人资料或密钥')
+    unsafe++
+  }
+}
+if (unsafe || allowed.size) {
+  console.error('发布检查未通过。异常项', unsafe, '缺失项', allowed.size)
+  process.exitCode = 1
+} else {
+  console.log('暂存文件通过清单检查。请继续人工复核代码、示例与提交身份。')
+}

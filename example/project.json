@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "title": "四格小屋 · 虚构示例",
+  "rooms": [
+    {
+      "id": "lounge",
+      "name": "会客区",
+      "kind": "lounge",
+      "x": 0, "z": 0, "width": 4.8, "depth": 4.1, "height": 2.8,
+      "finishes": { "floor": "honey", "wall": "almond", "wood": "cocoa" }
+    },
+    {
+      "id": "sleep",
+      "name": "休息间",
+      "kind": "sleep",
+      "x": 4.8, "z": 0, "width": 3.4, "depth": 4.1, "height": 2.8,
+      "finishes": { "floor": "linen", "wall": "lilac", "wood": "birch" }
+    },
+    {
+      "id": "dining",
+      "name": "用餐区",
+      "kind": "dining",
+      "x": 0, "z": 4.1, "width": 4.8, "depth": 3.2, "height": 2.8,
+      "finishes": { "floor": "pebble", "wall": "sage", "wood": "birch" }
+    },
+    {
+      "id": "work",
+      "name": "创作间",
+      "kind": "work",
+      "x": 4.8, "z": 4.1, "width": 3.4, "depth": 3.2, "height": 2.8,
+      "finishes": { "floor": "honey", "wall": "mist", "wood": "ink" }
+    }
+  ],
+  "materials": [
+    { "id": "honey", "name": "蜜糖木纹", "surface": "floor", "color": "#c89d71", "pattern": "oak" },
+    { "id": "linen", "name": "亚麻木纹", "surface": "floor", "color": "#dac8ab", "pattern": "oak" },
+    { "id": "pebble", "name": "卵石灰", "surface": "floor", "color": "#bdbbb2", "pattern": "stone" },
+    { "id": "almond", "name": "杏仁白", "surface": "wall", "color": "#eee6d9", "pattern": "plain" },
+    { "id": "lilac", "name": "淡丁香", "surface": "wall", "color": "#e1dbeb", "pattern": "plain" },
+    { "id": "sage", "name": "鼠尾草", "surface": "wall", "color": "#d3dfce", "pattern": "plain" },
+    { "id": "mist", "name": "雾蓝", "surface": "wall", "color": "#cedee6", "pattern": "plain" },
+    { "id": "cocoa", "name": "可可棕", "surface": "wood", "color": "#805c46", "pattern": "oak" },
+    { "id": "birch", "name": "浅桦木", "surface": "wood", "color": "#d6b58c", "pattern": "oak" },
+    { "id": "ink", "name": "墨蓝", "surface": "wood", "color": "#455666", "pattern": "plain" }
+  ],
+  "routes": [
+    {
+      "id": "water-demo",
+      "name": "用水示例",
+      "kind": "water",
+      "room": "dining",
+      "detail": "沿用餐区边缘转向的虚构折线，仅用于演示路径选择。",
+      "points": [[0.4, 0.6, 4.6], [0.4, 0.6, 6.9], [2.4, 0.6, 6.9], [2.4, 1.1, 6.9]]
+    },
+    {
+      "id": "power-demo",
+      "name": "供电示例",
+      "kind": "power",
+      "room": "lounge",
+      "detail": "会客区虚构折线，用于观察不同高度的路径。",
+      "points": [[0.4, 1.8, 0.4], [0.4, 0.5, 0.4], [4.1, 0.5, 0.4], [4.1, 0.5, 2.1]]
+    },
+    {
+      "id": "light-demo",
+      "name": "照明示例",
+      "kind": "light",
+      "room": "sleep",
+      "detail": "从休息间一侧延伸到中央的虚构折线。",
+      "points": [[5.2, 1.5, 3.7], [5.2, 2.5, 3.7], [6.5, 2.5, 3.7], [6.5, 2.5, 2.1]]
+    },
+    {
+      "id": "network-demo",
+      "name": "网络示例",
+      "kind": "network",
+      "room": "work",
+      "detail": "沿创作间两侧延伸的虚构折线，仅用于演示路径追踪。",
+      "points": [[5.2, 0.7, 4.5], [7.8, 0.7, 4.5], [7.8, 0.7, 6.5], [7.8, 1.4, 6.5]]
+    }
+  ]
+}

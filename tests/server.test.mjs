@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { get } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { createViewer, loadProject } from '../server.mjs'
+
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+
+async function workspace(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'viewer-test-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return realpath(dir)
+}
+
+async function writeProject(root, source) {
+  const dir = join(root, source)
+  const project = {
+    version: 1,
+    title: source === 'private' ? '本地测试' : '示例测试',
+    rooms: [{
+      id: 'box', name: '方格', kind: 'empty', x: 0, z: 0, width: 4, depth: 4, height: 3,
+      finishes: { floor: 'sand', wall: 'cloud', wood: 'bark' }, drawing: source + '-plan.png'
+    }],
+    materials: [
+      { id: 'sand', name: '沙色', surface: 'floor', color: '#deb987', texture: 'grain.png' },
+      { id: 'cloud', name: '云白', surface: 'wall', color: '#eeeeee' },
+      { id: 'bark', name: '树皮', surface: 'wood', color: '#704028' }
+    ],
+    routes: []
+  }
+  await mkdir(join(dir, 'assets'), { recursive: true })
+  await Promise.all([
+    writeFile(join(dir, 'project.json'), JSON.stringify(project)),
+    ...['grain.png', project.rooms[0].drawing, 'unused.png'].map(file => writeFile(join(dir, 'assets', file), pixel))
+  ])
+  return project
+}
+
+test('缺少个人项目时读取示例，有个人项目时可显式切回示例', async t => {
+  const root = await workspace(t)
+  const example = await writeProject(root, 'example')
+  await mkdir(join(root, 'private'))
+  async function check(options, source, expected) {
+    const data = await loadProject({ root, ...options })
+    assert.equal(data.source, source)
+    assert.deepEqual(data.project, expected)
+    assert.ok(data.assets)
+  }
+  await check({}, 'example', example)
+  const personal = await writeProject(root, 'private')
+  await check({}, 'private', personal)
+  await check({ example: true }, 'example', example)
+})
+
+test('个人项目语法或结构无效时拒绝加载，不自动改用示例', async t => {
+  const root = await workspace(t)
+  const example = await writeProject(root, 'example')
+  const personal = await writeProject(root, 'private')
+  for (const invalid of ['{', JSON.stringify({ ...personal, rooms: [] })]) {
+    await writeFile(join(root, 'private', 'project.json'), invalid)
+    await assert.rejects(loadProject({ root }))
+    assert.deepEqual((await loadProject({ root, example: true })).project, example)
+  }
+})
+
+for (const name of ['grain.png', 'private-plan.png']) {
+  test('缺少引用的素材时拒绝启动，包括示例目录存在同名文件的情况 ' + name, async t => {
+    const root = await workspace(t)
+    await Promise.all([writeProject(root, 'example'), writeProject(root, 'private')])
+    await rm(join(root, 'private', 'assets', name))
+    await assert.rejects(loadProject({ root }))
+    await assert.rejects(createViewer({ root }))
+  })
+}
+
+for (const [part, type] of [['', 'dir'], ['project.json', 'file'], ['assets', 'dir'], ['assets/grain.png', 'file']]) {
+  test('拒绝符号链接 private/' + part, async t => {
+    const root = await workspace(t)
+    await Promise.all([writeProject(root, 'example'), writeProject(root, 'private')])
+    const path = join(root, 'private', part)
+    const target = join(root, 'target')
+    await rename(path, target)
+    try {
+      await symlink(target, path, type)
+    } catch (error) {
+      if (process.platform === 'win32' && error.code === 'EPERM') return t.skip('当前环境无法创建符号链接')
+      throw error
+    }
+    await assert.rejects(loadProject({ root }))
+  })
+}
+
+async function serve(t, root, example = false) {
+  const server = await createViewer({ root, example })
+  assert.equal(server.listening, false)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  function read(path, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const req = get({ hostname: '127.0.0.1', port, path, headers, agent: false }, res => {
+        const chunks = []
+        res.on('data', chunk => chunks.push(chunk))
+        res.on('error', reject)
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
+      })
+      req.setTimeout(5000, () => req.destroy(new Error('本地请求超时')))
+      req.on('error', reject)
+    })
+  }
+  return { port, read }
+}
+
+for (const source of ['private', 'example']) {
+  test('只公开当前项目与清单内的素材 ' + source, async t => {
+    const root = await workspace(t)
+    const other = source === 'example' ? 'private' : 'example'
+    const [project] = await Promise.all([writeProject(root, source), writeProject(root, other)])
+    const { read } = await serve(t, root, source === 'example')
+    const api = await read('/api/project')
+    assert.equal(api.status, 200)
+    assert.deepEqual(JSON.parse(api.body.toString()), { project, source })
+    assert.equal(api.headers['access-control-allow-origin'], undefined)
+    for (const file of ['grain.png', project.rooms[0].drawing]) {
+      const result = await read('/assets/' + file)
+      assert.equal(result.status, 200)
+      assert.deepEqual(result.body, pixel)
+      assert.equal(result.headers['access-control-allow-origin'], undefined)
+    }
+    for (const path of ['/private/project.json', '/example/project.json', '/private/assets/grain.png',
+      '/assets/unused.png', '/assets/' + other + '-plan.png']) {
+      assert.equal((await read(path)).status, 404, path)
+    }
+  })
+}
+
+test('仅接受带本机监听端口的 Host 和同源或无 Origin 的请求', async t => {
+  const root = await workspace(t)
+  await writeProject(root, 'example')
+  const { read, port } = await serve(t, root)
+  const origin = 'http://127.0.0.1:' + port
+  for (const path of ['/api/project', '/assets/grain.png']) {
+    for (const headers of [{}, { Origin: origin }]) {
+      const result = await read(path, headers)
+      assert.equal(result.status, 200)
+      assert.equal(result.headers['access-control-allow-origin'], undefined)
+    }
+    for (const headers of [
+      { Host: 'localhost:' + port }, { Host: '127.0.0.1' }, { Host: '127.0.0.1:' + (port === 8080 ? 8081 : 8080) },
+      { Origin: 'null' }, { Origin: 'http://localhost:' + port }, { Origin: 'https://127.0.0.1:' + port }
+    ]) {
+      const result = await read(path, headers)
+      assert.ok(result.status >= 400 && result.status < 500, path + ' 应拒绝非本机来源')
+      assert.equal(result.headers['access-control-allow-origin'], undefined)
+    }
+  }
+})

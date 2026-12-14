@@ -1,0 +1,29 @@
+# Publish code and the synthetic fixture only.
+*
+!/.gitignore
+!/README.md
+!/AGENTS.md
+!/package.json
+!/package-lock.json
+!/server.mjs
+!/index.html
+!/src/
+!/src/*.js
+!/src/*.css
+!/tests/
+!/tests/*.test.mjs
+!/scripts/
+!/scripts/check-public.mjs
+!/docs/
+!/docs/*.md
+!/example/
+!/example/project.json
+
+# Keep local inputs and generated outputs outside the index.
+/private/
+/node_modules/
+/output/
+.env*
+*.local.*
+*.log
+.DS_Store
