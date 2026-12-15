@@ -1,3 +1,5 @@
+import { collectCadSchedules, generateCadDxf, generateCadSvg } from './cad.js'
+import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrate.js'
 import { createEditor } from './editor.js'
 import { decomposeDefaultFurniture } from './furnish.js'
 import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel } from './geometry.js'
@@ -107,6 +109,23 @@ function start({ project, source }) {
     resolution: (project.render?.resolution || [1280, 720]).join('x'),
     samples: Number(project.render?.samples || 64),
     denoise: project.render?.denoise !== false
+  }
+  const calState = {
+    overall: { width: '', depth: '' },
+    floors: {},
+    rooms: {},
+    filterLevel: '',
+    syncGlobalAxes: true,
+    recomputeMep: true,
+    conflictPolicy: 'strict',
+    preview: null
+  }
+  const cadOpts = {
+    sheet: 'all',
+    level: '',
+    paperScale: 50,
+    wallThicknessMm: 180,
+    theme: 'light'
   }
 
   function distinctLevels() {
@@ -225,7 +244,7 @@ function start({ project, source }) {
       return notify('请先在平面底图上画出至少 1 个房间，再切回 3D 视图。')
     }
     if (tool === 'edit') editor.reset()
-    if (tool === 'lines' || tool === 'furniture') {
+    if (tool === 'lines' || tool === 'furniture' || tool === 'calibrate' || tool === 'cad') {
       mode = next
       if (mode === 'plan') {
         if (tool === 'furniture') {
@@ -1494,6 +1513,341 @@ function start({ project, source }) {
     panel.append(el('p', '说明：蓝=给水(走顶下返)、橙=强电(走地上返)、黄=照明(走顶+门旁1.3m开关)、绿=弱电(错槽48cm+吸顶AP)；支持跨层立管垂直对齐核验（施工前请水电工程师复核负荷与管径）。'))
   }
 
+  function downloadText(filename, content, mimeType) {
+    const a = el('a')
+    a.href = URL.createObjectURL(new Blob([content], { type: mimeType }))
+    a.download = filename
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+  }
+
+  function calibratePanel() {
+    const info = inspectProjectDimensions(project)
+    const buildSpec = () => ({
+      overall: { width: calState.overall.width, depth: calState.overall.depth },
+      floors: calState.floors,
+      rooms: calState.rooms,
+      syncGlobalAxes: calState.syncGlobalAxes,
+      recomputeMep: calState.recomputeMep,
+      conflictPolicy: calState.conflictPolicy
+    })
+    const runPreview = () => {
+      calState.preview = calibrateProjectDimensions(project, buildSpec())
+      if (calState.preview.conflicts.length) {
+        notify(`检测到 ${calState.preview.conflicts.length} 处尺寸逻辑冲突，请查看下方红色提示。`, true)
+      } else if (calState.preview.validationError) {
+        notify('校正预演校验未通过：' + calState.preview.validationError, true)
+      } else {
+        notify(`联动校正预演通过：影响 ${calState.preview.changedCount} 个房间，全屋无重叠、逻辑自洽。`)
+      }
+      render()
+    }
+
+    // 1. 整体布局总尺寸
+    const ovBox = el('section', '', 'detail edit-form')
+    ovBox.append(el('small', `当前设计图整体轮廓：总宽 ${info.overall.width} m × 总深 ${info.overall.depth} m · 总面积 ${info.overall.totalArea} m²`))
+    const ovInputs = el('div', '', 'cal-inputs')
+    const mkCalInput = (label, placeholder, val, onChg) => {
+      const wrap = el('label', label)
+      const inp = el('input')
+      inp.type = 'number'; inp.step = '0.01'; inp.min = '0.5'; inp.max = '100'
+      inp.placeholder = placeholder
+      inp.value = val ?? ''
+      inp.oninput = () => { onChg(inp.value); calState.preview = null }
+      wrap.append(inp)
+      return wrap
+    }
+    ovInputs.append(
+      mkCalInput('整体实测总宽(m)', String(info.overall.width), calState.overall.width, v => { calState.overall.width = v }),
+      mkCalInput('整体实测总深(m)', String(info.overall.depth), calState.overall.depth, v => { calState.overall.depth = v })
+    )
+    ovBox.append(ovInputs)
+    panel.append(el('h3', '一、整体布局实测尺寸（可留空仅改局部）'), ovBox)
+
+    // 2. 各楼层净高与总尺寸
+    if (info.floors.length) {
+      const flBox = el('section', '', 'detail edit-form')
+      for (const fl of info.floors) {
+        const key = String(fl.level)
+        if (!calState.floors[key]) calState.floors[key] = { width: '', depth: '', height: '' }
+        const fRow = el('div', '', 'cal-room' + ((calState.floors[key].width || calState.floors[key].depth || calState.floors[key].height) ? ' dirty' : ''))
+        const hd = el('header')
+        hd.append(el('strong', `${fl.label}（${fl.roomCount}间 · ${fl.area}m²）`), el('small', `现 ${fl.width}×${fl.depth}×高${fl.height}m`))
+        const ins = el('div', '', 'cal-inputs')
+        ins.append(
+          mkCalInput('层总宽(m)', String(fl.width), calState.floors[key].width, v => { calState.floors[key].width = v }),
+          mkCalInput('层总深(m)', String(fl.depth), calState.floors[key].depth, v => { calState.floors[key].depth = v }),
+          mkCalInput('层净高(m)', String(fl.height), calState.floors[key].height, v => { calState.floors[key].height = v })
+        )
+        fRow.append(hd, ins)
+        flBox.append(fRow)
+      }
+      panel.append(el('h3', '二、各楼层净高与外廓实测（自动联动上下标高）'), flBox)
+    }
+
+    // 3. 局部空间（单房间）长宽高测绘录入
+    const lvFilter = el('select')
+    lvFilter.setAttribute('aria-label', '按楼层筛选校尺房间')
+    lvFilter.add(new Option('全部楼层房间（' + info.rooms.length + '）', ''))
+    for (const fl of info.floors) lvFilter.add(new Option(`${fl.label}（${fl.roomCount} 间）`, String(fl.level)))
+    lvFilter.value = calState.filterLevel
+    lvFilter.onchange = () => { calState.filterLevel = lvFilter.value; render() }
+
+    const rmList = el('section', '', 'detail edit-form')
+    rmList.append(lvFilter)
+    const shownRooms = calState.filterLevel === ''
+      ? info.rooms
+      : info.rooms.filter(r => String(r.level) === calState.filterLevel)
+    for (const r of shownRooms) {
+      if (!calState.rooms[r.id]) calState.rooms[r.id] = { width: '', depth: '', height: '' }
+      const rs = calState.rooms[r.id]
+      const dirty = Boolean(rs.width || rs.depth || rs.height)
+      const card = el('div', '', 'cal-room' + (dirty ? ' dirty' : ''))
+      const hd = el('header')
+      hd.append(el('strong', `[${r.levelLabel}] ${r.name}`), el('small', `现 ${r.width}×${r.depth}×${r.height}m · ${r.area}m²`))
+      const ins = el('div', '', 'cal-inputs')
+      ins.append(
+        mkCalInput('实测宽 W(m)', String(r.width), rs.width, v => { rs.width = v }),
+        mkCalInput('实测深 D(m)', String(r.depth), rs.depth, v => { rs.depth = v }),
+        mkCalInput('实测高 H(m)', String(r.height), rs.height, v => { rs.height = v })
+      )
+      card.append(hd, ins)
+      rmList.append(card)
+    }
+    panel.append(el('h3', '三、各局部房间测绘尺寸（手工输入真实值）'), rmList)
+
+    // 4. 联动校正规则与冲突处理策略
+    const optBox = el('section', '', 'detail edit-form')
+    const mkCheck = (text, checked, onChg) => {
+      const lbl = el('label', '', 'cal-check')
+      const cb = el('input')
+      cb.type = 'checkbox'; cb.checked = checked
+      cb.onchange = () => { onChg(cb.checked); calState.preview = null }
+      lbl.append(cb, document.createTextNode(text))
+      return lbl
+    }
+    const polSel = el('select')
+    polSel.add(new Option('严格拦截逻辑冲突（推荐：发现局部之和与总长矛盾时提示核对）', 'strict'))
+    polSel.add(new Option('以局部房间实测为准（自动顺延相邻房间并更新整体总长）', 'prefer-local'))
+    polSel.add(new Option('以整体总尺寸为准（局部比例自动归位贴合外廓）', 'prefer-overall'))
+    polSel.value = calState.conflictPolicy
+    polSel.onchange = () => { calState.conflictPolicy = polSel.value; calState.preview = null }
+
+    optBox.append(
+      mkCheck('全楼轴线联动校正（保持各层外墙与垂直管井上下对齐）', calState.syncGlobalAxes, v => { calState.syncGlobalAxes = v }),
+      mkCheck('校正后自动按新尺寸重算全屋水电管路', calState.recomputeMep, v => { calState.recomputeMep = v }),
+      el('small', '多约束冲突处理策略'), polSel,
+      button('预演并校验整体联动校正效果', runPreview, 'muted full')
+    )
+    panel.append(el('h3', '四、联动校正规则与预演校验'), optBox)
+
+    // 5. 预演报告 + 一键应用保存
+    if (calState.preview) {
+      const pr = calState.preview
+      const rep = el('section', '', 'detail edit-form')
+      if (pr.conflicts.length) {
+        const box = el('div', '', 'cal-conflict')
+        box.append(el('strong', `发现 ${pr.conflicts.length} 处尺寸逻辑矛盾：`))
+        for (const msg of pr.conflicts) box.append(el('p', '• ' + msg))
+        rep.append(box)
+      }
+      if (pr.validationError) {
+        const box = el('div', '', 'cal-conflict')
+        box.append(el('strong', '结构校验未通过：'), el('p', pr.validationError))
+        rep.append(box)
+      }
+      if (pr.ok) {
+        const box = el('div', '', 'cal-ok')
+        box.append(
+          el('strong', `✓ 全屋联动校验通过（同步校正 ${pr.changedCount} 个空间，0 重叠、门窗/标高/水电全部自洽）`),
+          el('p', `整体轮廓：${pr.before.overall.width}×${pr.before.overall.depth}m → ${pr.after.overall.width}×${pr.after.overall.depth}m · 总面积 ${pr.before.overall.totalArea} → ${pr.after.overall.totalArea} m²`)
+        )
+        rep.append(box)
+      }
+      const changed = pr.diffs.filter(d => d.changed)
+      if (changed.length) {
+        const list = el('div', '', 'cal-diff')
+        for (const d of changed) {
+          const row = el('div', '', 'cal-diff-row')
+          row.append(
+            el('span', `[${d.levelLabel}] ${d.name}`),
+            el('span', `${d.oldWidth}×${d.oldDepth}×${d.oldHeight} → ${d.newWidth}×${d.newDepth}×${d.newHeight}m`)
+          )
+          list.append(row)
+        }
+        rep.append(el('small', `受联动影响的房间对照（共 ${changed.length} 间）：`), list)
+      }
+      panel.append(rep)
+    }
+
+    const applyBtn = button('应用尺寸校正并保存到本地项目', async () => {
+      const res = calibrateProjectDimensions(project, buildSpec())
+      calState.preview = res
+      if (!res.ok) {
+        notify(res.validationError || res.conflicts[0] || '存在尺寸冲突，请先查看下方提示。', true)
+        render()
+        return
+      }
+      if (!res.changedCount) {
+        notify('未检测到需要修改的尺寸，请先在上方输入至少一项实际测绘值。')
+        return
+      }
+      // 保留当前材质方案
+      const nextProj = {
+        ...res.project,
+        rooms: res.project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes }))
+      }
+      const ok = await persistProject(nextProj)
+      if (!ok) return
+      project = nextProj
+      base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
+      plans.A = structuredClone(base)
+      plans.B = structuredClone(base)
+      calState.overall = { width: '', depth: '' }
+      calState.floors = {}
+      calState.rooms = {}
+      calState.preview = null
+      syncRoomCatalog()
+      notify(`已完成全屋联动校正（同步更新 ${res.changedCount} 个空间、门窗、标高与水电管路）并保存备份！`)
+      rebuildSceneNow()
+    }, 'primary')
+
+    const clearBtn = button('清空全部实测输入', () => {
+      calState.overall = { width: '', depth: '' }
+      calState.floors = {}
+      calState.rooms = {}
+      calState.preview = null
+      render()
+    }, 'muted full')
+
+    panel.append(applyBtn, clearBtn,
+      el('p', '说明：系统基于建筑轴线单调保序算法联动校正——修改任意单间长宽时，会自动顺移相邻共享墙并同步上下层外墙、门窗洞口、家具坐标、标高与水电走线，杜绝房间重叠或错位。保存前会自动在 private/.backups 备份原方案。'))
+  }
+
+  function currentCadOptions() {
+    return {
+      sheet: cadOpts.sheet,
+      level: cadOpts.level === '' ? null : Number(cadOpts.level),
+      paperScale: Number(cadOpts.paperScale || 50),
+      wallThicknessMm: Number(cadOpts.wallThicknessMm || 180),
+      theme: cadOpts.theme
+    }
+  }
+
+  function cadExportFileTag(opts) {
+    const lvTag = opts.level == null ? 'all' : formatLevel(opts.level)
+    return `room-canvas-${opts.sheet}-${lvTag}`
+  }
+
+  function openCadPreview() {
+    const opts = currentCadOptions()
+    const svg = generateCadSvg(project, opts)
+    const dlg = $('#cad-dialog')
+    const canvas = $('#cad-canvas')
+    $('#cad-dialog-title').textContent = `${project.title} · CAD 施工图预览（比例 1:${opts.paperScale} · 单位 mm）`
+    canvas.innerHTML = svg
+    const svgEl = canvas.querySelector('svg')
+    const zoomIn = $('#cad-zoom')
+    zoomIn.value = '100'
+    if (svgEl) svgEl.style.width = '100%'
+    zoomIn.oninput = () => {
+      if (svgEl) svgEl.style.width = zoomIn.value + '%'
+    }
+    $('#cad-dl-dxf').onclick = () => {
+      const dxf = generateCadDxf(project, opts)
+      downloadText(cadExportFileTag(opts) + '.dxf', dxf, 'application/dxf')
+      notify('已导出标准 AutoCAD 施工图 (.dxf)，可用 AutoCAD / 天正 / 中望 / LibreCAD 直接打开。')
+    }
+    $('#cad-dl-svg').onclick = () => {
+      downloadText(cadExportFileTag(opts) + '.svg', svg, 'image/svg+xml;charset=utf-8')
+      notify('已导出高清矢量施工图纸 (.svg)。')
+    }
+    $('#cad-print').onclick = () => window.print()
+    $('#cad-close').onclick = () => dlg.close()
+    dlg.showModal()
+  }
+
+  function cadPanel() {
+    const opts = currentCadOptions()
+    const sched = collectCadSchedules(project, { level: opts.level })
+
+    const form = el('section', '', 'detail edit-form')
+    const sheetSel = el('select')
+    for (const [k, label] of [
+      ['all', '全套施工图合集（建施尺寸+家具布置+水电+总表）'],
+      ['arch', '01 建筑平面尺寸与墙体定位图（含轴网与毫米尺寸链）'],
+      ['furn', '02 平面家具布置图（含独立家具与默认软装轮廓）'],
+      ['mep', '03 给排水与强弱电综合水电施工图（含回路表与图例）'],
+      ['combined', '单图四专业叠加总图（墙体+尺寸+家具+水电）']
+    ]) sheetSel.add(new Option(label, k))
+    sheetSel.value = cadOpts.sheet
+    sheetSel.onchange = () => { cadOpts.sheet = sheetSel.value; render() }
+
+    const lvSel = el('select')
+    lvSel.add(new Option('全部楼层排布在同一套图纸', ''))
+    for (const lv of distinctLevels()) lvSel.add(new Option(`仅导出 ${formatLevel(lv)}`, String(lv)))
+    lvSel.value = cadOpts.level
+    lvSel.onchange = () => { cadOpts.level = lvSel.value; render() }
+
+    const scaleSel = el('select')
+    scaleSel.add(new Option('1:50（家装精装施工图推荐）', '50'))
+    scaleSel.add(new Option('1:100（全屋总平/建筑概览）', '100'))
+    scaleSel.value = String(cadOpts.paperScale)
+    scaleSel.onchange = () => { cadOpts.paperScale = Number(scaleSel.value) }
+
+    const wallSel = el('select')
+    for (const w of [120, 180, 200, 240]) wallSel.add(new Option(`${w} mm 双线墙体`, String(w)))
+    wallSel.value = String(cadOpts.wallThicknessMm)
+    wallSel.onchange = () => { cadOpts.wallThicknessMm = Number(wallSel.value) }
+
+    const themeSel = el('select')
+    themeSel.add(new Option('白底黑线工程图（适合直接打印 / 导出 PDF）', 'light'))
+    themeSel.add(new Option('经典深蓝建筑工程蓝图', 'blueprint'))
+    themeSel.value = cadOpts.theme
+    themeSel.onchange = () => { cadOpts.theme = themeSel.value }
+
+    form.append(
+      el('small', '施工图专业与图集'), sheetSel,
+      el('small', '导出楼层范围'), lvSel,
+      el('small', '图签标注比例与双线墙厚'), scaleSel, wallSel,
+      el('small', '预览与打印配色风格'), themeSel
+    )
+    panel.append(el('h3', 'CAD 施工图配置（标准毫米制）'), form)
+
+    const previewBtn = button('全屏预览矢量施工图 / 打印 PDF', openCadPreview, 'primary')
+    const dxfBtn = button('一键导出标准 AutoCAD 施工图 (.dxf)', () => {
+      try {
+        const dxf = generateCadDxf(project, currentCadOptions())
+        downloadText(cadExportFileTag(currentCadOptions()) + '.dxf', dxf, 'application/dxf')
+        notify('已生成并下载标准 AutoCAD R12 毫米级施工图 (.dxf)，含 13 个建筑与水电标准图层！')
+      } catch (err) {
+        notify(err.message || '导出 DXF 失败。', true)
+      }
+    }, 'muted full')
+    const svgBtn = button('下载高清矢量施工蓝图 (.svg)', () => {
+      const svg = generateCadSvg(project, currentCadOptions())
+      downloadText(cadExportFileTag(currentCadOptions()) + '.svg', svg, 'image/svg+xml;charset=utf-8')
+      notify('已下载高清矢量施工图 (.svg)。')
+    }, 'muted full')
+    panel.append(previewBtn, dxfBtn, svgBtn)
+
+    // 施工统计摘要（房间面积、门窗、水电回路）
+    const statBox = el('section', '', 'detail edit-form')
+    statBox.append(
+      el('strong', `本次施工图包含：${sched.rooms.length} 个空间 · ${sched.totalArea} m² · ${sched.openings.reduce((s, o) => s + o.count, 0)} 樘门窗 · ${sched.mep.length} 路水电`),
+      el('small', '标准 CAD 图层：A-WALL(双线墙) · A-DOOR(门弧) · A-WIND(窗) · A-GRID(轴网) · A-DIMS(毫米尺寸链) · A-FURN(家具) · M-WATER(给水) · E-POWER(强电) · E-LIGHT(照明) · E-NET(弱电) · A-TITLE(图框图签)')
+    )
+    const mepList = el('div', '', 'cad-sched')
+    for (const m of sched.mep) {
+      const row = el('div', '', 'cad-sched-row')
+      row.append(el('span', `${m.index}. ${m.name}`), el('span', `${m.lengthM} m`))
+      mepList.append(row)
+    }
+    statBox.append(el('small', `水电施工回路明细（共 ${sched.mep.length} 路，总估长 ${sched.mep.reduce((s, m) => s + m.lengthM, 0).toFixed(1)} m）：`), mepList)
+    panel.append(el('h3', '施工明细与水电回路统计'), statBox,
+      el('p', '提示：导出的 .dxf 采用通用 AutoCAD R12 (AC1009) 毫米标准，可直接用 AutoCAD、天正建筑、中望 CAD、LibreCAD 或 SketchUp 打开继续深化出图。'))
+  }
+
   function sheet() {
     const data = getRoom(room)
     if (!data) return
@@ -1588,9 +1942,11 @@ function start({ project, source }) {
     $('#reduce').disabled = motion.matches
     pressed($('#reduce'), less)
     pressed($('#edit'), tool === 'edit')
+    pressed($('#calibrate'), tool === 'calibrate')
     pressed($('#materials'), tool === 'finish')
     pressed($('#furniture'), tool === 'furniture')
     pressed($('#lines'), tool === 'lines')
+    pressed($('#cad'), tool === 'cad')
     pressed($('#blender'), tool === 'blender')
     pressed($('#render'), tool === 'render')
     for (const b of all('[data-mode]')) pressed(b, b.dataset.mode === mode)
@@ -1604,12 +1960,16 @@ function start({ project, source }) {
       planar ? '点房间查看尺寸和图纸' : room ? '拖动环视 · 滚轮变焦 · Esc 返回' :
       route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · 拖动旋转 · 滚轮缩放'
     $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
+      tool === 'calibrate' ? '测绘尺寸联动校正' :
+      tool === 'cad' ? 'CAD 施工图中心（含水电）' :
       tool === 'blender' ? 'Blender 3D 建模与 MCP' :
       tool === 'render' ? '渲染中心与效果图画廊' :
       tool === 'furniture' ? '软装家具与 3D 模型' :
       tool === 'finish' ? '材质与墙面配色' : tool === 'lines' ? '水电三维管路示意' : getRoom(room)?.name || ''
     panel.replaceChildren()
     if (tool === 'edit') editor.renderPanel(panel)
+    if (tool === 'calibrate') calibratePanel()
+    if (tool === 'cad') cadPanel()
     if (tool === 'blender') blenderPanel()
     if (tool === 'render') renderPanel()
     if (tool === 'finish') finishes()
@@ -1653,9 +2013,11 @@ function start({ project, source }) {
   $('#rooms').onchange = e => enter(e.target.value)
   $('#back').onclick = home
   $('#edit').onclick = () => show('edit')
+  $('#calibrate').onclick = () => show('calibrate')
   $('#materials').onclick = () => show('finish')
   $('#furniture').onclick = () => show('furniture')
   $('#lines').onclick = () => show('lines')
+  $('#cad').onclick = () => show('cad')
   $('#blender').onclick = () => show('blender')
   $('#render').onclick = () => show('render')
   $('#close').onclick = () => show('')
@@ -1677,7 +2039,7 @@ function start({ project, source }) {
     $('#save').removeAttribute('href')
   }
   window.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open) return
+    if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open || $('#cad-dialog')?.open) return
     if (tool === 'edit' && editor.isBusy()) return editor.cancelActive()
     if (room && tool !== 'edit') home()
     else if (tool) show('')

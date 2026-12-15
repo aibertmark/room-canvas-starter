@@ -25,9 +25,11 @@
       </nav>
       <div class="tools">
         <button id="edit"><svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>编辑</button>
+        <button id="calibrate"><svg viewBox="0 0 24 24"><path d="M3 7h18v10H3zM7 7v4m4-4v3m4-3v4m4-4v3"/></svg>校尺</button>
         <button id="materials"><svg viewBox="0 0 24 24"><path d="M4 3h13v6H4zM17 6h4v7H11v3m-1 0h2v5h-2z"/></svg>换材</button>
         <button id="furniture"><svg viewBox="0 0 24 24"><path d="M4 11V8a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v3M3 11h18v6H3zm2 6v2m14-2v2"/></svg>家具</button>
         <button id="lines"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 5h10a3.5 3.5 0 0 1 0 7H7a3.5 3.5 0 0 0 0 7h10"/></svg>水电</button>
+        <button id="cad"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 15h16M13 15v5M8 8h5v4H8z"/></svg>施工图</button>
         <button id="blender"><svg viewBox="0 0 24 24"><circle cx="13" cy="13" r="6"/><circle cx="13" cy="13" r="2.2"/><path d="M4 13h3m1.5-5.5L11 10m-5 7.5 3.5-2.5"/></svg>Blender</button>
         <button id="render"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8m-4-3v3m-3-9 2 2 4-4"/></svg>渲染</button>
         <button id="snapshot"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>取景</button>
@@ -67,6 +69,19 @@
   <dialog id="picture" aria-label="取景预览">
     <img alt="当前三维视角">
     <div><button id="cancel">返回</button><a id="save" download="room-view.png">保存 PNG</a></div>
+  </dialog>
+  <dialog id="cad-dialog" class="cad-dialog" aria-label="CAD 施工图预览与打印">
+    <div class="cad-bar">
+      <strong id="cad-dialog-title">CAD 施工图预览</strong>
+      <div class="cad-actions">
+        <label class="cad-zoom">缩放 <input id="cad-zoom" type="range" min="60" max="260" step="10" value="100"></label>
+        <button id="cad-dl-dxf" class="primary">下载 .dxf</button>
+        <button id="cad-dl-svg" class="muted">下载 .svg</button>
+        <button id="cad-print" class="muted">打印 / 另存 PDF</button>
+        <button id="cad-close">关闭</button>
+      </div>
+    </div>
+    <div id="cad-canvas" class="cad-canvas"></div>
   </dialog>
   <noscript>需要在浏览器中启用 JavaScript。</noscript>
 </body>

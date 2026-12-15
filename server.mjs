@@ -4,6 +4,8 @@ import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from './src/blender.js'
+import { generateCadDxf, generateCadSvg } from './src/cad.js'
+import { calibrateProjectDimensions } from './src/calibrate.js'
 import { parseDxf } from './src/dxf.js'
 import {
   importBlenderKitModel, importPolyHavenHdri, importPolyHavenModel,
@@ -28,7 +30,7 @@ const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp', '.pdf': 'application/pdf',
+  '.webp': 'image/webp', '.pdf': 'application/pdf', '.svg': 'image/svg+xml; charset=utf-8',
   '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.dxf': 'application/dxf',
   '.hdr': 'image/vnd.radiance', '.exr': 'image/x-exr'
 }
@@ -178,7 +180,7 @@ export async function savePrivateAsset(name, buffer, { root = here } = {}) {
 
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'style.css']
+  ...['main.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ...['three.module.js', 'three.core.js']
     .map(name => ['/vendor/' + name, 'node_modules/three/build/' + name]),
@@ -467,6 +469,50 @@ export async function createViewer({ root = here, example = false } = {}) {
         return send(resObj.ok ? 200 : 404, JSON.stringify(resObj), '.json')
       } catch (err) {
         return send(400, JSON.stringify({ error: err.message || '取消任务失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/project/calibrate') {
+      try {
+        const raw = (await readBuffer(req, 512 * 1024)).toString('utf8').trim()
+        const spec = raw ? JSON.parse(raw) : {}
+        const result = calibrateProjectDimensions(current.project, spec)
+        if (spec.apply) {
+          if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法写入本地项目。' }), '.json')
+          if (!result.ok) {
+            return send(400, JSON.stringify({ error: result.validationError || result.conflicts[0] || '尺寸校正存在冲突。', result }), '.json')
+          }
+          current = await savePrivateProject(result.project, { root })
+          return send(200, JSON.stringify({ ok: true, saved: true, project: current.project, result }), '.json')
+        }
+        return send(200, JSON.stringify({ ok: result.ok, saved: false, result }), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '尺寸联动校正失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'GET' && url === '/api/cad/export') {
+      try {
+        const query = new URL(req.url, 'http://localhost').searchParams
+        const format = (query.get('format') || 'dxf').toLowerCase()
+        const sheet = query.get('sheet') || 'all'
+        const lvParam = query.get('level')
+        const level = lvParam !== null && lvParam !== '' && Number.isFinite(Number(lvParam)) ? Number(lvParam) : null
+        const paperScale = Number(query.get('scale') || 50)
+        const wallThicknessMm = Number(query.get('wall') || 180)
+        const theme = query.get('theme') === 'blueprint' ? 'blueprint' : 'light'
+        const opts = { sheet, level, paperScale, wallThicknessMm, theme }
+        const tag = `${sheet}${level == null ? '_all' : '_L' + level}`
+        if (format === 'svg') {
+          const svg = generateCadSvg(current.project, opts)
+          res.setHeader('Content-Disposition', `attachment; filename="room-canvas-${tag}.svg"`)
+          return send(200, svg, '.svg')
+        }
+        const dxf = generateCadDxf(current.project, opts)
+        res.setHeader('Content-Disposition', `attachment; filename="room-canvas-${tag}.dxf"`)
+        return send(200, dxf, '.dxf')
+      } catch (err) {
+        return send(400, JSON.stringify({ error: err.message || '生成 CAD 施工图失败。' }), '.json')
       }
     }
 

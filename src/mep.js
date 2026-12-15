@@ -171,9 +171,11 @@ export function generateArchitecturalMep(project) {
         const b = roomBounds(r)
         if (r.kind === 'open_hall') {
           // 1F 开放厨房：北墙洗菜台冷热水 (0.55m) + 中岛台净水/台盆 (0.55m) + 东北角水吧台 (0.55m)
-          addDropBranch(pts, b.x + 1.12, b.z + 0.14, ceilY, elev + 0.55, 'zx')
-          addDropBranch(pts, b.x + 1.72, b.z + 1.48, ceilY, elev + 0.55, 'xz')
-          addDropBranch(pts, b.maxX - 0.14, b.z + 1.85, ceilY, elev + 0.55, 'xz')
+          const ox = (v, r0) => Math.min(b.maxX - 0.14, Math.max(b.x + 0.14, b.width >= 5.2 ? b.x + v : b.x + b.width * r0))
+          const oz = (v, r0) => Math.min(b.maxZ - 0.18, Math.max(b.z + 0.14, b.depth >= 11.5 ? b.z + v : b.z + b.depth * r0))
+          addDropBranch(pts, ox(1.12, 0.22), b.z + 0.14, ceilY, elev + 0.55, 'zx')
+          addDropBranch(pts, ox(1.72, 0.34), oz(1.48, 0.14), ceilY, elev + 0.55, 'xz')
+          addDropBranch(pts, b.maxX - 0.14, oz(1.85, 0.18), ceilY, elev + 0.55, 'xz')
           desc.push('开放厨房洗菜台、中岛台及东北水吧给水点(0.55m)')
         } else if (r.kind === 'kitchen') {
           addDropBranch(pts, b.x + b.width * 0.5, b.z + 0.14, ceilY, elev + 0.55, 'xz')
@@ -239,10 +241,12 @@ export function generateArchitecturalMep(project) {
         const floorY = elev + 0.06
         if (r.kind === 'open_hall') {
           // 厨房冰箱高柜 (1.2m) + 洗菜台台面 (1.15m) + 中岛地插 (0.85m) + 水吧台面 (1.15m)
-          addDropBranch(pts, b.x + 0.92, b.z + 2.25, floorY, elev + 1.20, 'zx')
-          addDropBranch(pts, b.x + 1.12, b.z + 0.14, floorY, elev + 1.15, 'zx')
-          addDropBranch(pts, b.x + 1.72, b.z + 1.48, floorY, elev + 0.85, 'xz')
-          addDropBranch(pts, b.maxX - 0.14, b.z + 1.85, floorY, elev + 1.15, 'xz')
+          const ox = (v, r0) => Math.min(b.maxX - 0.14, Math.max(b.x + 0.14, b.width >= 5.2 ? b.x + v : b.x + b.width * r0))
+          const oz = (v, r0) => Math.min(b.maxZ - 0.18, Math.max(b.z + 0.14, b.depth >= 11.5 ? b.z + v : b.z + b.depth * r0))
+          addDropBranch(pts, ox(0.92, 0.18), oz(2.25, 0.22), floorY, elev + 1.20, 'zx')
+          addDropBranch(pts, ox(1.12, 0.22), b.z + 0.14, floorY, elev + 1.15, 'zx')
+          addDropBranch(pts, ox(1.72, 0.34), oz(1.48, 0.14), floorY, elev + 0.85, 'xz')
+          addDropBranch(pts, b.maxX - 0.14, oz(1.85, 0.18), floorY, elev + 1.15, 'xz')
           desc.push('开放厨房高柜/台面/中岛(4mm²专线)及水吧插座')
         } else if (r.kind === 'bath') {
           const wallX = b.x <= entryB.x + entryB.width * 0.5 ? b.x + 0.14 : b.maxX - 0.14
@@ -290,10 +294,11 @@ export function generateArchitecturalMep(project) {
         }
         if (r.kind === 'open_hall') {
           // 1F 客厅：西墙洞石电视墙影音插座(0.45m/1.10m) + 东侧沙发南北两侧边几插座(0.45m)
-          addDropBranch(pts, b.x + 0.14, b.z + 9.65, floorY, elev + 0.45, 'zx')
-          addDropBranch(pts, b.x + 0.14, b.z + 9.95, floorY, elev + 1.10, 'zx')
-          addDropBranch(pts, b.maxX - 0.14, b.z + 8.35, floorY, elev + 0.45, 'xz')
-          addDropBranch(pts, b.maxX - 0.14, b.z + 11.15, floorY, elev + 0.45, 'zx')
+          const oz = (v, r0) => Math.min(b.maxZ - 0.18, Math.max(b.z + 0.18, b.depth >= 11.5 ? b.z + v : b.z + b.depth * r0))
+          addDropBranch(pts, b.x + 0.14, oz(9.65, 0.72), floorY, elev + 0.45, 'zx')
+          addDropBranch(pts, b.x + 0.14, oz(9.95, 0.76), floorY, elev + 1.10, 'zx')
+          addDropBranch(pts, b.maxX - 0.14, oz(8.35, 0.64), floorY, elev + 0.45, 'xz')
+          addDropBranch(pts, b.maxX - 0.14, oz(11.15, 0.88), floorY, elev + 0.45, 'zx')
           desc.push('客厅电视墙影音组(0.45/1.1m)与沙发两侧边几插座(0.45m)')
         } else if (r.kind === 'lounge') {
           const tv = pickWallAnchor(r, 'east')
@@ -344,11 +349,13 @@ export function generateArchitecturalMep(project) {
       const sw = findDoorSwitchPoint(r)
       if (r.kind === 'open_hall') {
         // 1F：入户双控开关(1.30m) + 客厅顶棚灯槽 + 弧梯踏步感应灯带控制器 + 餐桌雪花石膏吊灯 + 厨房筒灯
+        const ox = (v, r0) => Math.min(b.maxX - 0.18, Math.max(b.x + 0.18, b.width >= 5.2 ? b.x + v : b.x + b.width * r0))
+        const oz = (v, r0) => Math.min(b.maxZ - 0.18, Math.max(b.z + 0.18, b.depth >= 11.5 ? b.z + v : b.z + b.depth * r0))
         addDropBranch(lightPts, sw[0], sw[1], rCeilY, rElev + 1.30, 'zx')
-        addDropBranch(lightPts, b.x + 3.2, b.z + 9.8, rCeilY, rCeilY, 'xz')
-        addDropBranch(lightPts, b.x + 1.62, b.z + 6.27, rCeilY, rCeilY, 'zx')
-        addDropBranch(lightPts, b.x + 3.85, b.z + 6.27, rCeilY, rCeilY, 'xz')
-        addDropBranch(lightPts, b.x + 1.45, b.z + 1.45, rCeilY, rCeilY, 'zx')
+        addDropBranch(lightPts, ox(3.2, 0.56), oz(9.8, 0.78), rCeilY, rCeilY, 'xz')
+        addDropBranch(lightPts, ox(1.62, 0.30), oz(6.27, 0.50), rCeilY, rCeilY, 'zx')
+        addDropBranch(lightPts, ox(3.85, 0.68), oz(6.27, 0.50), rCeilY, rCeilY, 'xz')
+        addDropBranch(lightPts, ox(1.45, 0.28), oz(1.45, 0.16), rCeilY, rCeilY, 'zx')
         lightDesc.push('入户开关(1.3m)、客厅灯槽、弧梯踏步灯、雪花石餐吊灯及厨房筒灯')
       } else {
         // 各独立空间：门旁开关下返 (1.30m) + 顶棚主灯/灯槽中心点
@@ -403,7 +410,9 @@ export function generateArchitecturalMep(project) {
     if (tvOrDesk) {
       const tb = roomBounds(tvOrDesk)
       const tx = tvOrDesk.kind === 'open_hall' ? tb.x + 0.16 : tb.maxX - 0.16
-      const tz = tvOrDesk.kind === 'open_hall' ? tb.z + 9.45 : tb.z + tb.depth * 0.45
+      const tz = tvOrDesk.kind === 'open_hall'
+        ? Math.min(tb.maxZ - 0.18, Math.max(tb.z + 0.18, tb.depth >= 11.5 ? tb.z + 9.45 : tb.z + tb.depth * 0.72))
+        : tb.z + tb.depth * 0.45
       addDropBranch(netPts, tx, tz, floorY, roomElevation(tvOrDesk) + 0.45, 'zx')
       netDesc.push(`${tag} ${tvOrDesk.name}千兆网口(0.45m)`)
     }
