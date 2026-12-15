@@ -224,6 +224,15 @@ function start({ project, source }) {
       return notify('请先在平面底图上画出至少 1 个房间，再切回 3D 视图。')
     }
     if (tool === 'edit') editor.reset()
+    if (tool === 'lines') {
+      mode = next
+      if (mode === 'plan') {
+        room = null
+        if (level == null) level = distinctLevels().includes(1) ? 1 : (distinctLevels()[0] ?? 1)
+      }
+      render()
+      return
+    }
     tool = ''
     route = null
     mode = next
@@ -243,7 +252,6 @@ function start({ project, source }) {
       if (room) furnitureRoomId = room
       else if (!getRoom(furnitureRoomId)) furnitureRoomId = project.rooms[0]?.id || ''
     } else if (tool === 'lines') {
-      mode = 'model'
       room = null
       if (!project.routes.length && project.rooms.length) {
         project.routes = generateArchitecturalMep(project)
@@ -1295,15 +1303,17 @@ function start({ project, source }) {
 
   function lines() {
     const viewTabs = el('div', '', 'tabs categories')
-    const b3d = button('3D 立体管井', () => { mode = 'model'; render() })
-    const b2d = button('2D 水电平面图', () => {
+    const bReal = button('3D 实景叠加', () => { mode = 'real'; render() })
+    const bModel = button('3D 灰模管井', () => { mode = 'model'; render() })
+    const b2d = button('2D 平面图', () => {
       mode = 'plan'
       if (level == null) level = distinctLevels().includes(1) ? 1 : (distinctLevels()[0] ?? 1)
       render()
     })
-    pressed(b3d, mode !== 'plan')
+    pressed(bReal, mode === 'real')
+    pressed(bModel, mode === 'model')
     pressed(b2d, mode === 'plan')
-    viewTabs.append(b3d, b2d)
+    viewTabs.append(bReal, bModel, b2d)
 
     // 分层筛选 + 分房间筛选
     const filterBox = el('section', '', 'detail edit-form')
