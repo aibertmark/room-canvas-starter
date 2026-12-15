@@ -10,6 +10,8 @@
 !/src/
 !/src/*.js
 !/src/*.css
+!/src/render/
+!/src/render/*.js
 !/tests/
 !/tests/*.test.mjs
 !/scripts/

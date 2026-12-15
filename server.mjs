@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from './src/blender.js'
 import { parseDxf } from './src/dxf.js'
+import { createRenderManager } from './src/render/manager.js'
 import { collectProjectAssets, validateProject } from './src/validate.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -181,6 +182,7 @@ const modules = new Map([
 export async function createViewer({ root = here, example = false } = {}) {
   let current = await loadProject({ root, example })
   const uploaded = new Set()
+  const renderManager = createRenderManager({ root })
   const html = await readFile(path.join(here, 'index.html'), 'utf8')
   const map = html.match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]
   const hash = createHash('sha256').update(map).digest('base64')
@@ -258,6 +260,41 @@ export async function createViewer({ root = here, example = false } = {}) {
       }
     }
 
+    if (req.method === 'GET' && url === '/api/render/backends') {
+      const backends = await renderManager.listBackends()
+      return send(200, JSON.stringify({ backends }), '.json')
+    }
+
+    if (req.method === 'GET' && url === '/api/render/jobs') {
+      if (example) return send(200, JSON.stringify({ jobs: [] }), '.json')
+      const jobs = await renderManager.listJobs()
+      return send(200, JSON.stringify({ jobs }), '.json')
+    }
+
+    if (req.method === 'POST' && url === '/api/render/jobs') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法提交渲染任务。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 64 * 1024)).toString('utf8').trim()
+        const opts = raw ? JSON.parse(raw) : {}
+        const job = await renderManager.submitJob(opts)
+        return send(202, JSON.stringify({ ok: true, job }), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '提交渲染任务失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/render/cancel') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 16 * 1024)).toString('utf8').trim()
+        const opts = raw ? JSON.parse(raw) : {}
+        const resObj = await renderManager.cancelJob(String(opts.id || ''))
+        return send(resObj.ok ? 200 : 404, JSON.stringify(resObj), '.json')
+      } catch (err) {
+        return send(400, JSON.stringify({ error: err.message || '取消任务失败。' }), '.json')
+      }
+    }
+
     if (req.method === 'PUT' && url === '/api/project') {
       if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法写入本地项目。' }), '.json')
       if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
@@ -299,6 +336,9 @@ export async function createViewer({ root = here, example = false } = {}) {
           await ordinary(folder, true)
           file = await checkAsset(folder, name)
         }
+      }
+      else if (!example && url.startsWith('/renders/')) {
+        file = await renderManager.resolveRenderFile(url.slice(9))
       }
       if (file) return send(200, await readFile(file), path.extname(file).toLowerCase())
     } catch { /* No local paths in responses. */ }

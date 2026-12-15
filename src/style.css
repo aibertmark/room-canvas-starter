@@ -75,6 +75,16 @@ aside{display:grid;grid-template-rows:auto minmax(0,1fr);gap:14px;width:var(--pa
 .edit-opening span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button.mini{min-height:26px;padding:2px 8px;font-size:12px;background:var(--fill)}
 #panel input[type=range]{width:100%;accent-color:var(--green);margin:6px 0}
+.render-check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);margin:8px 0;cursor:pointer}
+.render-check input{accent-color:var(--green);width:16px;height:16px}
+.render-bar{height:6px;border-radius:99px;background:var(--fill);overflow:hidden;margin:6px 0}
+.render-bar i{display:block;height:100%;background:var(--green);transition:width .25s ease}
+.render-card{border:1px solid var(--rule);border-radius:10px;padding:10px;margin:10px 0;background:white}
+.render-card img{width:100%;border-radius:6px;display:block;margin:6px 0;cursor:pointer;border:1px solid var(--rule)}
+.render-card header{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:13px}
+.badge{font-size:11px;padding:2px 7px;border-radius:99px;background:var(--fill);color:var(--muted)}
+.badge.ok{background:var(--tint);color:var(--green)}
+.badge.err{background:#fdecea;color:#a8382c}
 dialog{border:none;border-radius:18px;padding:14px;max-width:94vw;max-height:92dvh}
 dialog::backdrop{background:#08160f85}
 dialog img{max-width:88vw;max-height:76dvh;display:block;border-radius:8px;object-fit:contain}

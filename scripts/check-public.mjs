@@ -8,6 +8,7 @@ const allowed = new Set([
   'README.md',
   'blender/assets_helper.py',
   'blender/build_scene.py',
+  'blender/render_scene.py',
   'docs/ARCHITECTURE.md',
   'docs/BLENDER_MCP.md',
   'docs/DATA.md',
@@ -24,11 +25,14 @@ const allowed = new Set([
   'src/geometry.js',
   'src/main.js',
   'src/plan.js',
+  'src/render/local-metal.js',
+  'src/render/manager.js',
   'src/scene.js',
   'src/style.css',
   'src/surfaces.js',
   'src/validate.js',
   'tests/dxf.test.mjs',
+  'tests/render.test.mjs',
   'tests/server.test.mjs',
   'tests/validate.test.mjs'
 ])

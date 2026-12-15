@@ -48,6 +48,17 @@ function start({ project, source }) {
   let scene, canRender = true
   let blenderState = null
   let blenderBusy = false
+  let renderBackends = []
+  let renderJobs = []
+  let renderPollTimer = 0
+  const renderOpts = {
+    backend: project.render?.backend || 'local-metal',
+    camera: project.cameras?.[0]?.id || '',
+    engine: project.render?.engine || 'cycles',
+    resolution: (project.render?.resolution || [1280, 720]).join('x'),
+    samples: Number(project.render?.samples || 64),
+    denoise: project.render?.denoise !== false
+  }
 
   function syncRoomCatalog() {
     const sel = $('#rooms')
@@ -134,6 +145,7 @@ function start({ project, source }) {
   }
   function show(next) {
     if (tool === 'edit' && next !== 'edit') editor.reset()
+    if (tool === 'render' && next !== 'render') clearTimeout(renderPollTimer)
     tool = tool === next ? '' : next
     route = null
     if (tool === 'finish') {
@@ -146,8 +158,156 @@ function start({ project, source }) {
       mode = 'plan'
     } else if (tool === 'blender') {
       refreshBlenderStatus()
+    } else if (tool === 'render') {
+      refreshRenderState()
     } else if (mode === 'plan') room = null
     render()
+  }
+
+  async function refreshRenderState() {
+    clearTimeout(renderPollTimer)
+    try {
+      const [bRes, jRes] = await Promise.all([fetch('/api/render/backends'), fetch('/api/render/jobs')])
+      if (bRes.ok) renderBackends = (await bRes.json()).backends || []
+      if (jRes.ok) renderJobs = (await jRes.json()).jobs || []
+      if (tool === 'render') {
+        render()
+        if (renderJobs.some(j => j.status === 'queued' || j.status === 'running')) {
+          renderPollTimer = setTimeout(refreshRenderState, 1100)
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  function renderPanel() {
+    panel.append(el('h3', '算力后端与画质'))
+    const form = el('section', '', 'detail edit-form')
+
+    const backendSel = el('select')
+    backendSel.setAttribute('aria-label', '渲染算力后端')
+    const backends = renderBackends.length ? renderBackends : [{ id: 'local-metal', name: '本机 Metal GPU (Blender)', available: true, reason: '检测中…' }]
+    for (const b of backends) {
+      backendSel.add(new Option(b.name + (b.available ? '' : '（未就绪）'), b.id))
+    }
+    if (backends.some(b => b.id === renderOpts.backend)) backendSel.value = renderOpts.backend
+    else renderOpts.backend = backends[0].id
+    backendSel.onchange = () => { renderOpts.backend = backendSel.value; render() }
+    const activeBackend = backends.find(b => b.id === renderOpts.backend)
+
+    const camSel = el('select')
+    camSel.add(new Option('默认主相机', ''))
+    for (const c of project.cameras || []) camSel.add(new Option(c.name, c.id))
+    camSel.value = renderOpts.camera
+    camSel.onchange = () => { renderOpts.camera = camSel.value }
+
+    const engineSel = el('select')
+    engineSel.add(new Option('Cycles 光追（推荐）', 'cycles'))
+    engineSel.add(new Option('EEVEE 快速预览', 'eevee'))
+    engineSel.value = renderOpts.engine
+    engineSel.onchange = () => { renderOpts.engine = engineSel.value }
+
+    const resSel = el('select')
+    for (const [val, label] of [['960x540', '960×540（快速草图）'], ['1280x720', '1280×720（HD 高清）'], ['1920x1080', '1920×1080（Full HD）'], ['3840x2160', '3840×2160（4K 终稿）']]) {
+      resSel.add(new Option(label, val))
+    }
+    if (!['960x540', '1280x720', '1920x1080', '3840x2160'].includes(renderOpts.resolution)) resSel.add(new Option(renderOpts.resolution, renderOpts.resolution))
+    resSel.value = renderOpts.resolution
+    resSel.onchange = () => { renderOpts.resolution = resSel.value }
+
+    const smpSel = el('select')
+    for (const s of [32, 64, 128, 256, 512]) smpSel.add(new Option(s + ' 采样', String(s)))
+    if (![32, 64, 128, 256, 512].includes(renderOpts.samples)) smpSel.add(new Option(renderOpts.samples + ' 采样', String(renderOpts.samples)))
+    smpSel.value = String(renderOpts.samples)
+    smpSel.onchange = () => { renderOpts.samples = Number(smpSel.value) }
+
+    const denoiseLabel = el('label', '', 'render-check')
+    const denoiseBox = el('input')
+    denoiseBox.type = 'checkbox'
+    denoiseBox.checked = renderOpts.denoise
+    denoiseBox.onchange = () => { renderOpts.denoise = denoiseBox.checked }
+    denoiseLabel.append(denoiseBox, document.createTextNode('开启 OpenImageDenoise AI 降噪'))
+
+    const running = renderJobs.some(j => j.status === 'queued' || j.status === 'running')
+    const submitBtn = button(running ? '渲染进行中…' : '开始渲染效果图', async () => {
+      const [width, height] = renderOpts.resolution.split('x').map(Number)
+      try {
+        const res = await fetch('/api/render/jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            backend: renderOpts.backend,
+            camera: renderOpts.camera,
+            engine: renderOpts.engine,
+            samples: renderOpts.samples,
+            width,
+            height,
+            denoise: renderOpts.denoise
+          })
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || '提交渲染失败。')
+        notify('已提交渲染任务，正在实时更新进度…')
+        await refreshRenderState()
+      } catch (err) {
+        notify(err.message || '提交渲染任务失败。')
+      }
+    }, 'primary')
+    submitBtn.disabled = running || !activeBackend?.available
+
+    form.append(
+      el('small', '渲染算力方案（可插拔）'), backendSel,
+      el('p', activeBackend?.reason || ''),
+      el('small', '相机机位'), camSel,
+      el('small', '渲染引擎'), engineSel,
+      el('small', '输出分辨率'), resSel,
+      el('small', '采样数'), smpSel,
+      denoiseLabel,
+      submitBtn
+    )
+    panel.append(form)
+
+    panel.append(el('h3', '任务队列与效果图画廊（' + renderJobs.length + '）'))
+    if (!renderJobs.length) {
+      panel.append(el('p', '暂无渲染记录。点击上方「开始渲染效果图」即可使用本机 Metal GPU 出图。'))
+      return
+    }
+    for (const job of renderJobs.slice(0, 12)) {
+      const card = el('article', '', 'render-card')
+      const head = el('header')
+      const badgeCls = job.status === 'completed' ? 'badge ok' : job.status === 'failed' ? 'badge err' : 'badge'
+      const badgeText = job.status === 'completed' ? '已完成' : job.status === 'failed' ? '失败' : job.status === 'cancelled' ? '已取消' : job.progress + '%'
+      head.append(el('strong', `${job.width}×${job.height} · ${job.engine.toUpperCase()}`), el('span', badgeText, badgeCls))
+      card.append(head)
+      const meta = `${job.backendName} · ${job.samples} 采样` + (job.durationMs ? ` · ${(job.durationMs / 1000).toFixed(1)}s` : '') + (job.device ? ` · ${job.device}` : '')
+      card.append(el('small', meta))
+      if (job.status === 'queued' || job.status === 'running') {
+        const bar = el('div', '', 'render-bar')
+        const fill = el('i')
+        fill.style.width = Math.max(4, job.progress || 0) + '%'
+        bar.append(fill)
+        card.append(bar, el('p', job.stage || '渲染中…'), button('取消任务', async () => {
+          await fetch('/api/render/cancel', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: job.id })
+          })
+          refreshRenderState()
+        }, 'mini'))
+      } else if (job.status === 'completed' && job.outputUrl) {
+        const img = el('img')
+        img.src = job.outputUrl
+        img.alt = '渲染效果图 ' + job.id
+        img.onclick = () => {
+          $('#save').href = $('#picture img').src = job.outputUrl
+          $('#save').download = job.outputFile || 'render.png'
+          $('#picture').showModal()
+        }
+        card.append(img)
+      } else if (job.error) {
+        card.append(el('p', job.error))
+      }
+      panel.append(card)
+    }
   }
 
   async function refreshBlenderStatus() {
@@ -379,6 +539,7 @@ function start({ project, source }) {
     pressed($('#materials'), tool === 'finish')
     pressed($('#lines'), tool === 'lines')
     pressed($('#blender'), tool === 'blender')
+    pressed($('#render'), tool === 'render')
     for (const b of all('[data-mode]')) pressed(b, b.dataset.mode === mode)
     for (const b of all('[data-light]')) pressed(b, b.dataset.light === lighting)
     for (const b of all('[data-scheme]')) pressed(b, b.dataset.scheme === scheme)
@@ -389,10 +550,12 @@ function start({ project, source }) {
       route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · 拖动旋转 · 滚轮缩放'
     $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
       tool === 'blender' ? 'Blender 3D 建模与 MCP' :
+      tool === 'render' ? '渲染中心与效果图画廊' :
       tool === 'finish' ? '材质搭配' : tool === 'lines' ? '水电追踪' : getRoom(room)?.name || ''
     panel.replaceChildren()
     if (tool === 'edit') editor.renderPanel(panel)
     if (tool === 'blender') blenderPanel()
+    if (tool === 'render') renderPanel()
     if (tool === 'finish') finishes()
     if (tool === 'lines') lines()
     if (tool === 'sheet') sheet()
@@ -424,6 +587,7 @@ function start({ project, source }) {
   $('#materials').onclick = () => show('finish')
   $('#lines').onclick = () => show('lines')
   $('#blender').onclick = () => show('blender')
+  $('#render').onclick = () => show('render')
   $('#close').onclick = () => show('')
   $('#reduce').onclick = () => { reduced = !reduced; render() }
   for (const b of all('[data-mode]')) b.onclick = () => switchMode(b.dataset.mode)
@@ -432,6 +596,7 @@ function start({ project, source }) {
   const picture = $('#picture')
   $('#snapshot').onclick = () => {
     try {
+      $('#save').download = 'room-view.png'
       $('#save').href = $('#picture img').src = scene.snapshot()
       picture.showModal()
     } catch { notify('暂时无法取景，请等待画面就绪再试。') }
