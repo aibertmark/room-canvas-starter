@@ -11,22 +11,27 @@ button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7
 button.square{width:36px;padding:0}
 :focus-visible{outline:2px solid var(--green);outline-offset:2px}
 select{max-width:100%;border:1px solid var(--rule);border-radius:8px;background:white;padding:7px 10px;cursor:pointer}
-main{height:100dvh;padding:0 clamp(16px,3vw,60px);display:grid;grid-template-rows:84px minmax(0,1fr) 76px;overflow:hidden}
+main{height:100dvh;padding:0 clamp(14px,2.2vw,40px);display:grid;grid-template-rows:74px minmax(0,1fr) 68px;overflow:hidden}
 header,footer,.identity,.tabs,.tools,.left,.right,.side-head,dialog div{display:flex;align-items:center;gap:8px}
 header,footer,.side-head{justify-content:space-between}
-header,footer{position:relative;gap:18px}
-.identity{min-width:0;max-width:28%}
+header,footer{position:relative;gap:12px}
+.identity{flex:0 1 210px;min-width:110px;max-width:240px}
 .identity div{min-width:0}
-h1,h2{font-size:21px;line-height:1.3;font-weight:650;letter-spacing:.02em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+h1,h2{font-size:19px;line-height:1.3;font-weight:650;letter-spacing:.02em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 h2{font-size:18px}
 h3{font-size:14px;margin:17px 0 7px}
 small,.muted,#hint{color:var(--muted);font-size:13px}
-small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
-.tabs{background:var(--fill);border-radius:11px;padding:4px;gap:2px}
-.tabs button{padding-inline:15px;min-height:33px;color:#52605b}
+small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.tabs{background:var(--fill);border-radius:11px;padding:3px;gap:2px;flex:0 0 auto}
+.tabs button{padding-inline:11px;min-height:32px;font-size:13.5px;gap:5px;color:#52605b}
 .tabs [aria-pressed=true]{background:white;box-shadow:0 1px 5px #0e25151a;color:#14251e;font-weight:630}
-nav.tabs,#hint{position:absolute;left:50%;transform:translateX(-50%)}
-.tools{gap:1px}
+nav.tabs{flex:0 0 auto}
+#hint{flex:1 1 auto;min-width:0;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tools{flex:1 1 auto;min-width:0;justify-content:safe flex-end;gap:2px;overflow-x:auto;scrollbar-width:none}
+.tools::-webkit-scrollbar{display:none}
+.tools button{padding:4px 8px;gap:4px;font-size:13.5px;flex-shrink:0}
+.tools button svg{width:16px;height:16px}
+.left,.right{flex:0 0 auto}
 #rooms{max-width:160px}
 footer button,footer select{font-size:14px}
 .work{display:grid;min-height:0;min-width:0;grid-template-columns:minmax(0,1fr) 0px;gap:0;overflow:clip;--panel:clamp(268px,22vw,330px);transition:grid-template-columns .35s ease,column-gap .35s ease}
@@ -132,15 +137,14 @@ dialog{border:none;border-radius:18px;padding:14px;max-width:94vw;max-height:92d
 dialog::backdrop{background:#08160f85}
 dialog img{max-width:88vw;max-height:76dvh;display:block;border-radius:8px;object-fit:contain}
 dialog div{justify-content:end;margin-top:12px}
-@media(max-width:1100px){
-  nav.tabs{position:static;transform:none}
-  .tabs button,.tools button{padding-inline:10px}
-  #hint{display:none}
-}
-@media(max-width:870px){
+@media(max-width:1280px){
   .tools button svg{display:none}
-  .identity{max-width:24%}
+  .tools button{padding-inline:7px}
+}
+@media(max-width:1040px){
   .tabs button{padding-inline:8px}
+  .identity{flex-basis:150px;max-width:170px}
+  #hint{display:none}
 }
 @media(max-width:760px){
   main{padding-inline:12px;grid-template-rows:auto minmax(0,1fr) auto}
