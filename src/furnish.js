@@ -1,20 +1,8 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { roomBounds } from './geometry.js'
+import { chooseFurniturePlacement, FURNITURE_ENVELOPES, largestInscribedRect, roomBounds } from './geometry.js'
 
-// Layout envelopes in metres, measured from the back of each arrangement.
-const envelopes = {
-  open_hall: [5.6, 10.0, 2.9],
-  lounge: [4.15, 2.64, 1.95],
-  sleep: [3.65, 2.34, 1.62],
-  work: [3.65, 2.12, 1.93],
-  dining: [3.58, 2.76, 1.92],
-  kitchen: [3.1, 2.1, 2.2],
-  bath: [2.2, 2.1, 1.8],
-  stair: [2.4, 2.4, 2.8],
-  courtyard: [3.8, 2.6, 2.1],
-  terrace: [3.2, 2.4, 1.5]
-}
+const envelopes = FURNITURE_ENVELOPES
 
 /**
  * Add a freestanding furniture arrangement in the room's local coordinate space.
@@ -22,16 +10,15 @@ const envelopes = {
  */
 export function furnish(group, room, wood) {
   if (!Object.hasOwn(envelopes, room.kind)) return
-  const [width, depth, height] = envelopes[room.kind]
-  const scale = Math.min(
-    (room.width - 0.24) / width,
-    (room.depth * 0.75 - 0.12) / depth,
-    (room.height - 0.1) / height
-  )
+  const env = envelopes[room.kind]
+  const placement = chooseFurniturePlacement(room, env)
+  const scale = placement?.scale || 0
   if (!(scale > 0) || !Number.isFinite(scale)) return
 
+  const bounds = roomBounds(room)
   const layout = new THREE.Group()
-  layout.position.set(room.width / 2, 0, 0.12)
+  layout.position.set(placement.x - bounds.x, 0, placement.z - bounds.z)
+  layout.rotation.y = placement.yaw
   layout.scale.setScalar(scale)
   group.add(layout)
 
@@ -312,25 +299,25 @@ export function furnish(group, room, wood) {
   }
 
   if (room.kind === 'stair') {
-    // 雕塑弧梯 + 极窄黑金框玻璃观光电梯井
-    box(iron, 0.55, 1.35, 1.05, 0.98, 2.7, 0.98, 0.02)
-    box(brass, 0.55, 1.35, 1.55, 0.82, 2.55, 0.02)
+    // 雕塑弧梯 + 极窄黑金框玻璃观光电梯井（严格收敛在 2.5×2.1×2.7m 包络内，绝不穿墙/穿顶）
+    box(iron, 0.52, 1.32, 1.05, 0.92, 2.64, 0.92, 0.02)
+    box(brass, 0.52, 1.32, 1.52, 0.78, 2.50, 0.02)
     for (let i = 0; i < 12; i++) {
       const a = -0.35 + i * 0.26
-      const r = 0.68
-      box(wood, -0.42 + Math.cos(a) * r, 0.12 + i * 0.22, 1.05 + Math.sin(a) * r, 0.72, 0.055, 0.28, 0.01, [0, -a, 0])
+      const r = 0.54
+      box(wood, -0.36 + Math.cos(a) * r, 0.14 + i * 0.21, 1.05 + Math.sin(a) * r, 0.62, 0.05, 0.26, 0.01, [0, -a, 0])
     }
   }
 
   if (room.kind === 'open_hall') {
     // 一层开放式全功能布局（按原平面图比例：西北开放厨房 + 东北六人餐区 + 西中弧形楼梯电梯 + 南侧意式轻奢大客厅）
-    // 1. 西北开放厨房（洗菜台 + 瀑布中岛 + 高柜）
+    // 1. 西北开放厨房（洗菜台 + 瀑布中岛 + 高柜，严格避开 z=2.51 客卫墙体）
     box(glaze, -1.75, 0.88, 0.35, 1.9, 0.06, 0.58, 0.01)
     box(wood, -1.75, 0.44, 0.35, 1.86, 0.84, 0.54, 0.01)
-    box(glaze, -1.25, 0.9, 1.45, 0.82, 0.06, 1.45, 0.015)
-    box(wood, -1.25, 0.45, 1.45, 0.78, 0.84, 1.4, 0.01)
-    box(brass, -1.25, 0.04, 1.45, 0.74, 0.08, 1.34)
-    box(wood, -1.95, 1.15, 2.18, 1.45, 2.25, 0.52, 0.01)
+    box(glaze, -1.25, 0.9, 1.38, 0.82, 0.06, 1.32, 0.015)
+    box(wood, -1.25, 0.45, 1.38, 0.78, 0.84, 1.28, 0.01)
+    box(brass, -1.25, 0.04, 1.38, 0.74, 0.08, 1.22)
+    box(wood, -1.95, 1.12, 1.98, 1.42, 2.22, 0.44, 0.01)
     // 2. 东北餐厅（奢石六人桌 + 马鞍皮餐椅 + 水吧）
     turn(1.25, 2.45, 0, () => {
       legs(0, 0, 0.82, 0.32, 0.73, 0.04, 0.04, iron)
@@ -342,13 +329,13 @@ export function furnish(group, room, wood) {
     })
     box(wood, 2.52, 0.52, 1.4, 0.48, 0.95, 1.65, 0.01)
     box(glaze, 2.52, 1.01, 1.4, 0.5, 0.04, 1.68, 0.01)
-    // 3. 西中雕塑弧形旋转楼梯 + 观光电梯
-    box(iron, -1.15, 1.5, 6.05, 0.95, 2.95, 0.95, 0.02)
-    box(brass, -1.15, 1.5, 6.53, 0.82, 2.8, 0.02)
-    for (let i = 0; i < 14; i++) {
-      const a = -0.5 + i * 0.25
-      const r = 0.72
-      box(wood, -2.02 + Math.cos(a) * r, 0.14 + i * 0.21, 6.05 + Math.sin(a) * r, 0.78, 0.055, 0.28, 0.01, [0, -a, 0])
+    // 3. 西中雕塑弧形旋转楼梯 + 观光电梯（踏步全程距西墙 >= 45cm，绝不穿墙）
+    box(iron, -0.82, 1.46, 6.05, 0.94, 2.90, 0.94, 0.02)
+    box(brass, -0.82, 1.46, 6.53, 0.80, 2.76, 0.02)
+    for (let i = 0; i < 13; i++) {
+      const a = -0.45 + i * 0.26
+      const r = 0.60
+      box(wood, -1.56 + Math.cos(a) * r, 0.14 + i * 0.21, 6.05 + Math.sin(a) * r, 0.66, 0.05, 0.27, 0.01, [0, -a, 0])
     }
     // 4. 南侧意式轻奢大客厅（贴东墙电视格栅地台 + 西侧羊羔绒模块化沙发 + 双拼圆茶几）
     box(wood, 2.48, 0.32, 9.65, 0.44, 0.28, 2.65, 0.015)
@@ -406,15 +393,18 @@ export function furnish(group, room, wood) {
 export function decomposeDefaultFurniture(room, existingIds = new Set()) {
   if (!room || room.kind === 'empty') return []
   const b = roomBounds(room)
-  const w = b.width
-  const d = b.depth
+  const rect = room.kind === 'open_hall' ? b : largestInscribedRect(room)
+  const offX = rect.x - b.x
+  const offZ = rect.z - b.z
+  const w = rect.width
+  const d = rect.depth
   const span = Math.min(w, d)
   const s = Math.max(0.55, Math.min(1.0, (span - 0.35) / 3.0))
   const used = new Set(existingIds)
   const safeSlug = String(room.id || 'room').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 14) || 'room'
   const round2 = v => Number(v.toFixed(2))
-  const clampX = (x, halfW = 0.25) => round2(Math.max(Math.min(halfW, w * 0.45), Math.min(w - Math.min(halfW, w * 0.45), x)))
-  const clampZ = (z, halfD = 0.25) => round2(Math.max(Math.min(halfD, d * 0.45), Math.min(d - Math.min(halfD, d * 0.45), z)))
+  const clampX = (x, halfW = 0.25) => round2(offX + Math.max(Math.min(halfW, w * 0.45), Math.min(w - Math.min(halfW, w * 0.45), x)))
+  const clampZ = (z, halfD = 0.25) => round2(offZ + Math.max(Math.min(halfD, d * 0.45), Math.min(d - Math.min(halfD, d * 0.45), z)))
 
   const make = (key, name, size, lx, lz, yawDeg = 0) => {
     const sw = round2(Math.min(size[0] * s, Math.max(0.35, w - 0.3)))

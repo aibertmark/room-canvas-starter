@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { furnish } from './furnish.js'
-import { openingSill, pointInPolygon, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { largestInscribedRect, openingSill, pointInPolygon, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { createSurfaces } from './surfaces.js'
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils
@@ -288,15 +288,9 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   }
 
   // 1. 房间基础意式轻奢布局（当房间开启 customFurnished 时交由独立 project.items 完全接管）
+  //    由 furnish() 内部按最大内接矩形 + 门洞净空避让 + 1:1 真实人体尺度自动摆放，严禁穿墙与堵门
   if (data.kind !== 'empty' && !data.customFurnished) {
-    if (!Array.isArray(data.contour) || data.kind === 'open_hall') {
-      furnish(furniture, { ...data, width: w, depth: d }, materials.wood)
-    } else {
-      const fx0 = bounds.x + w * 0.25, fx1 = bounds.x + w * 0.75
-      const fz0 = bounds.z + d * 0.22, fz1 = bounds.z + d * 0.72
-      const fits = [[fx0, fz0], [fx1, fz0], [fx1, fz1], [fx0, fz1]].some(([x, z]) => pointInPolygon(x, z, contour))
-      if (fits) furnish(furniture, { ...data, width: w, depth: d }, materials.wood)
-    }
+    furnish(furniture, data, materials.wood)
   }
 
   // 2. 用户自定义摆放的家具与 .glb/.gltf 3D 资产（叠加显示，支持 3D 鼠标直接拖拽与滑块实时缩放）
@@ -627,7 +621,7 @@ export function createScene(host, project, {
   let movement = null
   let relight = null
   const orbit = { yaw: 0.5, tilt: 0.83, zoom: 1, panX: 0, panZ: 0 }
-  const interior = { yaw: 0, tilt: 0.2, zoom: 1, eyeX: 0, eyeY: 1.5, eyeZ: 0, field: 1.28 }
+  const interior = { yaw: 0, tilt: 0.04, zoom: 1, eyeX: 0, eyeY: 1.5, eyeZ: 0, field: 0.88 }
   const walkCodes = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'])
   const heldWalk = new Set()
   let lastWalkTime = 0
@@ -638,18 +632,19 @@ export function createScene(host, project, {
   const roomContours = new Map(rooms.map(r => [r.data.id, roomContour(r.data)]))
 
   function roomBaseEye(rm) {
-    const b = rm.bounds
-    return {
-      x: rm.center.x,
-      y: rm.elev + Math.min(1.55, rm.data.height * 0.58),
-      z: b.z + b.depth - Math.min(0.35, b.depth * 0.18)
-    }
+    // 优先站在房间最大内接矩形的南侧安全视点（绝不出生在 L 型缺口或邻室墙内）
+    const rect = rm.data.kind === 'open_hall' ? rm.bounds : largestInscribedRect(rm.data)
+    const eyeY = rm.elev + Math.min(1.55, rm.data.height * 0.58)
+    const eyeX = rect.x + rect.width / 2
+    const eyeZ = rect.maxZ - Math.min(0.45, rect.depth * 0.16)
+    return { x: eyeX, y: eyeY, z: eyeZ }
   }
   function idealField(rm) {
+    // 真实建筑室内广角焦段（垂直 FOV 45°–55°，约全画幅 26–30mm，杜绝鱼眼拉伸与墙体歪斜）
     const aspect = width / Math.max(1, height)
-    const b = rm.bounds
-    const distance = Math.max(1.2, b.depth * 0.59)
-    return clamp(2 * Math.atan(0.62 * b.width / (aspect * distance)), 1.08, 1.58)
+    const b = rm.data.kind === 'open_hall' ? rm.bounds : largestInscribedRect(rm.data)
+    const distance = Math.max(1.6, b.depth * 0.62)
+    return clamp(2 * Math.atan(0.46 * b.width / (aspect * distance)), 0.78, 0.96)
   }
   function floorEnvelope(lv) {
     const list = rooms.filter(r => r.level === lv)
@@ -897,11 +892,13 @@ export function createScene(host, project, {
       const gz = Math.max(0, a.bounds.z - b.bounds.maxZ, b.bounds.z - a.bounds.maxZ)
       return Math.hypot(gx, gz)
     }
-    // 1. 同楼层相邻区域（最多 5 个，优先紧邻房间）
-    const peers = rooms
+    // 1. 仅显示与当前房间实际相邻/相通的同层区域（避免隔两堵实墙堆叠无关房间徽章）
+    const sameLevel = rooms
       .filter(r => r !== rm && r.level === rm.level)
-      .sort((a, b) => edgeGap(rm, a) - edgeGap(rm, b) || a.center.distanceTo(rm.center) - b.center.distanceTo(rm.center))
-      .slice(0, 5)
+      .map(r => ({ r, gap: edgeGap(rm, r) }))
+      .sort((a, b) => a.gap - b.gap || a.r.center.distanceTo(rm.center) - b.r.center.distanceTo(rm.center))
+    const touching = sameLevel.filter(x => x.gap <= 0.25).map(x => x.r)
+    const peers = (touching.length ? touching : sameLevel.slice(0, 1).map(x => x.r)).slice(0, 4)
     for (const peer of peers) {
       const btn = document.createElement('button')
       btn.type = 'button'
@@ -920,11 +917,13 @@ export function createScene(host, project, {
       portalLayer.append(btn)
       activePortals.push({ el: btn, pos: computeThresholdPoint(rm, peer), kind: 'room', roomId: peer.data.id })
     }
-    // 2. 跨楼层步进热点（上楼 / 下楼）
+    // 2. 跨楼层步进热点仅出现在楼梯/交通厅/大厅区域，不悬浮在卧室床面上（其他房间仍可用 F/C 或面板按钮切层）
+    const hasStairAccess = rm.data.kind === 'stair' || rm.data.kind === 'open_hall' || /梯|厅|错层/.test(rm.data.name || '')
     const lvIdx = allLevels.indexOf(rm.level)
-    const stairZ = rm.bounds.z + Math.min(rm.bounds.depth * 0.34, Math.max(0.55, rm.bounds.depth - 0.55))
-    const stairX = rm.center.x
-    if (lvIdx >= 0 && lvIdx + 1 < allLevels.length) {
+    const rect = rm.data.kind === 'open_hall' ? rm.bounds : largestInscribedRect(rm.data)
+    const stairZ = rm.data.kind === 'open_hall' ? (rm.bounds.z + 6.15) : (rect.z + Math.min(rect.depth * 0.42, Math.max(0.65, rect.depth - 0.65)))
+    const stairX = rm.data.kind === 'open_hall' ? (rm.bounds.x + 2.05) : (rect.x + Math.min(1.35, rect.width * 0.35))
+    if (hasStairAccess && lvIdx >= 0 && lvIdx + 1 < allLevels.length) {
       const upLv = allLevels[lvIdx + 1]
       const btn = document.createElement('button')
       btn.type = 'button'
@@ -936,11 +935,11 @@ export function createScene(host, project, {
       portalLayer.append(btn)
       activePortals.push({
         el: btn,
-        pos: new THREE.Vector3(clamp(stairX + 0.55, rm.bounds.x + 0.4, rm.bounds.maxX - 0.4), rm.elev + 0.42, stairZ),
+        pos: new THREE.Vector3(clamp(stairX + 0.55, rect.x + 0.4, rect.maxX - 0.4), rm.elev + 0.48, stairZ),
         kind: 'floor-up'
       })
     }
-    if (lvIdx > 0) {
+    if (hasStairAccess && lvIdx > 0) {
       const dnLv = allLevels[lvIdx - 1]
       const btn = document.createElement('button')
       btn.type = 'button'
@@ -952,7 +951,7 @@ export function createScene(host, project, {
       portalLayer.append(btn)
       activePortals.push({
         el: btn,
-        pos: new THREE.Vector3(clamp(stairX - 0.55, rm.bounds.x + 0.4, rm.bounds.maxX - 0.4), rm.elev + 0.24, stairZ),
+        pos: new THREE.Vector3(clamp(stairX - 0.55, rect.x + 0.4, rect.maxX - 0.4), rm.elev + 0.24, stairZ),
         kind: 'floor-down'
       })
     }
@@ -1020,7 +1019,7 @@ export function createScene(host, project, {
     }
     if (active === next && next) {
       const base = roomBaseEye(next)
-      Object.assign(interior, { yaw: 0, tilt: 0.2, zoom: 1, eyeX: base.x, eyeY: base.y, eyeZ: base.z, field: idealField(next) })
+      Object.assign(interior, { yaw: 0, tilt: 0.04, zoom: 1, eyeX: base.x, eyeY: base.y, eyeZ: base.z, field: idealField(next) })
     }
     rebuildPortals(active)
     clearFloorHover()

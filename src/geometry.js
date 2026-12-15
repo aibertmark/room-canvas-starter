@@ -247,3 +247,263 @@ export function roomsVerticallyOverlap(a, b, eps = EPS) {
   const b0 = roomElevation(b), b1 = b0 + b.height
   return a0 < b1 - eps && b0 < a1 - eps
 }
+
+/**
+ * 计算房间多边形内部的最大轴对齐内接矩形（用于 L 型/异形房间内安全摆放家具与相机出生点，保证绝不穿墙）。
+ */
+export function largestInscribedRect(room) {
+  const bounds = roomBounds(room)
+  if (!Array.isArray(room.contour) || room.contour.length < 5) {
+    return bounds
+  }
+  const contour = room.contour
+  const xs = [...new Set(contour.map(p => Number(p[0].toFixed(4))))].sort((a, b) => a - b)
+  const zs = [...new Set(contour.map(p => Number(p[1].toFixed(4))))].sort((a, b) => a - b)
+  if (xs.length < 2 || zs.length < 2) return bounds
+
+  const cellInside = (x0, x1, z0, z1) => {
+    const mx = (x0 + x1) / 2
+    const mz = (z0 + z1) / 2
+    const dx = Math.min(0.02, (x1 - x0) * 0.15)
+    const dz = Math.min(0.02, (z1 - z0) * 0.15)
+    return pointStrictlyInside(mx, mz, contour, 1e-5) &&
+      pointStrictlyInside(x0 + dx, z0 + dz, contour, 1e-5) &&
+      pointStrictlyInside(x1 - dx, z0 + dz, contour, 1e-5) &&
+      pointStrictlyInside(x1 - dx, z1 - dz, contour, 1e-5) &&
+      pointStrictlyInside(x0 + dx, z1 - dz, contour, 1e-5)
+  }
+
+  const nx = xs.length - 1
+  const nz = zs.length - 1
+  const grid = Array.from({ length: nz }, (_, iz) =>
+    Array.from({ length: nx }, (_, ix) => cellInside(xs[ix], xs[ix + 1], zs[iz], zs[iz + 1]))
+  )
+
+  let best = null
+  let bestScore = -1
+  for (let z0 = 0; z0 < nz; z0++) {
+    for (let z1 = z0; z1 < nz; z1++) {
+      for (let x0 = 0; x0 < nx; x0++) {
+        for (let x1 = x0; x1 < nx; x1++) {
+          let ok = true
+          for (let iz = z0; iz <= z1 && ok; iz++) {
+            for (let ix = x0; ix <= x1; ix++) {
+              if (!grid[iz][ix]) { ok = false; break }
+            }
+          }
+          if (!ok) continue
+          const w = xs[x1 + 1] - xs[x0]
+          const d = zs[z1 + 1] - zs[z0]
+          const area = w * d
+          // 面积为主，轻微偏好更方正、短边 >= 1.8m 的主活动区
+          const minSide = Math.min(w, d)
+          const score = area * (minSide >= 1.8 ? 1.15 : 1.0)
+          if (score > bestScore) {
+            bestScore = score
+            best = { x: xs[x0], z: zs[z0], width: w, depth: d, maxX: xs[x1 + 1], maxZ: zs[z1 + 1] }
+          }
+        }
+      }
+    }
+  }
+  return best || bounds
+}
+
+/**
+ * 提取房间内所有门洞与拱门的室内净空区（用于阻止家具堵门或贴门摆放）。
+ */
+export function roomDoorClearances(room, clearanceDepth = 0.85) {
+  const walls = roomWalls(room)
+  const zones = []
+  for (const o of room.openings || []) {
+    if (o.kind !== 'door' && o.kind !== 'archway' && o.kind !== 'arch') continue
+    const w = walls[o.wall]
+    if (!w) continue
+    const [ux, uz] = w.dir
+    const [nx, nz] = w.inward
+    const u0 = Math.max(0, o.offset - 0.04)
+    const u1 = Math.min(w.length, o.offset + o.width + 0.04)
+    const p1 = [w.a[0] + ux * u0, w.a[1] + uz * u0]
+    const p2 = [w.a[0] + ux * u1, w.a[1] + uz * u1]
+    const p3 = [p2[0] + nx * clearanceDepth, p2[1] + nz * clearanceDepth]
+    const p4 = [p1[0] + nx * clearanceDepth, p1[1] + nz * clearanceDepth]
+    const minX = Math.min(p1[0], p2[0], p3[0], p4[0])
+    const maxX = Math.max(p1[0], p2[0], p3[0], p4[0])
+    const minZ = Math.min(p1[1], p2[1], p3[1], p4[1])
+    const maxZ = Math.max(p1[1], p2[1], p3[1], p4[1])
+    const center = [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2]
+    zones.push({ opening: o, wall: w, center, inward: w.inward, minX, maxX, minZ, maxZ })
+  }
+  return zones
+}
+
+export const FURNITURE_ENVELOPES = {
+  open_hall: [5.6, 11.1, 2.95],
+  lounge: [4.0, 2.55, 1.85],
+  sleep: [3.45, 2.30, 1.35],
+  work: [3.35, 1.95, 1.45],
+  dining: [3.4, 2.65, 1.4],
+  kitchen: [2.95, 2.25, 2.2],
+  bath: [2.15, 2.15, 1.75],
+  stair: [2.5, 2.1, 2.7],
+  courtyard: [3.1, 2.2, 1.7],
+  terrace: [3.0, 2.1, 1.4]
+}
+
+function rectOverlapArea(a, b) {
+  const ox = Math.max(0, Math.min(a.maxX, b.maxX) - Math.max(a.x, b.x))
+  const oz = Math.max(0, Math.min(a.maxZ, b.maxZ) - Math.max(a.z, b.z))
+  return ox * oz
+}
+
+/**
+ * 遵守室内建筑物理法则计算家具摆放位置、朝向与 1:1 真实人体尺度：
+ * 1. 绝不放大超过 1:1 真实尺度（scale <= 1.0）；
+ * 2. 严格限定在 L 型/多边形房间的最大内接矩形内，绝不穿墙；
+ * 3. 自动避让所有门洞/拱门的开启与通行净空区，绝不堵门，并优先靠实墙摆放。
+ */
+export function chooseFurniturePlacement(room, env = FURNITURE_ENVELOPES[room?.kind]) {
+  if (!room || !env) return null
+  const [envW, envD, envH] = env
+  const bounds = roomBounds(room)
+  const rect = room.kind === 'open_hall' ? bounds : largestInscribedRect(room)
+  const wallPad = 0.10
+
+  if (room.kind === 'open_hall') {
+    const scale = Math.min(
+      1.0,
+      (bounds.width - 0.24) / envW,
+      (bounds.depth - 0.30) / envD,
+      (room.height - 0.12) / envH
+    )
+    return {
+      x: bounds.x + bounds.width / 2,
+      z: bounds.z + wallPad,
+      yaw: 0,
+      scale,
+      rect,
+      side: 'N',
+      doorPenalty: 0
+    }
+  }
+
+  const doors = roomDoorClearances(room, 0.82)
+  const walls = roomWalls(room)
+  const windows = []
+  for (const o of room.openings || []) {
+    if (o.kind !== 'window') continue
+    const w = walls[o.wall]
+    if (!w) continue
+    const p1 = [w.a[0] + w.dir[0] * o.offset, w.a[1] + w.dir[1] * o.offset]
+    const p2 = [w.a[0] + w.dir[0] * (o.offset + o.width), w.a[1] + w.dir[1] * (o.offset + o.width)]
+    windows.push({
+      x: Math.min(p1[0], p2[0]) - 0.12, maxX: Math.max(p1[0], p2[0]) + 0.12,
+      z: Math.min(p1[1], p2[1]) - 0.12, maxZ: Math.max(p1[1], p2[1]) + 0.12
+    })
+  }
+
+  const backWallSolidBonus = (side, spanMin, spanMax) => {
+    for (const w of walls) {
+      if (side === 'N' && Math.abs(w.a[1] - rect.z) < 0.08 && Math.abs(w.b[1] - rect.z) < 0.08) {
+        const wx0 = Math.min(w.a[0], w.b[0]), wx1 = Math.max(w.a[0], w.b[0])
+        if (Math.min(wx1, spanMax) - Math.max(wx0, spanMin) > (spanMax - spanMin) * 0.55) return 35
+      }
+      if (side === 'S' && Math.abs(w.a[1] - rect.maxZ) < 0.08 && Math.abs(w.b[1] - rect.maxZ) < 0.08) {
+        const wx0 = Math.min(w.a[0], w.b[0]), wx1 = Math.max(w.a[0], w.b[0])
+        if (Math.min(wx1, spanMax) - Math.max(wx0, spanMin) > (spanMax - spanMin) * 0.55) return 35
+      }
+      if (side === 'W' && Math.abs(w.a[0] - rect.x) < 0.08 && Math.abs(w.b[0] - rect.x) < 0.08) {
+        const wz0 = Math.min(w.a[1], w.b[1]), wz1 = Math.max(w.a[1], w.b[1])
+        if (Math.min(wz1, spanMax) - Math.max(wz0, spanMin) > (spanMax - spanMin) * 0.55) return 35
+      }
+      if (side === 'E' && Math.abs(w.a[0] - rect.maxX) < 0.08 && Math.abs(w.b[0] - rect.maxX) < 0.08) {
+        const wz0 = Math.min(w.a[1], w.b[1]), wz1 = Math.max(w.a[1], w.b[1])
+        if (Math.min(wz1, spanMax) - Math.max(wz0, spanMin) > (spanMax - spanMin) * 0.55) return 35
+      }
+    }
+    return 0
+  }
+
+  const sides = [
+    { side: 'N', yaw: 0, availW: rect.width, availD: rect.depth },
+    { side: 'E', yaw: -Math.PI / 2, availW: rect.depth, availD: rect.width },
+    { side: 'S', yaw: Math.PI, availW: rect.width, availD: rect.depth },
+    { side: 'W', yaw: Math.PI / 2, availW: rect.depth, availD: rect.width }
+  ]
+
+  let best = null
+  for (const cfg of sides) {
+    const scale = Math.min(
+      1.0,
+      (cfg.availW - wallPad * 2) / envW,
+      (cfg.availD - wallPad * 2 - 0.15) / envD,
+      (room.height - 0.12) / envH
+    )
+    if (!(scale > 0.25) || !Number.isFinite(scale)) continue
+    const effW = envW * scale
+    const effD = envD * scale
+    const maxShift = Math.max(0, (cfg.availW - wallPad * 2 - effW) / 2)
+    const shifts = maxShift > 0.06 ? [0, -maxShift, maxShift, -maxShift * 0.5, maxShift * 0.5] : [0]
+
+    for (const shift of shifts) {
+      let ax, az, foot, backStrip, spanMin, spanMax
+      if (cfg.side === 'N') {
+        ax = rect.x + rect.width / 2 + shift
+        az = rect.z + wallPad
+        foot = { x: ax - effW / 2, maxX: ax + effW / 2, z: az, maxZ: az + effD }
+        backStrip = { x: foot.x, maxX: foot.maxX, z: rect.z - 0.12, maxZ: rect.z + 0.25 }
+        spanMin = foot.x; spanMax = foot.maxX
+      } else if (cfg.side === 'S') {
+        ax = rect.x + rect.width / 2 + shift
+        az = rect.maxZ - wallPad
+        foot = { x: ax - effW / 2, maxX: ax + effW / 2, z: az - effD, maxZ: az }
+        backStrip = { x: foot.x, maxX: foot.maxX, z: rect.maxZ - 0.25, maxZ: rect.maxZ + 0.12 }
+        spanMin = foot.x; spanMax = foot.maxX
+      } else if (cfg.side === 'W') {
+        ax = rect.x + wallPad
+        az = rect.z + rect.depth / 2 + shift
+        foot = { x: ax, maxX: ax + effD, z: az - effW / 2, maxZ: az + effW / 2 }
+        backStrip = { x: rect.x - 0.12, maxX: rect.x + 0.25, z: foot.z, maxZ: foot.maxZ }
+        spanMin = foot.z; spanMax = foot.maxZ
+      } else {
+        ax = rect.maxX - wallPad
+        az = rect.z + rect.depth / 2 + shift
+        foot = { x: ax - effD, maxX: ax, z: az - effW / 2, maxZ: az + effW / 2 }
+        backStrip = { x: rect.maxX - 0.25, maxX: rect.maxX + 0.12, z: foot.z, maxZ: foot.maxZ }
+        spanMin = foot.z; spanMax = foot.maxZ
+      }
+
+      let doorPenalty = 0
+      for (const dz of doors) {
+        const hitFoot = rectOverlapArea(foot, { x: dz.minX, maxX: dz.maxX, z: dz.minZ, maxZ: dz.maxZ })
+        const hitBack = rectOverlapArea(backStrip, { x: dz.minX, maxX: dz.maxX, z: dz.minZ, maxZ: dz.maxZ })
+        if (hitFoot > 0.01) doorPenalty += 900 + hitFoot * 600
+        if (hitBack > 0.01) doorPenalty += 1200
+      }
+
+      let winPenalty = 0
+      for (const wz of windows) {
+        if (rectOverlapArea(backStrip, wz) > 0.01) winPenalty += 120
+      }
+
+      const solidBonus = backWallSolidBonus(cfg.side, spanMin, spanMax)
+      const kindBonus = room.kind === 'stair' && cfg.side === 'W' ? 40 : 0
+      const centerBonus = Math.abs(shift) < 0.02 ? 8 : 0
+      const score = scale * 60 + solidBonus + kindBonus + centerBonus - doorPenalty - winPenalty
+
+      if (!best || score > best.score) {
+        best = { x: ax, z: az, yaw: cfg.yaw, scale, rect, foot, score, side: cfg.side, doorPenalty }
+      }
+    }
+  }
+
+  return best || {
+    x: rect.x + rect.width / 2,
+    z: rect.z + wallPad,
+    yaw: 0,
+    scale: Math.min(1.0, (rect.width - 0.24) / envW, (rect.depth - 0.24) / envD, (room.height - 0.12) / envH),
+    rect,
+    side: 'N',
+    doorPenalty: 0
+  }
+}

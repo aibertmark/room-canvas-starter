@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { planFurnitureWithAI } from '../src/furniture-ai.js'
+import { chooseFurniturePlacement, largestInscribedRect, pointInPolygon, roomContour } from '../src/geometry.js'
 import { buildBreakerSchedule } from '../src/mep.js'
 import { planMepWithAI } from '../src/mep-ai.js'
 import { validateProject } from '../src/validate.js'
@@ -51,4 +52,44 @@ test('planFurnitureWithAI 支持自然语言家具软装布局规划，产出合
     items: res.items
   }
   assert.equal(validateProject(merged), merged)
+})
+
+test('chooseFurniturePlacement 遵守建筑物理法则：1:1 人体尺度不放大、L型房间不穿墙、自动避开门洞不堵门', () => {
+  // L 型大套房（模拟 2F 北套房，西南缺口为套卫）
+  const lSuite = {
+    id: 'l_suite',
+    kind: 'sleep',
+    height: 3.0,
+    contour: [[0, 0], [6, 0], [6, 5.15], [1.99, 5.15], [1.99, 2.33], [0, 2.33]],
+    openings: [
+      { id: 'w0', kind: 'window', wall: 0, offset: 2.5, width: 2.9, height: 2.1, sill: 0.45 },
+      { id: 'd1', kind: 'door', wall: 2, offset: 2.8, width: 0.9, height: 2.2 },
+      { id: 'd2', kind: 'door', wall: 3, offset: 1.2, width: 0.85, height: 2.2 }
+    ]
+  }
+  const rect = largestInscribedRect(lSuite)
+  assert.ok(rect.x >= 1.98 && rect.width >= 3.9, '应选出东侧 4.01×5.15m 主卧内接矩形')
+  const bedPlace = chooseFurniturePlacement(lSuite)
+  assert.ok(bedPlace.scale <= 1.0, '大房间不得把双人床放大超过 1:1 真实尺度')
+  assert.equal(bedPlace.doorPenalty, 0, '双人床摆放不得遮挡任一门洞')
+  const poly = roomContour(lSuite)
+  for (const [x, z] of [[bedPlace.foot.x, bedPlace.foot.z], [bedPlace.foot.maxX, bedPlace.foot.z], [bedPlace.foot.maxX, bedPlace.foot.maxZ], [bedPlace.foot.x, bedPlace.foot.maxZ]]) {
+    assert.equal(pointInPolygon(x, z, poly, 1e-4), true, '家具四角必须完全落在 L 型房间内部，严禁穿墙')
+  }
+
+  // L 型书房（北墙与南墙均有门洞，模拟 3F 书房）
+  const lStudy = {
+    id: 'l_study',
+    kind: 'work',
+    height: 3.1,
+    contour: [[0, 4.59], [1.94, 4.59], [1.94, 5.15], [5.6, 5.15], [5.6, 8.26], [0, 8.26]],
+    openings: [
+      { id: 'd_north', kind: 'door', wall: 2, offset: 0.25, width: 0.95, height: 2.25 },
+      { id: 'd_south', kind: 'door', wall: 4, offset: 0.75, width: 2.2, height: 2.5 }
+    ]
+  }
+  const deskPlace = chooseFurniturePlacement(lStudy)
+  assert.ok(deskPlace.scale <= 1.0)
+  assert.equal(deskPlace.doorPenalty, 0, '书桌必须避开北门与南露台门，严禁摆在门口挡门')
+  assert.ok(deskPlace.side === 'W' || deskPlace.side === 'E', '应优先背靠实墙而非门墙')
 })
