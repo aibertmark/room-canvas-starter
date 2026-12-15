@@ -172,6 +172,136 @@ function start({ project, source }) {
     if (scope && !validIds.has(scope)) scope = ''
   }
 
+  const historyStack = {
+    undo: [],
+    redo: [],
+    lastJson: '',
+    dirty: false,
+    restoring: false
+  }
+  const captureSnapshot = () => JSON.stringify({ project, plans })
+  historyStack.lastJson = captureSnapshot()
+
+  function syncHistoryUI() {
+    const uBtn = $('#undo-btn'), rBtn = $('#redo-btn')
+    const dot = $('#dirty-dot'), sBtn = $('#save-global')
+    if (uBtn) uBtn.disabled = historyStack.undo.length === 0
+    if (rBtn) rBtn.disabled = historyStack.redo.length === 0
+    if (dot) dot.hidden = !historyStack.dirty
+    if (sBtn) {
+      sBtn.classList.toggle('dirty', historyStack.dirty)
+      sBtn.textContent = historyStack.dirty ? '保存修改 *' : '保存项目'
+    }
+  }
+
+  function recordIfMutated() {
+    if (historyStack.restoring) return
+    const nowJson = captureSnapshot()
+    if (nowJson === historyStack.lastJson) return
+    historyStack.undo.push(historyStack.lastJson)
+    if (historyStack.undo.length > 40) historyStack.undo.shift()
+    historyStack.redo.length = 0
+    historyStack.lastJson = nowJson
+    historyStack.dirty = true
+    syncHistoryUI()
+  }
+
+  function applySnapshotJson(rawJson, toastMsg) {
+    historyStack.restoring = true
+    try {
+      const snap = JSON.parse(rawJson)
+      project = snap.project
+      plans.A = snap.plans.A
+      plans.B = snap.plans.B
+      base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
+      historyStack.lastJson = captureSnapshot()
+      historyStack.dirty = true
+      syncRoomCatalog()
+      if (scene) { scene.dispose(); scene = null }
+      notify(toastMsg)
+      render()
+    } finally {
+      historyStack.restoring = false
+      syncHistoryUI()
+    }
+  }
+
+  function undoAction() {
+    recordIfMutated()
+    if (!historyStack.undo.length) return notify('已回到最初状态，无可撤销步骤。')
+    const prev = historyStack.undo.pop()
+    historyStack.redo.push(historyStack.lastJson)
+    applySnapshotJson(prev, `已撤销上一步操作（剩余可撤销 ${historyStack.undo.length} 步）。`)
+  }
+
+  function redoAction() {
+    if (!historyStack.redo.length) return notify('当前已是最新状态，无可重做步骤。')
+    const next = historyStack.redo.pop()
+    historyStack.undo.push(historyStack.lastJson)
+    applySnapshotJson(next, `已重做操作（剩余可重做 ${historyStack.redo.length} 步）。`)
+  }
+
+  async function saveGlobalProject() {
+    if (!project.rooms.length) return notify('请先添加至少 1 个房间再保存。')
+    const next = { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
+    for (const r of project.rooms) r.finishes = structuredClone(plans[scheme][r.id] || r.finishes)
+    return persistProject(next)
+  }
+
+  async function openHistoryDialog() {
+    const dlg = $('#history-dialog')
+    const list = $('#history-list')
+    list.replaceChildren(el('p', '正在读取本地历史备份…'))
+    dlg.showModal()
+    try {
+      const res = await fetch('/api/backups')
+      const data = await res.json().catch(() => ({}))
+      const backups = data.backups || []
+      list.replaceChildren()
+      if (!backups.length) {
+        list.append(el('p', '暂无历史备份。每次保存本地项目时，系统都会自动在 private/.backups/ 保留最近 20 个版本。'))
+        return
+      }
+      for (const b of backups) {
+        const row = el('div', '', 'history-row')
+        const left = el('div')
+        const dt = new Date(b.mtime).toLocaleString('zh-CN', { hour12: false })
+        left.append(el('strong', b.title || b.file), el('small', `${dt} · ${b.roomCount} 个空间 · ${(b.size / 1024).toFixed(1)} KB`))
+        const btnR = button('恢复此版本', async () => {
+          btnR.disabled = true
+          try {
+            const r = await fetch('/api/backups/restore', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ file: b.file })
+            })
+            const body = await r.json().catch(() => ({}))
+            if (!r.ok) throw new Error(body.error || '恢复失败')
+            historyStack.restoring = true
+            project = body.project
+            base = Object.fromEntries(project.rooms.map(rm => [rm.id, structuredClone(rm.finishes)]))
+            plans.A = structuredClone(base)
+            plans.B = structuredClone(base)
+            historyStack.lastJson = captureSnapshot()
+            historyStack.dirty = false
+            historyStack.restoring = false
+            syncRoomCatalog()
+            dlg.close()
+            notify(`已恢复历史备份「${dt}」（当前改动已自动另存备份）。`)
+            rebuildSceneNow()
+          } catch (err) {
+            notify(err.message || '恢复备份失败。', true)
+            btnR.disabled = false
+          }
+        }, 'mini')
+        row.append(left, btnR)
+        list.append(row)
+      }
+    } catch {
+      list.replaceChildren(el('p', '读取历史备份失败。'))
+    }
+  }
+
   async function persistProject(payload) {
     try {
       const res = await fetch('/api/project', {
@@ -183,6 +313,9 @@ function start({ project, source }) {
       if (!res.ok) throw new Error(body.error || '当前处于只读模式，无法写入本地项目。')
       base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
       document.body.dataset.source = body.source || 'private'
+      historyStack.lastJson = captureSnapshot()
+      historyStack.dirty = false
+      syncHistoryUI()
       notify('已保存到 private/project.json（自动保留历史备份）。')
       return true
     } catch (err) {
@@ -2071,6 +2204,8 @@ function start({ project, source }) {
   }
 
   function render() {
+    recordIfMutated()
+    syncHistoryUI()
     const planar = mode === 'plan'
     const less = motion.matches || reduced
     const focused = document.activeElement?.dataset
@@ -2167,6 +2302,13 @@ function start({ project, source }) {
   $('#blender').onclick = () => show('blender')
   $('#render').onclick = () => show('render')
   $('#close').onclick = () => show('')
+  $('#undo-btn').onclick = undoAction
+  $('#redo-btn').onclick = redoAction
+  $('#save-global').onclick = saveGlobalProject
+  $('#history-btn').onclick = openHistoryDialog
+  $('#history-close').onclick = () => $('#history-dialog').close()
+  for (const b of all('[data-guide]')) b.onclick = () => show(b.dataset.guide)
+  $('#guide-hide').onclick = () => { $('#guide-bar').hidden = true }
   $('#reduce').onclick = () => { reduced = !reduced; render() }
   for (const b of all('[data-mode]')) b.onclick = () => switchMode(b.dataset.mode)
   for (const b of all('[data-light]')) b.onclick = () => { lighting = b.dataset.light; render() }
@@ -2185,10 +2327,34 @@ function start({ project, source }) {
     $('#save').removeAttribute('href')
   }
   window.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open || $('#cad-dialog')?.open) return
+    const mod = e.metaKey || e.ctrlKey
+    if (mod && e.key.toLowerCase() === 's') {
+      e.preventDefault()
+      saveGlobalProject()
+      return
+    }
+    const tag = document.activeElement?.tagName
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+    if (mod && !typing && e.key.toLowerCase() === 'z') {
+      e.preventDefault()
+      if (e.shiftKey) redoAction()
+      else undoAction()
+      return
+    }
+    if (mod && !typing && e.key.toLowerCase() === 'y') {
+      e.preventDefault()
+      redoAction()
+      return
+    }
+    if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open || $('#cad-dialog')?.open || $('#history-dialog')?.open) return
     if (tool === 'edit' && editor.isBusy()) return editor.cancelActive()
     if (room && tool !== 'edit') home()
     else if (tool) show('')
+  })
+  window.addEventListener('beforeunload', e => {
+    if (!historyStack.dirty) return
+    e.preventDefault()
+    e.returnValue = ''
   })
   motion.addEventListener('change', render)
   window.addEventListener('pagehide', e => { if (!e.persisted) scene?.dispose() })

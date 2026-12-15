@@ -7,6 +7,7 @@ const muted = '#5b6963'
 const glass = '#4b7c9b'
 const highlight = '#c15f35'
 const observers = new WeakMap()
+const panZoomStore = new WeakMap()
 
 function attrs(node, values) {
   for (const [key, value] of Object.entries(values)) node.setAttribute(key, value)
@@ -56,7 +57,7 @@ function drawWallDimensions(layer, room, originX, originY, left, top, scale, fla
   const walls = roomWalls(room)
   for (const wall of walls) {
     const pxLen = wall.length * scale
-    if (pxLen < 46) continue
+    if (pxLen < 60) continue
     const [ux, uz] = wall.dir
     const [nx, nz] = wall.inward
     const mx = originX + ((wall.a[0] + wall.b[0]) / 2 - left) * scale + nx * 12
@@ -645,13 +646,76 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     })
   }
 
+  const pz = panZoomStore.get(host) || { k: 1, tx: 0, ty: 0 }
+  panZoomStore.set(host, pz)
+  let lastSize = { w: 0, h: 0 }
+
+  // 滚轮缩放（围绕鼠标指针无级缩放 0.6× ~ 6×）与背景拖拽平移
+  svg.addEventListener('wheel', e => {
+    e.preventDefault()
+    const rect = svg.getBoundingClientRect()
+    if (!rect.width || !rect.height || !lastSize.w) return
+    const mx = e.clientX - rect.left
+    const my = e.clientY - rect.top
+    const [wx, wz] = toWorld(e.clientX, e.clientY)
+    const factor = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0018)
+    const nextK = Math.max(0.6, Math.min(6, pz.k * factor))
+    if (Math.abs(nextK - pz.k) < 1e-4) return
+    const baseScale = view.scale / pz.k
+    const nextScale = baseScale * nextK
+    pz.k = nextK
+    pz.tx = mx - (wx - left) * nextScale - (lastSize.w - width * nextScale) / 2
+    pz.ty = my - (wz - top) * nextScale - (lastSize.h - depth * nextScale) / 2
+    layout(lastSize.w, lastSize.h)
+  }, { passive: false })
+
+  let panning = null
+  svg.addEventListener('pointerdown', e => {
+    const onBg = e.target === svg || e.button === 1 || e.altKey
+    if (!onBg || (e.button !== 0 && e.button !== 1)) return
+    panning = { id: e.pointerId, x: e.clientX, y: e.clientY, tx: pz.tx, ty: pz.ty }
+    svg.setPointerCapture(e.pointerId)
+    svg.style.cursor = 'grabbing'
+  })
+  svg.addEventListener('pointermove', e => {
+    if (!panning || panning.id !== e.pointerId) return
+    pz.tx = panning.tx + (e.clientX - panning.x)
+    pz.ty = panning.ty + (e.clientY - panning.y)
+    if (lastSize.w) layout(lastSize.w, lastSize.h)
+  })
+  const stopPan = e => {
+    if (!panning || panning.id !== e.pointerId) return
+    panning = null
+    svg.style.cursor = edit && edit.mode !== 'select' ? 'crosshair' : ''
+  }
+  svg.addEventListener('pointerup', stopPan)
+  svg.addEventListener('pointercancel', stopPan)
+
+  const zoomBar = host.ownerDocument.createElement('div')
+  zoomBar.className = 'plan-zoom-bar'
+  const zOut = host.ownerDocument.createElement('button')
+  zOut.type = 'button'; zOut.textContent = '−'; zOut.title = '缩小平面图'
+  const zReset = host.ownerDocument.createElement('button')
+  zReset.type = 'button'; zReset.textContent = Math.round(pz.k * 100) + '%'; zReset.title = '重置平面图缩放与平移'
+  const zIn = host.ownerDocument.createElement('button')
+  zIn.type = 'button'; zIn.textContent = '+'; zIn.title = '放大平面图'
+  zOut.onclick = () => { pz.k = Math.max(0.6, pz.k / 1.25); if (lastSize.w) layout(lastSize.w, lastSize.h) }
+  zIn.onclick = () => { pz.k = Math.min(6, pz.k * 1.25); if (lastSize.w) layout(lastSize.w, lastSize.h) }
+  zReset.onclick = () => { pz.k = 1; pz.tx = 0; pz.ty = 0; if (lastSize.w) layout(lastSize.w, lastSize.h) }
+  zoomBar.append(zOut, zReset, zIn)
+  host.append(zoomBar)
+
   function layout(w, h) {
     if (!w || !h) return
+    lastSize = { w, h }
     const edge = Math.min(w, h)
     const size = Math.max(11, Math.min(15, edge / 45))
     const margin = Math.min(edge * 0.15, size * 2.4 + edge * 0.028)
-    const scale = Math.min((w - 2 * margin) / width, (h - 2 * margin) / depth)
-    const x = (w - width * scale) / 2, y = (h - depth * scale) / 2
+    const baseScale = Math.min((w - 2 * margin) / width, (h - 2 * margin) / depth)
+    const scale = baseScale * pz.k
+    const x = (w - width * scale) / 2 + pz.tx
+    const y = (h - depth * scale) / 2 + pz.ty
+    zReset.textContent = Math.round(pz.k * 100) + '%'
     Object.assign(view, { x, y, scale, size })
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`)
     underlay.replaceChildren()

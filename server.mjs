@@ -553,6 +553,50 @@ export async function createViewer({ root = here, example = false } = {}) {
       }
     }
 
+    if (req.method === 'GET' && url === '/api/backups') {
+      if (example) return send(200, JSON.stringify({ backups: [] }), '.json')
+      try {
+        const backupDir = path.join(root, 'private', '.backups')
+        const names = await readdir(backupDir).catch(() => [])
+        const files = names.filter(n => /^project-[a-z0-9_.-]+\.json$/i.test(n)).sort().reverse().slice(0, 20)
+        const backups = []
+        for (const name of files) {
+          const fp = path.join(backupDir, name)
+          const st = await lstat(fp).catch(() => null)
+          if (!st || !st.isFile() || st.size > maxProjectBytes) continue
+          let title = '', roomCount = 0
+          try {
+            const parsed = JSON.parse(await readFile(fp, 'utf8'))
+            title = String(parsed.title || '')
+            roomCount = Array.isArray(parsed.rooms) ? parsed.rooms.length : 0
+          } catch { /* ignore */ }
+          backups.push({ file: name, size: st.size, mtime: st.mtime.toISOString(), title, roomCount })
+        }
+        return send(200, JSON.stringify({ backups }), '.json')
+      } catch (err) {
+        return send(500, JSON.stringify({ error: err.message || '读取历史备份失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/backups/restore') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法恢复备份。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 16 * 1024)).toString('utf8').trim()
+        const body = raw ? JSON.parse(raw) : {}
+        const file = String(body.file || '')
+        if (!/^project-[a-z0-9_.-]+\.json$/i.test(file)) {
+          return send(400, JSON.stringify({ error: '备份文件名不合法。' }), '.json')
+        }
+        const fp = path.join(root, 'private', '.backups', file)
+        await ordinary(fp, false, maxProjectBytes)
+        const parsed = JSON.parse(await readFile(fp, 'utf8'))
+        current = await savePrivateProject(parsed, { root })
+        return send(200, JSON.stringify({ ok: true, project: current.project, restored: file }), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '恢复历史备份失败。' }), '.json')
+      }
+    }
+
     if (req.method === 'PUT' && url === '/api/project') {
       if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法写入本地项目。' }), '.json')
       if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) {

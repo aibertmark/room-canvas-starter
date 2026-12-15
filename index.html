@@ -37,6 +37,15 @@
     </header>
     <section class="work">
       <div class="stage">
+        <div id="guide-bar" class="guide-bar" aria-label="设计流程指引">
+          <span>流程：</span>
+          <button data-guide="edit">① 户型/识图</button>
+          <button data-guide="calibrate">② 测绘校尺</button>
+          <button data-guide="finish">③ 换材软装</button>
+          <button data-guide="lines">④ 水电/施工图</button>
+          <button data-guide="render">⑤ 3D/AI 出图</button>
+          <button id="guide-hide" class="square" aria-label="收起流程指引" title="收起流程指引">×</button>
+        </div>
         <div id="view"></div>
         <div id="plan" hidden></div>
         <p id="status" role="status">正在加载空间…</p>
@@ -44,9 +53,20 @@
       <aside aria-label="查看工具" inert>
         <div class="side-head">
           <h2 id="heading"></h2>
-          <button id="close" class="square" aria-label="收起工具"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+          <div class="side-acts">
+            <button id="undo-btn" class="square" title="撤销 (Ctrl/Cmd+Z)" aria-label="撤销" disabled>↩</button>
+            <button id="redo-btn" class="square" title="重做 (Ctrl/Cmd+Shift+Z)" aria-label="重做" disabled>↪</button>
+            <button id="close" class="square" aria-label="收起工具"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+          </div>
         </div>
         <div id="panel"></div>
+        <div id="save-bar" class="save-bar">
+          <span id="dirty-dot" class="dirty-dot" hidden>● 有未保存修改</span>
+          <div class="save-bar-acts">
+            <button id="history-btn" class="mini" title="查看并一键恢复历史备份">历史备份</button>
+            <button id="save-global" class="mini save-now" title="保存当前项目 (Ctrl/Cmd+S)">保存项目</button>
+          </div>
+        </div>
       </aside>
     </section>
     <footer>
@@ -82,6 +102,13 @@
       </div>
     </div>
     <div id="cad-canvas" class="cad-canvas"></div>
+  </dialog>
+  <dialog id="history-dialog" class="history-dialog" aria-label="项目历史备份恢复">
+    <div class="cad-bar">
+      <strong>历史备份与一键回滚</strong>
+      <button id="history-close">关闭</button>
+    </div>
+    <div id="history-list" class="history-list"></div>
   </dialog>
   <noscript>需要在浏览器中启用 JavaScript。</noscript>
 </body>
