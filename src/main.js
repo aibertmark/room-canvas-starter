@@ -128,6 +128,10 @@ function start({ project, source }) {
       render()
     },
     async onSave() {
+      if (!project.rooms.length) {
+        notify('新平面图已加载，请先描出至少 1 个房间（或复制 AI 识图指令自动生成户型），再保存项目。')
+        return false
+      }
       const next = { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
       for (const r of project.rooms) r.finishes = structuredClone(plans[scheme][r.id] || r.finishes)
       return persistProject(next)

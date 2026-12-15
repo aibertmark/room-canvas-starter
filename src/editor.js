@@ -72,6 +72,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
   let pendingDxf = null
   let dirty = false
   let hideRooms = false
+  let previousSnapshot = null
 
   function markDirty() {
     dirty = true
@@ -229,6 +230,19 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
       }
       const dims = await readImageSize(data.url)
       pendingDxf = null
+      if (project.rooms.length) {
+        previousSnapshot = structuredClone({
+          title: project.title,
+          rooms: project.rooms,
+          routes: project.routes,
+          items: project.items,
+          cameras: project.cameras
+        })
+      }
+      project.rooms = []
+      project.routes = []
+      if (project.items) project.items = []
+      if (project.cameras) project.cameras = []
       project.floorplan = {
         file: safeName,
         pixelsPerMeter: Math.max(10, Math.round(dims.width / 10)),
@@ -237,13 +251,13 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         widthPx: dims.width,
         heightPx: dims.height
       }
-      hideRooms = true
+      hideRooms = false
       dirty = true
       mode = 'calibrate'
       calibPoints = []
       setRoom(null)
-      notify('新底图已替换显示（已自动隐藏旧房间层）。点图上已知尺寸两端完成校准，或取消隐藏叠加描图。')
-      onMutate()
+      notify('已自动清空旧户型并替换为新平面图！先点两点校准比例尺，或直接点「画房间」/ 复制 AI 识图指令建模。')
+      onMutate({ rebuildScene: true })
     } catch (err) {
       notify(err.message || '上传平面图失败。')
     }
@@ -436,8 +450,29 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         hideLabel.append(hideBox, document.createTextNode('仅看新底图（隐藏已有房间层）'))
         meta.append(opLabel, opRange, hideLabel)
       }
-      meta.append(
-        btn('清空旧房间（从新底图重新画）', () => {
+      if (previousSnapshot) {
+        meta.append(btn('撤销替换（恢复旧房间）', () => {
+          project.title = previousSnapshot.title
+          project.rooms = previousSnapshot.rooms
+          project.routes = previousSnapshot.routes
+          if (previousSnapshot.items) project.items = previousSnapshot.items
+          if (previousSnapshot.cameras) project.cameras = previousSnapshot.cameras
+          previousSnapshot = null
+          hideRooms = false
+          dirty = true
+          notify('已恢复替换前的房间，可叠加在新底图上核对。')
+          onMutate({ rebuildScene: true })
+        }, 'muted full'))
+      }
+      if (project.rooms.length) {
+        meta.append(btn('清空当前房间', () => {
+          previousSnapshot = structuredClone({
+            title: project.title,
+            rooms: project.rooms,
+            routes: project.routes,
+            items: project.items,
+            cameras: project.cameras
+          })
           project.rooms = []
           project.routes = []
           if (project.items) project.items = []
@@ -446,17 +481,17 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
           setRoom(null)
           dirty = true
           mode = 'draw'
-          notify('已清空旧房间，现在可以直接点「画房间」沿新底图描边（画完至少 1 个房间后即可保存）。')
+          notify('已清空当前房间，可直接沿底图描边（画完至少 1 个房间后即可保存）。')
           onMutate({ rebuildScene: true })
-        }, 'muted full'),
-        btn('移除底图引用', () => {
-          delete project.floorplan
-          pendingDxf = null
-          hideRooms = false
-          dirty = true
-          onMutate()
-        }, 'muted')
-      )
+        }, 'muted full'))
+      }
+      meta.append(btn('移除底图引用', () => {
+        delete project.floorplan
+        pendingDxf = null
+        hideRooms = false
+        dirty = true
+        onMutate()
+      }, 'muted'))
       panel.append(meta)
     }
 
