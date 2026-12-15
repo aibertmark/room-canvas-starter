@@ -71,15 +71,29 @@ function safeSlug(raw, maxLen = 48) {
   return s || 'asset'
 }
 
+async function fetchWithRetry(url, headers = {}, retries = 2) {
+  let lastErr
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, ...headers } })
+      if (res.ok) return res
+      lastErr = Object.assign(new Error(`上游素材库请求失败（HTTP ${res.status}）`), { status: 502 })
+      if (res.status < 500) break
+    } catch (err) {
+      lastErr = Object.assign(new Error(`网络请求失败：${err.message}`), { status: 502 })
+    }
+    await new Promise(r => setTimeout(r, 400 * (i + 1)))
+  }
+  throw lastErr
+}
+
 async function fetchJson(url, headers = {}) {
-  const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, ...headers } })
-  if (!res.ok) throw Object.assign(new Error(`上游素材库请求失败（HTTP ${res.status}）`), { status: 502 })
+  const res = await fetchWithRetry(url, headers)
   return res.json()
 }
 
 async function downloadToFile(url, destPath) {
-  const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT } })
-  if (!res.ok) throw Object.assign(new Error(`下载素材文件失败（HTTP ${res.status}）`), { status: 502 })
+  const res = await fetchWithRetry(url)
   const buf = Buffer.from(await res.arrayBuffer())
   await mkdir(path.dirname(destPath), { recursive: true })
   await writeFile(destPath, buf)
