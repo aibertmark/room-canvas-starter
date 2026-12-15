@@ -16,6 +16,8 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   const centroid = roomCentroid(data)
   const elev = roomElevation(data)
   const level = roomLevel(data)
+  const isOutdoor = data.kind === 'courtyard' || data.kind === 'terrace'
+  const isTerrace = data.kind === 'terrace'
   const { width: w, depth: d } = bounds
   const h = data.height
   const root = new THREE.Group()
@@ -58,7 +60,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   ceiling.rotation.x = Math.PI / 2
   ceiling.position.y = h
   ceiling.visible = false
-  root.add(ceiling)
+  if (!isOutdoor) root.add(ceiling)
 
   const wallsGroup = new THREE.Group()
   root.add(wallsGroup)
@@ -96,10 +98,18 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     }
 
     function baseboard(u0, u1) {
-      wallBox(palette.trim, u0, u1, 0, 0.076, 0.012, t + 0.006, false)
+      if (!isOutdoor) wallBox(palette.trim, u0, u1, 0, 0.076, 0.012, t + 0.006, false)
     }
 
     const wallOpenings = openingsByWall.get(wall.index) || []
+    if (isTerrace && wallOpenings.length === 0) {
+      // 露天露台：1.15m 极窄黑金框钢化玻璃护栏
+      const railH = Math.min(h, 1.15)
+      wallBox(palette.frame, 0, wall.length, 0, 0.06, t, t / 2, false)
+      wallBox(palette.glass, 0, wall.length, 0.06, railH - 0.04, 0.018, t / 2, false, true)
+      wallBox(palette.frame, 0, wall.length, railH - 0.04, railH, t * 1.1, t / 2, false)
+      continue
+    }
     let cursor = 0
     for (const o of wallOpenings) {
       if (o.offset > cursor + 1e-4) {
@@ -204,7 +214,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   const center = new THREE.Vector3(centroid[0], elev + 0.5, centroid[1])
 
   function section(progress, forceFull = false) {
-    const sillCut = Math.min(0.68, h * 0.38)
+    const sillCut = isOutdoor ? h : Math.min(0.72, h * 0.38)
     const cutMain = forceFull ? h : lerp(sillCut, h, smoothstep(progress, 0.6, 0.94))
     const cutFront = forceFull ? h : lerp(sillCut, h, smoothstep(progress, 0.94, 1))
     for (const part of sectionParts) {
@@ -219,7 +229,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
         part.mesh.position.y = part.y0 + segH / 2
       }
     }
-    ceiling.visible = forceFull || progress > 0.97
+    ceiling.visible = !isOutdoor && (forceFull || progress > 0.97)
   }
   function shade(grey) {
     greyMode = grey
@@ -284,6 +294,8 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 1.04
   const canvas = renderer.domElement
   Object.assign(canvas.style, { display: 'block', width: '100%', height: '100%', touchAction: 'none', cursor: 'grab' })
   canvas.tabIndex = 0
@@ -299,13 +311,13 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   }
   const surfaces = createSurfaces(project.materials, redraw, onError)
   const palette = {
-    trim: plain(0xf4f1ea),
-    edge: plain(0xb9b8b5),
+    trim: plain(0xf3eee6, { roughness: 0.68 }),
+    edge: plain(0xa9a299, { roughness: 0.88 }),
     slab: plain(0xd0d5da),
     clay: plain(0xe4e7e8),
-    frame: plain(0x5f6864, { roughness: 0.55 }),
+    frame: plain(0x3a342f, { roughness: 0.38, metalness: 0.45 }),
     glass: new THREE.MeshStandardMaterial({
-      color: 0xaad4ec, roughness: 0.12, metalness: 0.1, transparent: true, opacity: 0.28, depthWrite: false
+      color: 0xd4e6ee, roughness: 0.08, metalness: 0.15, transparent: true, opacity: 0.26, depthWrite: false
     }),
     glassGrey: new THREE.MeshStandardMaterial({
       color: 0xcbd5dc, roughness: 0.25, transparent: true, opacity: 0.22, depthWrite: false

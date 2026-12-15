@@ -5,10 +5,16 @@ import {
 
 const roomKinds = [
   ['empty', '空房间（待布置）'],
-  ['lounge', '会客区'],
-  ['sleep', '休息间'],
-  ['work', '书房 / 创作间'],
-  ['dining', '用餐区']
+  ['open_hall', '开放式客餐厨大厅'],
+  ['lounge', '会客 / 客厅'],
+  ['dining', '餐厅 / 水吧'],
+  ['kitchen', '开放厨房 / 中岛'],
+  ['sleep', '卧室 / 主卧套房'],
+  ['work', '书房 / 休闲厅'],
+  ['bath', '卫浴 / 主卫'],
+  ['stair', '弧梯 / 电梯厅'],
+  ['courtyard', '庭院（无顶棚）'],
+  ['terrace', '露台（玻璃护栏）']
 ]
 
 const openingPresets = {

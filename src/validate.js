@@ -167,7 +167,11 @@ export function validateProject(value) {
       if (typeof item.color !== 'string' || !/^#[a-f0-9]{6}$/i.test(item.color)) {
         fail(at + '.color', '应为六位十六进制颜色 #rrggbb')
       }
-      if (Object.hasOwn(item, 'pattern')) choice(item.pattern, at + '.pattern', ['oak', 'stone', 'plain'])
+      if (Object.hasOwn(item, 'pattern')) {
+        choice(item.pattern, at + '.pattern', v2
+          ? ['oak', 'stone', 'plain', 'marble', 'travertine', 'walnut']
+          : ['oak', 'stone', 'plain'])
+      }
       if (Object.hasOwn(item, 'texture')) file(item.texture, at + '.texture', 'image')
     })
 
@@ -180,7 +184,9 @@ export function validateProject(value) {
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
-    choice(room.kind, at + '.kind', ['lounge', 'sleep', 'work', 'dining', 'empty'])
+    choice(room.kind, at + '.kind', v2
+      ? ['lounge', 'sleep', 'work', 'dining', 'empty', 'kitchen', 'bath', 'stair', 'courtyard', 'terrace', 'open_hall']
+      : ['lounge', 'sleep', 'work', 'dining', 'empty'])
     range(room.height, at + '.height', 1, 20)
     if (v2 && Object.hasOwn(room, 'level')) {
       integer(room.level, at + '.level', -5, 50)

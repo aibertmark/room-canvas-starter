@@ -22,25 +22,58 @@ function pattern({ color, pattern: kind }) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
     return seed / 4294967296
   }
-  if (kind === 'oak') {
+  if (kind === 'oak' || kind === 'walnut') {
+    const dark = kind === 'walnut'
     for (let plank = 0; plank < 8; plank++) {
       const x = plank * size / 8
-      ctx.fillStyle = random() < 0.5 ? '#2916040b' : '#fff8dc12'
+      ctx.fillStyle = random() < 0.5 ? (dark ? '#140b061a' : '#2916040b') : (dark ? '#d8bfa510' : '#fff8dc12')
       ctx.fillRect(x, 0, size / 8, size)
-      ctx.fillStyle = '#28140433'
+      ctx.fillStyle = dark ? '#11080448' : '#28140433'
       ctx.fillRect(x, 0, 1, size)
       const joint = Math.floor(random() * size)
       ctx.fillRect(x, joint, size / 8, 1)
-      for (let i = 0; i < 80; i++) {
+      for (let i = 0; i < 90; i++) {
         const start = x + random() * size / 8
-        const wave = random() * 6
-        ctx.strokeStyle = random() < 0.5 ? '#2812000f' : '#fffce316'
+        const wave = random() * 5
+        ctx.strokeStyle = random() < 0.5 ? (dark ? '#12080420' : '#2812000f') : (dark ? '#e5cdb412' : '#fffce316')
         ctx.beginPath()
         ctx.moveTo(start, 0)
         ctx.bezierCurveTo(start + wave, 165, start - wave, 345, start, size)
         ctx.stroke()
       }
     }
+  } else if (kind === 'marble') {
+    // 意式鱼肚白/潘多拉大理石纹
+    for (let i = 0; i < 16; i++) {
+      ctx.strokeStyle = i % 3 === 0 ? '#8c7d6b26' : '#5e60641c'
+      ctx.lineWidth = 0.8 + random() * 2.4
+      ctx.beginPath()
+      let x = random() * size, y = 0
+      ctx.moveTo(x, y)
+      for (let s = 1; s <= 6; s++) {
+        x += (random() - 0.48) * 70
+        y = (s / 6) * size
+        ctx.lineTo(x, y)
+      }
+      ctx.stroke()
+    }
+    ctx.strokeStyle = '#3029211c'
+    ctx.lineWidth = 1
+    ctx.strokeRect(0, 0, size, size)
+  } else if (kind === 'travertine') {
+    // 意式洞石横向纹理
+    for (let i = 0; i < 180; i++) {
+      const y = random() * size
+      const h = 1 + random() * 3.5
+      ctx.fillStyle = random() < 0.5 ? '#594b3b12' : '#fffaf018'
+      ctx.fillRect(0, y, size, h)
+    }
+    for (let i = 0; i < 420; i++) {
+      ctx.fillStyle = '#4a3d3018'
+      ctx.fillRect(random() * size, random() * size, 3 + random() * 14, 1 + random() * 2)
+    }
+    ctx.strokeStyle = '#30292120'
+    ctx.strokeRect(0, 0, size, size)
   } else {
     for (let i = 0; i < 7000; i++) {
       ctx.fillStyle = random() < 0.5 ? '#faffff16' : '#312a240e'

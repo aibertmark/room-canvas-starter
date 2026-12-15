@@ -19,7 +19,7 @@ test('auditFloorplanData 检测图标面积偏差、总尺寸不符、异常门�
         statedArea: 30, // 实际 20 m²，偏差 33%
         confidence: 'estimated',
         openings: [
-          { id: 'd1', kind: 'door', wall: 0, offset: 4.2, width: 3.2, height: 2.1 } // 异常门宽 + 超出墙长
+          { id: 'd1', kind: 'door', wall: 0, offset: 4.2, width: 4.8, height: 2.1 } // 异常门宽 + 超出墙长
         ]
       },
       {
@@ -66,4 +66,22 @@ test('auditFloorplanData 对尺寸自洽的多层房间输出 0 错误 0 警告'
   assert.equal(result.summary.errorCount, 0)
   assert.equal(result.summary.warningCount, 0)
   assert.equal(result.summary.levelCount, 2)
+})
+
+
+test('auditFloorplanData 自动对齐横向平铺的多楼层并下沉误设标高的地下室', () => {
+  const result = auditFloorplanData({
+    rooms: [
+      { id: 'b1', name: '地下室', kind: 'lounge', level: -1, elevation: 0, height: 3, contour: [[0, 0], [6, 0], [6, 8], [0, 8]] },
+      { id: 'f1', name: '一层', kind: 'lounge', level: 1, elevation: 0, height: 3.2, contour: [[10, 0], [16, 0], [16, 8], [10, 8]] },
+      { id: 'f2', name: '二层', kind: 'sleep', level: 2, elevation: 3.3, height: 3, contour: [[20, 0], [26, 0], [26, 8], [20, 8]] }
+    ]
+  })
+  const b1 = result.rooms.find(r => r.id === 'b1')
+  const f1 = result.rooms.find(r => r.id === 'f1')
+  const f2 = result.rooms.find(r => r.id === 'f2')
+  assert.equal(f1.contour[0][0], 0)
+  assert.equal(f2.contour[0][0], 0)
+  assert.ok(b1.elevation < -3.0, '地下室应自动下沉至一层下方')
+  assert.equal(result.summary.errorCount, 0)
 })

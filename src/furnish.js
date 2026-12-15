@@ -3,10 +3,16 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 
 // Layout envelopes in metres, measured from the back of each arrangement.
 const envelopes = {
+  open_hall: [5.6, 10.0, 2.9],
   lounge: [4.15, 2.64, 1.95],
   sleep: [3.65, 2.34, 1.62],
   work: [3.65, 2.12, 1.93],
-  dining: [3.58, 2.76, 1.92]
+  dining: [3.58, 2.76, 1.92],
+  kitchen: [3.1, 2.1, 2.2],
+  bath: [2.2, 2.1, 1.8],
+  stair: [2.4, 2.4, 2.8],
+  courtyard: [3.8, 2.6, 2.1],
+  terrace: [3.2, 2.4, 1.5]
 }
 
 /**
@@ -33,17 +39,18 @@ export function furnish(group, room, wood) {
   const finish = (color, roughness = 0.78, metalness = 0) =>
     new THREE.MeshStandardMaterial({ color, roughness, metalness })
 
-  const sand = finish(0xdac6a9, 0.95)
-  const ecru = finish(0xf1eadb, 0.91)
-  const fjord = finish(0x637d8a, 0.93)
-  const denim = finish(0x394f5b, 0.87)
-  const clay = finish(0xb4674c, 0.89)
-  const ochre = finish(0xd49d54)
-  const iron = finish(0x303739, 0.46, 0.38)
-  const brass = finish(0xb49565, 0.35, 0.62)
-  const glaze = finish(0xf4eee1, 0.25)
-  const sage = finish(0x7b916a)
-  const olive = finish(0x496849)
+  // 意式轻奢色板：暖羊羔绒、焦糖鞍革、鱼肚白奢石、拉丝香槟金与深青铜
+  const sand = finish(0xe6dccd, 0.92)
+  const ecru = finish(0xf4efe6, 0.88)
+  const fjord = finish(0xd8cfc2, 0.9)
+  const denim = finish(0x4c453f, 0.82)
+  const clay = finish(0xa86b4c, 0.72)
+  const ochre = finish(0xc49a6c, 0.65)
+  const iron = finish(0x2b2724, 0.38, 0.55)
+  const brass = finish(0xc9a86a, 0.26, 0.82)
+  const glaze = finish(0xf2ece2, 0.18, 0.05)
+  const sage = finish(0x748567, 0.84)
+  const olive = finish(0x4a5e44, 0.86)
 
   // Batch repeated parts by geometry and material, within this room only.
   const shapes = new Map()
@@ -269,17 +276,107 @@ export function furnish(group, room, wood) {
 
   if (room.kind === 'dining') {
     turn(0, 1.504, 0, () => {
-      legs(0, 0, 0.82, 0.311, 0.731, 0.043, 0.048)
-      box(wood, 0, 0.736, 0, 1.971, 0.069, 0.964, 0.031)
+      legs(0, 0, 0.82, 0.311, 0.731, 0.043, 0.048, iron)
+      box(glaze, 0, 0.736, 0, 2.05, 0.055, 0.98, 0.025)
+      box(brass, 0, 0.695, 0, 1.85, 0.022, 0.82, 0.008)
       for (const s of [-1, 1]) {
-        box(wood, 0, 0.673, s * 0.323, 1.647, 0.095, 0.037, 0.01)
-        for (const x of [-0.468, 0.468]) chair(x, s * 0.796, s > 0 ? 0 : pi, s > 0 ? fjord : sand)
+        for (const x of [-0.52, 0.52]) chair(x, s * 0.796, s > 0 ? 0 : pi, s > 0 ? clay : sand)
       }
-      vessel(0.09, 0.771, -0.041, 0.261, glaze)
+      vessel(0.09, 0.768, -0.041, 0.261, brass)
       round(clay, -0.28, 0.799, 0.023, 0.127, 0.091, 0.056)
-      round(ochre, -0.28, 0.828, 0.023, 0.103, 0.103, 0.003)
     })
     plant(1.399, 0, 0.51, 1.055)
+  }
+
+  if (room.kind === 'kitchen') {
+    // 意式烟熏木高柜 + 鱼肚白奢石中岛台 + 香槟金踢脚
+    box(wood, 0, 1.1, 0.32, 2.8, 2.2, 0.6, 0.01)
+    box(iron, 0, 1.15, 0.62, 2.72, 1.95, 0.015)
+    box(glaze, 0, 0.9, 1.48, 1.95, 0.07, 0.88, 0.015)
+    box(wood, 0, 0.45, 1.48, 1.88, 0.84, 0.82, 0.01)
+    box(brass, 0, 0.04, 1.48, 1.82, 0.08, 0.76)
+    for (const x of [-0.52, 0.52]) {
+      round(iron, x, 0.33, 1.98, 0.03, 0.04, 0.64)
+      round(clay, x, 0.67, 1.98, 0.19, 0.19, 0.06)
+    }
+  }
+
+  if (room.kind === 'bath') {
+    // 悬空石材台盆 + 椭圆独立浴缸
+    box(glaze, -0.45, 0.78, 0.32, 1.15, 0.12, 0.52, 0.012)
+    box(wood, -0.45, 0.58, 0.32, 1.1, 0.28, 0.48, 0.01)
+    round(brass, -0.45, 1.38, 0.07, 0.34, 0.34, 0.02)
+    round(glaze, 0.35, 0.29, 1.35, 0.44, 0.38, 0.58, 1.65)
+    round(brass, 0.82, 0.42, 1.35, 0.02, 0.02, 0.84)
+  }
+
+  if (room.kind === 'stair') {
+    // 雕塑弧梯 + 极窄黑金框玻璃观光电梯井
+    box(iron, 0.55, 1.35, 1.05, 0.98, 2.7, 0.98, 0.02)
+    box(brass, 0.55, 1.35, 1.55, 0.82, 2.55, 0.02)
+    for (let i = 0; i < 12; i++) {
+      const a = -0.35 + i * 0.26
+      const r = 0.68
+      box(wood, -0.42 + Math.cos(a) * r, 0.12 + i * 0.22, 1.05 + Math.sin(a) * r, 0.72, 0.055, 0.28, 0.01, [0, -a, 0])
+    }
+  }
+
+  if (room.kind === 'open_hall') {
+    // 一层开放式全功能布局（按原平面图比例：西北开放厨房 + 东北六人餐区 + 西中弧形楼梯电梯 + 南侧意式轻奢大客厅）
+    // 1. 西北开放厨房（洗菜台 + 瀑布中岛 + 高柜）
+    box(glaze, -1.75, 0.88, 0.35, 1.9, 0.06, 0.58, 0.01)
+    box(wood, -1.75, 0.44, 0.35, 1.86, 0.84, 0.54, 0.01)
+    box(glaze, -1.25, 0.9, 1.45, 0.82, 0.06, 1.45, 0.015)
+    box(wood, -1.25, 0.45, 1.45, 0.78, 0.84, 1.4, 0.01)
+    box(brass, -1.25, 0.04, 1.45, 0.74, 0.08, 1.34)
+    box(wood, -1.95, 1.15, 2.18, 1.45, 2.25, 0.52, 0.01)
+    // 2. 东北餐厅（奢石六人桌 + 马鞍皮餐椅 + 水吧）
+    turn(1.25, 2.45, 0, () => {
+      legs(0, 0, 0.82, 0.32, 0.73, 0.04, 0.04, iron)
+      box(glaze, 0, 0.74, 0, 2.0, 0.055, 0.96, 0.02)
+      box(brass, 0, 0.70, 0, 1.8, 0.02, 0.80, 0.008)
+      for (const s of [-1, 1]) {
+        for (const x of [-0.58, 0, 0.58]) chair(x, s * 0.78, s > 0 ? 0 : pi, clay)
+      }
+    })
+    box(wood, 2.52, 0.52, 1.4, 0.48, 0.95, 1.65, 0.01)
+    box(glaze, 2.52, 1.01, 1.4, 0.5, 0.04, 1.68, 0.01)
+    // 3. 西中雕塑弧形旋转楼梯 + 观光电梯
+    box(iron, -1.15, 1.5, 6.05, 0.95, 2.95, 0.95, 0.02)
+    box(brass, -1.15, 1.5, 6.53, 0.82, 2.8, 0.02)
+    for (let i = 0; i < 14; i++) {
+      const a = -0.5 + i * 0.25
+      const r = 0.72
+      box(wood, -2.02 + Math.cos(a) * r, 0.14 + i * 0.21, 6.05 + Math.sin(a) * r, 0.78, 0.055, 0.28, 0.01, [0, -a, 0])
+    }
+    // 4. 南侧意式轻奢大客厅（贴东墙电视格栅地台 + 西侧羊羔绒模块化沙发 + 双拼圆茶几）
+    box(wood, 2.48, 0.32, 9.65, 0.44, 0.28, 2.65, 0.015)
+    box(glaze, 2.48, 0.48, 9.65, 0.46, 0.035, 2.68, 0.01)
+    box(iron, 2.66, 1.38, 9.65, 0.04, 0.86, 1.52, 0.01)
+    box(fjord, 0.72, 0.01, 9.65, 2.4, 0.018, 3.1)
+    round(glaze, 1.05, 0.34, 9.45, 0.46, 0.46, 0.045)
+    round(iron, 1.05, 0.17, 9.45, 0.22, 0.22, 0.32)
+    round(wood, 1.25, 0.27, 10.02, 0.34, 0.34, 0.04)
+    round(brass, 1.25, 0.13, 10.02, 0.15, 0.15, 0.24)
+    // 面向东墙的主沙发 + 贵妃榻
+    box(wood, -0.05, 0.09, 9.65, 0.94, 0.14, 2.68, 0.02)
+    box(ecru, -0.02, 0.28, 9.65, 0.92, 0.24, 2.52, 0.06)
+    box(ecru, -0.38, 0.56, 9.65, 0.24, 0.44, 2.52, 0.06)
+    box(ecru, 0.55, 0.28, 10.52, 0.75, 0.24, 0.84, 0.06)
+    for (const dz of [-0.82, -0.25, 0.35, 0.88]) {
+      box(dz === -0.82 || dz === 0.88 ? clay : sand, -0.18, 0.52, 9.65 + dz, 0.18, 0.36, 0.38, 0.08)
+    }
+  }
+
+  if (room.kind === 'courtyard' || room.kind === 'terrace') {
+    // 意式户外休闲圆桌 + 茶座 + 景树
+    round(glaze, 0, 0.68, 1.25, 0.56, 0.56, 0.05)
+    round(iron, 0, 0.34, 1.25, 0.06, 0.22, 0.64)
+    for (const [cx, cz, yaw] of [[-0.82, 1.25, pi / 2], [0.82, 1.25, -pi / 2], [0, 0.42, pi]]) {
+      chair(cx, cz, yaw, sand)
+    }
+    plant(-1.25, 0, 0.62, 1.65)
+    plant(1.22, 0, 1.75, 1.25)
   }
 
   for (const [material, byShape] of batches) {

@@ -1,5 +1,5 @@
 """
-Room Canvas -> Blender 5.2+ 确定性硬装建模脚本。
+Room Canvas -> Blender 5.2+ 意式轻奢确定性建筑与室内建模脚本。
 
 用法（无头模式）：
   /Applications/Blender.app/Contents/MacOS/Blender -b --python blender/build_scene.py -- \
@@ -30,6 +30,15 @@ def hex_to_rgba(hex_color: str, alpha: float = 1.0):
     g = srgb_to_linear(int(h[2:4], 16) / 255.0)
     b = srgb_to_linear(int(h[4:6], 16) / 255.0)
     return (r, g, b, alpha)
+
+
+def scale_rgba(rgba, factor: float):
+    return (
+        max(0.0, min(1.0, rgba[0] * factor)),
+        max(0.0, min(1.0, rgba[1] * factor)),
+        max(0.0, min(1.0, rgba[2] * factor)),
+        rgba[3],
+    )
 
 
 def rc_to_bl(x: float, y: float, z: float) -> Vector:
@@ -66,6 +75,39 @@ def room_bounds(room: dict):
         "width": max(xs) - min(xs),
         "depth": max(zs) - min(zs),
     }
+
+
+def point_in_polygon_rc(px: float, pz: float, contour) -> bool:
+    inside = False
+    n = len(contour)
+    j = n - 1
+    for i in range(n):
+        xi, zi = contour[i]
+        xj, zj = contour[j]
+        if ((zi > pz) != (zj > pz)) and (px < (xj - xi) * (pz - zi) / (zj - zi + 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def room_centroid_rc(room: dict):
+    contour = room_contour(room)
+    b = room_bounds(room)
+    area2 = signed_area_rc(contour) * 6.0
+    if abs(area2) > 1e-6:
+        cx, cz = 0.0, 0.0
+        n = len(contour)
+        for i in range(n):
+            x1, z1 = contour[i]
+            x2, z2 = contour[(i + 1) % n]
+            c = x1 * z2 - x2 * z1
+            cx += (x1 + x2) * c
+            cz += (z1 + z2) * c
+        cx /= area2
+        cz /= area2
+        if point_in_polygon_rc(cx, cz, contour):
+            return cx, cz
+    return (b["x"] + b["max_x"]) * 0.5, (b["z"] + b["max_z"]) * 0.5
 
 
 def room_walls(room: dict):
@@ -114,32 +156,139 @@ def set_bsdf_input(bsdf, names, value):
             return
 
 
+def build_procedural_pbr(mat, hex_color: str, surface: str, pattern: str):
+    """构建意式轻奢程序化 Cycles PBR 节点（大理石 / 洞石 / 烟熏胡桃木 / 橡木 / 艺术漆）。"""
+    nt = mat.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is None:
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+
+    base_rgba = hex_to_rgba(hex_color)
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
+
+    if pattern == "marble":
+        wave = nt.nodes.new("ShaderNodeTexWave")
+        wave.wave_type = "BANDS"
+        wave.bands_direction = "DIAGONAL"
+        wave.inputs["Scale"].default_value = 1.4
+        wave.inputs["Distortion"].default_value = 7.5
+        wave.inputs["Detail"].default_value = 6.0
+        wave.inputs["Detail Roughness"].default_value = 0.65
+        nt.links.new(mapping.outputs["Vector"], wave.inputs["Vector"])
+
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].position = 0.12
+        ramp.color_ramp.elements[0].color = scale_rgba(base_rgba, 0.56)
+        ramp.color_ramp.elements[1].position = 0.58
+        ramp.color_ramp.elements[1].color = base_rgba
+        nt.links.new(wave.outputs["Fac"], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+        set_bsdf_input(bsdf, "Roughness", 0.14)
+        set_bsdf_input(bsdf, ("Coat Weight", "Clearcoat"), 0.35)
+        set_bsdf_input(bsdf, ("Coat Roughness", "Clearcoat Roughness"), 0.08)
+
+    elif pattern == "travertine":
+        mapping.inputs["Scale"].default_value = (0.4, 2.2, 2.2)
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 7.5
+        noise.inputs["Detail"].default_value = 8.0
+        noise.inputs["Roughness"].default_value = 0.65
+        nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].position = 0.25
+        ramp.color_ramp.elements[0].color = scale_rgba(base_rgba, 0.78)
+        ramp.color_ramp.elements[1].position = 0.78
+        ramp.color_ramp.elements[1].color = base_rgba
+        nt.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.12
+        bump.inputs["Distance"].default_value = 0.008
+        nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+        set_bsdf_input(bsdf, "Roughness", 0.48 if surface == "floor" else 0.64)
+
+    elif pattern in ("walnut", "oak"):
+        mapping.inputs["Scale"].default_value = (12.0, 12.0, 1.1)
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 3.2
+        noise.inputs["Detail"].default_value = 8.0
+        noise.inputs["Distortion"].default_value = 0.65
+        nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].position = 0.28
+        ramp.color_ramp.elements[0].color = scale_rgba(base_rgba, 0.52 if pattern == "walnut" else 0.72)
+        ramp.color_ramp.elements[1].position = 0.74
+        ramp.color_ramp.elements[1].color = base_rgba
+        nt.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.06
+        bump.inputs["Distance"].default_value = 0.004
+        nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+        set_bsdf_input(bsdf, "Roughness", 0.32)
+        set_bsdf_input(bsdf, ("Coat Weight", "Clearcoat"), 0.18)
+
+    elif pattern == "stone":
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 12.0
+        noise.inputs["Detail"].default_value = 9.0
+        nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].color = scale_rgba(base_rgba, 0.82)
+        ramp.color_ramp.elements[1].color = base_rgba
+        nt.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.1
+        bump.inputs["Distance"].default_value = 0.006
+        nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+        set_bsdf_input(bsdf, "Roughness", 0.56)
+
+    else:
+        # 意式微水泥 / 蛋壳光艺术漆墙面，带极细腻微颗粒质感
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 28.0
+        noise.inputs["Detail"].default_value = 5.0
+        nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.03
+        bump.inputs["Distance"].default_value = 0.003
+        nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+        set_bsdf_input(bsdf, "Base Color", base_rgba)
+        set_bsdf_input(bsdf, "Roughness", 0.68 if surface == "wall" else 0.45)
+
+
 def build_materials(project: dict, assets_dir: str):
-    roughness_map = {"floor": 0.48, "wall": 0.85, "wood": 0.42}
     mats = {}
     for item in project.get("materials", []):
         mat = bpy.data.materials.new(name=f"RC_Mat_{item['id']}")
         if bpy.app.version < (5, 0, 0) and hasattr(mat, "use_nodes"):
             mat.use_nodes = True
-        nt = mat.node_tree
-        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
-        if bsdf is None:
-            bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-        set_bsdf_input(bsdf, "Base Color", hex_to_rgba(item["color"]))
-        set_bsdf_input(bsdf, "Roughness", roughness_map.get(item.get("surface"), 0.7))
-
         tex_name = item.get("texture")
-        if tex_name:
-            tex_path = os.path.join(assets_dir, tex_name)
-            if os.path.isfile(tex_path):
-                img = bpy.data.images.load(tex_path, check_existing=True)
-                tex_node = nt.nodes.new("ShaderNodeTexImage")
-                tex_node.image = img
-                tex_node.location = (-360, 260)
-                nt.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
+        tex_path = os.path.join(assets_dir, tex_name) if tex_name else None
+        if tex_path and os.path.isfile(tex_path):
+            nt = mat.node_tree
+            bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            img = bpy.data.images.load(tex_path, check_existing=True)
+            tex_node = nt.nodes.new("ShaderNodeTexImage")
+            tex_node.image = img
+            nt.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
+            set_bsdf_input(bsdf, "Roughness", 0.42 if item.get("surface") == "floor" else 0.72)
+        else:
+            build_procedural_pbr(mat, item["color"], item.get("surface", "wall"), item.get("pattern", "plain"))
         mats[item["id"]] = mat
 
-    def simple_mat(name, hex_color, roughness=0.7, metallic=0.0, transmission=0.0, alpha=1.0):
+    def simple_mat(name, hex_color, roughness=0.55, metallic=0.0, transmission=0.0, alpha=1.0, coat=0.0, sheen=0.0):
         mat = bpy.data.materials.new(name=name)
         if bpy.app.version < (5, 0, 0) and hasattr(mat, "use_nodes"):
             mat.use_nodes = True
@@ -147,6 +296,11 @@ def build_materials(project: dict, assets_dir: str):
         set_bsdf_input(bsdf, "Base Color", hex_to_rgba(hex_color, alpha))
         set_bsdf_input(bsdf, "Roughness", roughness)
         set_bsdf_input(bsdf, "Metallic", metallic)
+        if coat > 0:
+            set_bsdf_input(bsdf, ("Coat Weight", "Clearcoat"), coat)
+        if sheen > 0:
+            set_bsdf_input(bsdf, ("Sheen Weight", "Sheen"), sheen)
+            set_bsdf_input(bsdf, "Sheen Roughness", 0.55)
         if transmission > 0:
             set_bsdf_input(bsdf, ("Transmission Weight", "Transmission"), transmission)
             set_bsdf_input(bsdf, "IOR", 1.45)
@@ -154,12 +308,46 @@ def build_materials(project: dict, assets_dir: str):
             set_bsdf_input(bsdf, "Alpha", alpha)
         return mat
 
+    def emissive_mat(name, rgba, strength):
+        mat = bpy.data.materials.new(name=name)
+        if bpy.app.version < (5, 0, 0) and hasattr(mat, "use_nodes"):
+            mat.use_nodes = True
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        em = nt.nodes.new("ShaderNodeEmission")
+        em.inputs["Color"].default_value = rgba
+        em.inputs["Strength"].default_value = strength
+        nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+        return mat
+
+    marble_accent = bpy.data.materials.new("RC_Lux_Marble")
+    if bpy.app.version < (5, 0, 0) and hasattr(marble_accent, "use_nodes"):
+        marble_accent.use_nodes = True
+    build_procedural_pbr(marble_accent, "#efeae2", "floor", "marble")
+
+    walnut_accent = bpy.data.materials.new("RC_Lux_Walnut")
+    if bpy.app.version < (5, 0, 0) and hasattr(walnut_accent, "use_nodes"):
+        walnut_accent.use_nodes = True
+    build_procedural_pbr(walnut_accent, "#4b382b", "wood", "walnut")
+
     palette = {
-        "trim": simple_mat("RC_Trim", "#f4f1ea", roughness=0.65),
-        "slab": simple_mat("RC_Slab", "#b9b8b5", roughness=0.88),
-        "frame": simple_mat("RC_Frame", "#4e5652", roughness=0.45, metallic=0.25),
-        "glass": simple_mat("RC_Glass", "#d8eef8", roughness=0.04, transmission=0.92, alpha=0.35),
-        "slot": simple_mat("RC_Slot", "#8da69c", roughness=0.75, alpha=0.45),
+        "trim": simple_mat("RC_Trim", "#f2ece3", roughness=0.58),
+        "slab": simple_mat("RC_Slab", "#9e968c", roughness=0.82),
+        "frame": simple_mat("RC_BronzeFrame", "#2f2924", roughness=0.28, metallic=0.78),
+        "brass": simple_mat("RC_ChampagneBrass", "#c9a66b", roughness=0.22, metallic=0.94),
+        "glass": simple_mat("RC_Glass", "#e2f0f5", roughness=0.03, transmission=0.94, alpha=0.28),
+        "slot": simple_mat("RC_Slot", "#8da69c", roughness=0.75, alpha=0.42),
+        "boucle": simple_mat("RC_Boucle", "#ebe4d8", roughness=0.90, sheen=0.55),
+        "taupe": simple_mat("RC_TaupeFabric", "#cfc5b7", roughness=0.88, sheen=0.45),
+        "cashmere": simple_mat("RC_CashmereTerracotta", "#b06a4a", roughness=0.94, sheen=0.72),
+        "leather": simple_mat("RC_SaddleLeather", "#9a5d3b", roughness=0.52, coat=0.06),
+        "dark_groove": simple_mat("RC_DarkGroove", "#251b14", roughness=0.72),
+        "rug": simple_mat("RC_WoolRug", "#ddd6ca", roughness=0.96, sheen=0.35),
+        "marble": marble_accent,
+        "walnut": walnut_accent,
+        "foliage": simple_mat("RC_OliveLeaf", "#53684a", roughness=0.72),
+        "cove_led": emissive_mat("RC_CoveLED", (1.0, 0.78, 0.52, 1.0), 6.5),
     }
     return mats, palette
 
@@ -167,7 +355,6 @@ def build_materials(project: dict, assets_dir: str):
 def create_polygon_mesh(name, contour, z_elevation, flip_down, material, collection, extrude_down=0.0):
     mesh = bpy.data.meshes.new(name)
     bm = bmesh.new()
-    # 保证楼板顶面法线朝 +Z
     pts = list(contour)
     if signed_area_rc(pts) < 0:
         pts.reverse()
@@ -193,10 +380,10 @@ def create_polygon_mesh(name, contour, z_elevation, flip_down, material, collect
     return link_obj(obj, collection)
 
 
-def create_wall_box(name, cx, cy, cz, length, thickness, height, angle_z, material, collection):
+def create_box(name, cx, cy, cz, sx, sy, sz, angle_z, material, collection, bevel=0.0, smooth=False):
     mesh = bpy.data.meshes.new(name)
     bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Diagonal((length, thickness, height, 1.0)))
+    bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Diagonal((sx, sy, sz, 1.0)))
     uv_layer = bm.loops.layers.uv.verify()
     for f in bm.faces:
         n = f.normal
@@ -215,7 +402,99 @@ def create_wall_box(name, cx, cy, cz, length, thickness, height, angle_z, materi
     obj.rotation_euler = Euler((0.0, 0.0, angle_z), "XYZ")
     if material is not None:
         obj.data.materials.append(material)
+    link_obj(obj, collection)
+    if bevel > 0.0:
+        mod = obj.modifiers.new("Bevel", "BEVEL")
+        mod.width = min(bevel, sx * 0.32, sy * 0.32, sz * 0.32)
+        mod.segments = 4
+        mod.use_clamp_overlap = True
+    if smooth or bevel >= 0.025:
+        for poly in obj.data.polygons:
+            poly.use_smooth = True
+    return obj
+
+
+def create_sphere(name, cx, cy, cz, radius, material, collection, scale=(1.0, 1.0, 1.0)):
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=28, v_segments=16, radius=radius)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.location = (cx, cy, cz)
+    obj.scale = scale
+    for poly in obj.data.polygons:
+        poly.use_smooth = True
+    if material is not None:
+        obj.data.materials.append(material)
     return link_obj(obj, collection)
+
+
+def create_cylinder(name, cx, cy, cz, radius, height, material, collection, segments=32):
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=segments, radius1=radius, radius2=radius, depth=height)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.location = (cx, cy, cz)
+    for poly in obj.data.polygons:
+        poly.use_smooth = True
+    if material is not None:
+        obj.data.materials.append(material)
+    return link_obj(obj, collection)
+
+
+def create_fluted_wall(prefix, cx, cy, cz, width, height, wood_mat, brass_mat, led_mat, collection, angle_z=0.0, groove_mat=None):
+    """意式轻奢竖向胡桃木格栅护墙板 + 暗缝阴影底板 + 香槟金细条 + 背发光暖光灯带。"""
+    create_box(f"{prefix}_Back", cx, cy, cz, width, 0.024, height, angle_z, groove_mat or wood_mat, collection)
+    cos_a, sin_a = math.cos(angle_z), math.sin(angle_z)
+    slat_count = max(14, int(width / 0.10))
+    pitch = width / slat_count
+    for i in range(slat_count):
+        u = (i + 0.5 - slat_count * 0.5) * pitch
+        sx = cx + u * cos_a - 0.026 * sin_a
+        sy = cy + u * sin_a + 0.026 * cos_a
+        mat = brass_mat if i in (2, slat_count - 3) else wood_mat
+        create_box(f"{prefix}_Slat_{i}", sx, sy, cz, pitch * 0.54, 0.032, height - 0.04, angle_z, mat, collection, bevel=0.004)
+    # 两侧暗藏竖向洗墙暖光灯槽
+    for s in (-1, 1):
+        u = s * (width * 0.5 + 0.015)
+        lx = cx + u * cos_a - 0.01 * sin_a
+        ly = cy + u * sin_a + 0.01 * cos_a
+        create_box(f"{prefix}_LED_{s}", lx, ly, cz, 0.016, 0.016, height - 0.14, angle_z, led_mat, collection)
+
+
+def pick_feature_wall(room):
+    """挑选房间内无门窗洞口的最长实墙，用于贴墙安装意式格栅背景墙与家具朝向定位。"""
+    walls = room_walls(room)
+    used = {int(o["wall"]) for o in room.get("openings", [])}
+    candidates = [w for w in walls if w["index"] not in used and w["length"] >= 2.2]
+    if not candidates:
+        candidates = sorted(walls, key=lambda w: w["length"], reverse=True)
+    else:
+        candidates.sort(key=lambda w: w["length"], reverse=True)
+    w = candidates[0]
+    ax, az = w["a"]
+    bx, bz = w["b"]
+    mx, mz = (ax + bx) * 0.5, (az + bz) * 0.5
+    # 转换为 Blender XY：x = rc_x, y = -rc_z
+    nx, ny = w["inward"][0], -w["inward"][1]
+    ux, uy = w["dir"][0], -w["dir"][1]
+    # 保持局部坐标系 (u, n) 为右手系：当 cross(u, n) < 0 时翻转 u
+    if ux * ny - uy * nx < 0:
+        ux, uy = -ux, -uy
+    angle_z = math.atan2(uy, ux)
+    return {
+        "mx": mx,
+        "my": -mz,
+        "ux": ux,
+        "uy": uy,
+        "nx": nx,
+        "ny": ny,
+        "angle_z": angle_z,
+        "length": w["length"],
+    }
 
 
 def build_room_geometry(room, mats, palette, col_arch, col_openings):
@@ -224,6 +503,10 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
     h = float(room["height"])
     elev = float(room.get("elevation", 0.0))
     level = int(room.get("level", 1))
+    kind = room.get("kind", "empty")
+    is_outdoor = kind in ("courtyard", "terrace")
+    is_terrace = kind == "terrace"
+
     level_tag = f"B{abs(level)}" if level < 0 else f"{level}F"
     col_level = ensure_collection(f"RC_Level_{level_tag}", col_arch)
     rid = room["id"]
@@ -233,9 +516,10 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
 
     create_polygon_mesh(f"RC_Floor_{rid}", contour, elev, False, floor_mat, col_level)
     create_polygon_mesh(f"RC_Slab_{rid}", contour, elev - 0.005, False, palette["slab"], col_level, extrude_down=0.13)
-    create_polygon_mesh(f"RC_Ceiling_{rid}", contour, elev + h, True, palette["trim"], col_level)
+    if not is_outdoor:
+        create_polygon_mesh(f"RC_Ceiling_{rid}", contour, elev + h, True, palette["trim"], col_level)
 
-    t = min(0.055, bounds["width"] / 12.0, bounds["depth"] / 12.0)
+    t = min(0.06, bounds["width"] / 12.0, bounds["depth"] / 12.0)
     openings_by_wall = {}
     for o in room.get("openings", []):
         openings_by_wall.setdefault(int(o["wall"]), []).append(o)
@@ -261,44 +545,65 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
             um = (u0 + u1) * 0.5
             wx = ax + ux * um + nx * offset_inward
             wz = az + uz * um + nz * offset_inward
-            return create_wall_box(prefix, wx, -wz, elev + (y0 + y1) * 0.5, seg_w, thickness, seg_h, angle_z, mat, target_col)
+            return create_box(prefix, wx, -wz, elev + (y0 + y1) * 0.5, seg_w, thickness, seg_h, angle_z, mat, target_col)
+
+        # 室内顶棚 3000K 暗藏式悬浮灯带（意式轻奢标志性氛围光）
+        if not is_outdoor and length > 0.6:
+            put_segment(f"RC_CoveLED_{rid}_{wall['index']}", palette["cove_led"], 0.12, length - 0.12, h - 0.055, h - 0.035, 0.025, t + 0.05, col_level)
+            put_segment(f"RC_CoveLip_{rid}_{wall['index']}", palette["trim"], 0.06, length - 0.06, h - 0.09, h - 0.055, 0.08, t + 0.04, col_level)
+
+        widx = wall["index"]
+        wall_openings = openings_by_wall.get(widx, [])
+        if is_terrace and not wall_openings:
+            rail_h = min(h, 1.15)
+            put_segment(f"RC_RailBase_{rid}_{widx}", palette["frame"], 0.0, length, 0.0, 0.06, t, t * 0.5, col_openings)
+            put_segment(f"RC_RailGlass_{rid}_{widx}", palette["glass"], 0.02, length - 0.02, 0.06, rail_h - 0.04, 0.016, t * 0.5, col_openings)
+            put_segment(f"RC_RailTop_{rid}_{widx}", palette["frame"], 0.0, length, rail_h - 0.04, rail_h, t * 1.1, t * 0.5, col_openings)
+            wall_count += 1
+            continue
 
         cursor = 0.0
-        widx = wall["index"]
-        for o in openings_by_wall.get(widx, []):
+        for o in wall_openings:
             off = float(o["offset"])
             ow = float(o["width"])
             oh = float(o["height"])
-            kind = o["kind"]
-            sill = float(o["sill"]) if "sill" in o else (0.9 if kind == "window" else 0.0)
+            kind_o = o["kind"]
+            sill = float(o["sill"]) if "sill" in o else (0.9 if kind_o == "window" else 0.0)
             top = min(h, sill + oh)
             end = min(length, off + ow)
 
             if off > cursor + 1e-4:
                 put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", wall_mat, cursor, off, 0.0, h, t, t * 0.5, col_level)
-                put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["trim"], cursor, off, 0.0, 0.076, 0.012, t + 0.006, col_level)
+                if not is_outdoor:
+                    put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["brass"], cursor, off, 0.0, 0.055, 0.012, t + 0.006, col_level)
                 wall_count += 1
 
             if sill > 1e-4:
                 put_segment(f"RC_Sill_{rid}_{o['id']}", wall_mat, off, end, 0.0, sill, t, t * 0.5, col_level)
-                put_segment(f"RC_BaseSill_{rid}_{o['id']}", palette["trim"], off, end, 0.0, 0.076, 0.012, t + 0.006, col_level)
+                if not is_outdoor:
+                    put_segment(f"RC_BaseSill_{rid}_{o['id']}", palette["brass"], off, end, 0.0, 0.055, 0.012, t + 0.006, col_level)
 
             if top < h - 1e-4:
                 put_segment(f"RC_Lintel_{rid}_{o['id']}", wall_mat, off, end, top, h, t, t * 0.5, col_level)
 
-            frame_t = t * 1.15
-            bar = min(0.04, (end - off) * 0.12, (top - sill) * 0.12)
-            if kind == "window":
+            frame_t = t * 1.18
+            bar = min(0.036, (end - off) * 0.1, (top - sill) * 0.1)
+            if kind_o == "window":
                 put_segment(f"RC_WinBot_{rid}_{o['id']}", palette["frame"], off, end, sill, sill + bar, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_WinTop_{rid}_{o['id']}", palette["frame"], off, end, top - bar, top, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_WinL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill + bar, top - bar, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_WinR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill + bar, top - bar, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_Glass_{rid}_{o['id']}", palette["glass"], off + bar, end - bar, sill + bar, top - bar, 0.012, t * 0.5, col_openings)
                 opening_count += 1
-            elif kind == "door":
+            elif kind_o == "door":
                 put_segment(f"RC_DoorL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill, top, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_DoorR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill, top, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_DoorTop_{rid}_{o['id']}", palette["frame"], off + bar, end - bar, top - bar, top, frame_t, t * 0.5, col_openings)
+                if ow >= 1.8:
+                    # 宽幅极窄黑金框玻璃推拉门
+                    mid = (off + end) * 0.5
+                    put_segment(f"RC_SlideMid_{rid}_{o['id']}", palette["frame"], mid - bar * 0.6, mid + bar * 0.6, sill, top - bar, frame_t * 0.9, t * 0.5, col_openings)
+                    put_segment(f"RC_SlideGlass_{rid}_{o['id']}", palette["glass"], off + bar, end - bar, sill + 0.02, top - bar, 0.012, t * 0.5, col_openings)
                 opening_count += 1
             else:
                 opening_count += 1
@@ -306,26 +611,299 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
 
         if cursor < length - 1e-4:
             put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", wall_mat, cursor, length, 0.0, h, t, t * 0.5, col_level)
-            put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["trim"], cursor, length, 0.0, 0.076, 0.012, t + 0.006, col_level)
+            if not is_outdoor:
+                put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["brass"], cursor, length, 0.0, 0.055, 0.012, t + 0.006, col_level)
             wall_count += 1
 
     return wall_count, opening_count
 
 
-def build_items(project, assets_dir, palette, col_furniture):
+def furnish_luxury_room(room, mats, palette, col_furniture):
+    """为尚未绑定外部 GLB 的房间生成意式轻奢程序化家具，使 Cycles 渲染即刻具备杂志级空间层次。"""
+    kind = room.get("kind", "empty")
+    if kind == "empty":
+        return 0
+    cx, cz = room_centroid_rc(room)
+    b = room_bounds(room)
+    elev = float(room.get("elevation", 0.0))
+    h = float(room["height"])
+    rid = room["id"]
+    wood_mat = mats.get(room["finishes"].get("wood")) or palette["walnut"]
+    cy = -cz
+    span = min(b["width"], b["depth"])
+    scale = max(0.55, min(1.0, (span - 0.5) / 3.2))
+
+    if kind == "open_hall":
+        # 一层开放式一体化客餐厨 + 弧形楼梯 + 观光电梯（严格按原图空间分区与比例）
+        bx0, bz0 = b["x"], b["z"]
+        bw, bd = b["width"], b["depth"]
+        # 1. 西北开放厨房：北侧洗菜台 + 鱼肚白瀑布岛台 + 靠客卫烟熏胡桃木高柜
+        create_box(f"RC_Lux_KitSink_{rid}", bx0 + 1.12, -(bz0 + 0.36), elev + 0.44, 1.92, 0.58, 0.84, 0.0, wood_mat, col_furniture, bevel=0.01)
+        create_box(f"RC_Lux_KitSinkTop_{rid}", bx0 + 1.12, -(bz0 + 0.36), elev + 0.88, 1.95, 0.60, 0.04, 0.0, palette["marble"], col_furniture, bevel=0.008)
+        create_box(f"RC_Lux_Island_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.45, 0.82, 1.48, 0.86, 0.0, wood_mat, col_furniture, bevel=0.01)
+        create_box(f"RC_Lux_IslandTop_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.90, 0.86, 1.54, 0.05, 0.0, palette["marble"], col_furniture, bevel=0.01)
+        create_box(f"RC_Lux_IslandToe_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.04, 0.76, 1.42, 0.08, 0.0, palette["brass"], col_furniture)
+        create_box(f"RC_Lux_KitTall_{rid}", bx0 + 0.92, -(bz0 + 2.18), elev + 1.15, 1.58, 0.56, 2.30, 0.0, wood_mat, col_furniture, bevel=0.01)
+        # 2. 东北餐厅：奢石六人桌 + 马鞍皮餐椅 + 线性香槟金吊灯 + 东墙水吧
+        dx, dy = bx0 + bw - 1.78, -(bz0 + 2.48)
+        create_box(f"RC_Lux_DinTop_{rid}", dx, dy, elev + 0.75, 1.98, 0.96, 0.045, 0.0, palette["marble"], col_furniture, bevel=0.012)
+        create_box(f"RC_Lux_DinLeg1_{rid}", dx - 0.56, dy, elev + 0.37, 0.12, 0.56, 0.72, 0.0, palette["frame"], col_furniture)
+        create_box(f"RC_Lux_DinLeg2_{rid}", dx + 0.56, dy, elev + 0.37, 0.12, 0.56, 0.72, 0.0, palette["frame"], col_furniture)
+        for sx in (-0.60, 0.0, 0.60):
+            for sy in (-0.66, 0.66):
+                create_box(f"RC_Lux_Chair_{rid}_{sx:.1f}_{sy:.1f}", dx + sx, dy + sy, elev + 0.44, 0.44, 0.42, 0.08, 0.0, palette["leather"], col_furniture, bevel=0.02)
+                create_box(f"RC_Lux_ChairB_{rid}_{sx:.1f}_{sy:.1f}", dx + sx, dy + sy * 1.28, elev + 0.66, 0.42, 0.07, 0.38, 0.0, palette["leather"], col_furniture, bevel=0.02)
+                create_cylinder(f"RC_Lux_ChairL_{rid}_{sx:.1f}_{sy:.1f}", dx + sx, dy + sy, elev + 0.21, 0.028, 0.42, palette["frame"], col_furniture)
+        pend_z = elev + min(h - 0.75, 2.18)
+        create_box(f"RC_Lux_Pendant_{rid}", dx, dy, pend_z, 1.48, 0.045, 0.035, 0.0, palette["brass"], col_furniture)
+        create_box(f"RC_Lux_PendantGlow_{rid}", dx, dy, pend_z - 0.025, 1.40, 0.024, 0.018, 0.0, palette["cove_led"], col_furniture)
+        for s in (-0.52, 0.52):
+            rod_len = max(0.2, elev + h - pend_z)
+            create_cylinder(f"RC_Lux_PendRod_{rid}_{s:.1f}", dx + s, dy, pend_z + rod_len * 0.5, 0.006, rod_len, palette["brass"], col_furniture, segments=10)
+        create_box(f"RC_Lux_WaterBar_{rid}", bx0 + bw - 0.30, -(bz0 + 1.55), elev + 0.46, 0.46, 1.65, 0.88, 0.0, wood_mat, col_furniture, bevel=0.01)
+        create_box(f"RC_Lux_WaterBarTop_{rid}", bx0 + bw - 0.30, -(bz0 + 1.55), elev + 0.92, 0.48, 1.68, 0.04, 0.0, palette["marble"], col_furniture, bevel=0.008)
+        # 3. 西中雕塑感弧形楼梯 + 四柱极窄黑金框全景玻璃观光电梯
+        st_x, st_y = bx0 + 1.15, -(bz0 + 6.25)
+        ex, ey = st_x + 0.68, st_y
+        create_box(f"RC_Lux_ElevGlass_{rid}", ex, ey, elev + h * 0.5, 0.92, 0.92, h - 0.08, 0.0, palette["glass"], col_furniture)
+        for px_s in (-0.46, 0.46):
+            for py_s in (-0.46, 0.46):
+                create_box(f"RC_Lux_ElevPost_{rid}_{px_s:.2f}_{py_s:.2f}", ex + px_s, ey + py_s, elev + h * 0.5, 0.045, 0.045, h - 0.04, 0.0, palette["frame"], col_furniture)
+        create_box(f"RC_Lux_ElevTop_{rid}", ex, ey, elev + h - 0.06, 0.96, 0.96, 0.045, 0.0, palette["brass"], col_furniture)
+        for i in range(15):
+            a = -0.58 + i * 0.24
+            r = 0.84
+            create_box(f"RC_Lux_Step_{rid}_{i}", st_x - 0.15 + math.cos(a) * r, st_y + math.sin(a) * r, elev + 0.14 + i * (h / 16.0), 0.78, 0.28, 0.055, a, wood_mat, col_furniture, bevel=0.008)
+        # 4. 南侧意式轻奢大客厅（紧贴东侧无洞口实墙的胡桃木格栅+奢石电视墙 + 面向东侧的羊羔绒大沙发）
+        wx = bx0 + bw - 0.09
+        wy = -(bz0 + bd - 2.48)
+        ang = math.pi * 0.5  # u=(0,1), n=(-1,0) 朝向室内西侧
+        def loc(u_off, n_off):
+            return wx - n_off, wy + u_off
+        create_fluted_wall(f"RC_Lux_TVFlute_{rid}", wx, wy, elev + h * 0.48, 3.60, h - 0.24, wood_mat, palette["brass"], palette["cove_led"], col_furniture, angle_z=ang, groove_mat=palette["dark_groove"])
+        tx, ty = loc(0.0, 0.065)
+        create_box(f"RC_Lux_TVMarble_{rid}", tx, ty, elev + 1.38, 2.25, 0.045, 1.38, ang, palette["marble"], col_furniture, bevel=0.008)
+        cx0, cy0 = loc(0.0, 0.24)
+        create_box(f"RC_Lux_TVCab_{rid}", cx0, cy0, elev + 0.30, 2.75, 0.42, 0.28, ang, wood_mat, col_furniture, bevel=0.012)
+        create_box(f"RC_Lux_TVTop_{rid}", cx0, cy0, elev + 0.455, 2.78, 0.44, 0.03, ang, palette["marble"], col_furniture, bevel=0.008)
+        sx0, sy0 = loc(0.0, 0.105)
+        create_box(f"RC_Lux_TVScreen_{rid}", sx0, sy0, elev + 1.36, 1.56, 0.03, 0.88, ang, palette["frame"], col_furniture, bevel=0.006)
+        rx, ry = loc(0.0, 1.95)
+        create_box(f"RC_Lux_Rug_{rid}", rx, ry, elev + 0.008, 3.35, 2.45, 0.015, ang, palette["rug"], col_furniture)
+        t1x, t1y = loc(-0.28, 1.62)
+        create_cylinder(f"RC_Lux_TableTop1_{rid}", t1x, t1y, elev + 0.34, 0.48, 0.045, palette["marble"], col_furniture)
+        create_cylinder(f"RC_Lux_TableLeg1_{rid}", t1x, t1y, elev + 0.16, 0.24, 0.32, palette["frame"], col_furniture)
+        t2x, t2y = loc(0.30, 1.44)
+        create_cylinder(f"RC_Lux_TableTop2_{rid}", t2x, t2y, elev + 0.27, 0.36, 0.04, wood_mat, col_furniture)
+        create_cylinder(f"RC_Lux_TableLeg2_{rid}", t2x, t2y, elev + 0.13, 0.17, 0.25, palette["brass"], col_furniture)
+        sofa_n = 2.68
+        px0, py0 = loc(0.0, sofa_n)
+        create_box(f"RC_Lux_SofaPlinth_{rid}", px0, py0, elev + 0.09, 2.72, 0.96, 0.14, ang, wood_mat, col_furniture, bevel=0.015)
+        for ix, du in enumerate((-0.85, 0.0, 0.85)):
+            ax, ay = loc(du, sofa_n - 0.02)
+            create_box(f"RC_Lux_SofaSeat_{rid}_{ix}", ax, ay, elev + 0.28, 0.84, 0.94, 0.24, ang, palette["boucle"], col_furniture, bevel=0.06, smooth=True)
+            bx, by = loc(du, sofa_n + 0.35)
+            create_box(f"RC_Lux_SofaBack_{rid}_{ix}", bx, by, elev + 0.56, 0.84, 0.24, 0.42, ang, palette["boucle"], col_furniture, bevel=0.06, smooth=True)
+        for s in (-1, 1):
+            ax, ay = loc(s * 1.34, sofa_n)
+            create_box(f"RC_Lux_SofaArm_{rid}_{s}", ax, ay, elev + 0.40, 0.18, 0.96, 0.46, ang, palette["boucle"], col_furniture, bevel=0.05, smooth=True)
+        chx, chy = loc(0.85, sofa_n - 0.66)
+        create_box(f"RC_Lux_SofaChaise_{rid}", chx, chy, elev + 0.28, 0.84, 0.72, 0.24, ang, palette["boucle"], col_furniture, bevel=0.06, smooth=True)
+        for idx, (du, mat_p) in enumerate(((-0.92, palette["cashmere"]), (-0.42, palette["taupe"]), (0.55, palette["taupe"]), (0.95, palette["cashmere"]))):
+            plx, ply = loc(du, sofa_n + 0.14)
+            create_sphere(f"RC_Lux_Pillow_{rid}_{idx}", plx, ply, elev + 0.54, 0.24, mat_p, col_furniture, scale=(0.95, 0.95, 0.85))
+        lx, ly = loc(-1.62, sofa_n + 0.12)
+        create_cylinder(f"RC_Lux_LampBase_{rid}", lx, ly, elev + 0.02, 0.15, 0.03, palette["marble"], col_furniture)
+        create_cylinder(f"RC_Lux_LampStem_{rid}", lx, ly, elev + 0.82, 0.012, 1.58, palette["brass"], col_furniture)
+        create_sphere(f"RC_Lux_LampGlow_{rid}", lx, ly, elev + 1.66, 0.13, palette["cove_led"], col_furniture)
+        return 1
+
+    if kind == "lounge":
+        fw = pick_feature_wall(room)
+        ux, uy, nx, ny, ang = fw["ux"], fw["uy"], fw["nx"], fw["ny"], fw["angle_z"]
+        # 基准锚点：沿实墙居中，紧贴墙面内侧 0.09m
+        wx = fw["mx"] + nx * 0.09
+        wy = fw["my"] + ny * 0.09
+
+        def loc(u_off, n_off):
+            return wx + ux * u_off + nx * n_off, wy + uy * u_off + ny * n_off
+
+        wall_span = min(fw["length"] - 0.5, 3.4 * scale)
+        # 意式烟熏胡桃木格栅 + bookmatched 奢石电视背景墙 + 悬浮地台（紧贴无洞口实墙）
+        create_fluted_wall(f"RC_Lux_TVFlute_{rid}", wx, wy, elev + h * 0.48, wall_span, h - 0.24, wood_mat, palette["brass"], palette["cove_led"], col_furniture, angle_z=ang, groove_mat=palette["dark_groove"])
+        tx, ty = loc(0.0, 0.065)
+        create_box(f"RC_Lux_TVMarble_{rid}", tx, ty, elev + 1.38, min(wall_span * 0.68, 2.2 * scale), 0.045, 1.38, ang, palette["marble"], col_furniture, bevel=0.008)
+        cx0, cy0 = loc(0.0, 0.24)
+        create_box(f"RC_Lux_TVCab_{rid}", cx0, cy0, elev + 0.30, min(wall_span * 0.82, 2.55 * scale), 0.42, 0.28, ang, wood_mat, col_furniture, bevel=0.012)
+        create_box(f"RC_Lux_TVTop_{rid}", cx0, cy0, elev + 0.455, min(wall_span * 0.83, 2.58 * scale), 0.44, 0.03, ang, palette["marble"], col_furniture, bevel=0.008)
+        sx0, sy0 = loc(0.0, 0.105)
+        create_box(f"RC_Lux_TVScreen_{rid}", sx0, sy0, elev + 1.36, min(wall_span * 0.48, 1.54 * scale), 0.03, 0.86, ang, palette["frame"], col_furniture, bevel=0.006)
+
+        # 大尺寸意式羊毛地毯 + 鱼肚白/胡桃木双拼圆形茶几
+        rx, ry = loc(0.0, 1.85 * scale)
+        create_box(f"RC_Lux_Rug_{rid}", rx, ry, elev + 0.008, 3.2 * scale, 2.4 * scale, 0.015, ang, palette["rug"], col_furniture)
+        t1x, t1y = loc(-0.28 * scale, 1.55 * scale)
+        create_cylinder(f"RC_Lux_TableTop1_{rid}", t1x, t1y, elev + 0.34, 0.48 * scale, 0.045, palette["marble"], col_furniture)
+        create_cylinder(f"RC_Lux_TableLeg1_{rid}", t1x, t1y, elev + 0.16, 0.24 * scale, 0.32, palette["frame"], col_furniture)
+        t2x, t2y = loc(0.30 * scale, 1.38 * scale)
+        create_cylinder(f"RC_Lux_TableTop2_{rid}", t2x, t2y, elev + 0.27, 0.36 * scale, 0.04, wood_mat, col_furniture)
+        create_cylinder(f"RC_Lux_TableLeg2_{rid}", t2x, t2y, elev + 0.13, 0.17 * scale, 0.25, palette["brass"], col_furniture)
+
+        # 意式低矮模块化米白羊羔绒主沙发（面向电视背景墙，含圆润坐垫与贵妃榻）
+        sofa_n = 2.55 * scale
+        px0, py0 = loc(0.0, sofa_n)
+        create_box(f"RC_Lux_SofaPlinth_{rid}", px0, py0, elev + 0.09, 2.72 * scale, 0.96 * scale, 0.14, ang, wood_mat, col_furniture, bevel=0.015)
+        for ix, du in enumerate((-0.85, 0.0, 0.85)):
+            ax, ay = loc(du * scale, sofa_n - 0.02 * scale)
+            create_box(f"RC_Lux_SofaSeat_{rid}_{ix}", ax, ay, elev + 0.28, 0.84 * scale, 0.94 * scale, 0.24, ang, palette["boucle"], col_furniture, bevel=0.06, smooth=True)
+            bx, by = loc(du * scale, sofa_n + 0.35 * scale)
+            create_box(f"RC_Lux_SofaBack_{rid}_{ix}", bx, by, elev + 0.56, 0.84 * scale, 0.24 * scale, 0.42, ang, palette["boucle"], col_furniture, bevel=0.06, smooth=True)
+        for s in (-1, 1):
+            ax, ay = loc(s * 1.34 * scale, sofa_n)
+            create_box(f"RC_Lux_SofaArm_{rid}_{s}", ax, ay, elev + 0.40, 0.18 * scale, 0.96 * scale, 0.46, ang, palette["boucle"], col_furniture, bevel=0.05, smooth=True)
+        chx, chy = loc(0.85 * scale, sofa_n - 0.66 * scale)
+        create_box(f"RC_Lux_SofaChaise_{rid}", chx, chy, elev + 0.28, 0.84 * scale, 0.72 * scale, 0.24, ang, palette["boucle"], col_furniture, bevel=0.06, smooth=True)
+        for idx, (du, mat_p) in enumerate(((-0.92, palette["cashmere"]), (-0.42, palette["taupe"]), (0.55, palette["taupe"]), (0.95, palette["cashmere"]))):
+            plx, ply = loc(du * scale, sofa_n + 0.14 * scale)
+            create_sphere(f"RC_Lux_Pillow_{rid}_{idx}", plx, ply, elev + 0.54, 0.24 * scale, mat_p, col_furniture, scale=(0.95, 0.95, 0.85))
+        # 拉丝香槟金球形落地灯
+        lx, ly = loc(-1.62 * scale, sofa_n + 0.12 * scale)
+        create_cylinder(f"RC_Lux_LampBase_{rid}", lx, ly, elev + 0.02, 0.15, 0.03, palette["marble"], col_furniture)
+        create_cylinder(f"RC_Lux_LampStem_{rid}", lx, ly, elev + 0.82, 0.012, 1.58, palette["brass"], col_furniture)
+        create_sphere(f"RC_Lux_LampGlow_{rid}", lx, ly, elev + 1.66, 0.13, palette["cove_led"], col_furniture)
+        return 1
+
+    if kind == "dining":
+        # 奢石六人餐桌 + 金属线性吊灯
+        create_box(f"RC_Lux_DinTop_{rid}", cx, cy, elev + 0.75, 2.1 * scale, 0.98 * scale, 0.045, 0.0, palette["marble"], col_furniture, bevel=0.012)
+        create_box(f"RC_Lux_DinLeg1_{rid}", cx - 0.58 * scale, cy, elev + 0.37, 0.12, 0.58 * scale, 0.72, 0.0, palette["frame"], col_furniture)
+        create_box(f"RC_Lux_DinLeg2_{rid}", cx + 0.58 * scale, cy, elev + 0.37, 0.12, 0.58 * scale, 0.72, 0.0, palette["frame"], col_furniture)
+        for sx in (-0.62, 0.0, 0.62):
+            for sy in (-0.68, 0.68):
+                create_box(f"RC_Lux_Chair_{rid}_{sx:.1f}_{sy:.1f}", cx + sx * scale, cy + sy * scale, elev + 0.44, 0.46 * scale, 0.44 * scale, 0.08, 0.0, palette["leather"], col_furniture, bevel=0.02)
+                create_box(f"RC_Lux_ChairB_{rid}_{sx:.1f}_{sy:.1f}", cx + sx * scale, cy + (sy * 1.28) * scale, elev + 0.66, 0.44 * scale, 0.07, 0.38, 0.0, palette["leather"], col_furniture, bevel=0.02)
+                create_cylinder(f"RC_Lux_ChairL_{rid}_{sx:.1f}_{sy:.1f}", cx + sx * scale, cy + sy * scale, elev + 0.21, 0.03, 0.42, palette["frame"], col_furniture)
+        # 线性香槟金餐吊灯
+        create_box(f"RC_Lux_Pendant_{rid}", cx, cy, elev + min(h - 0.7, 2.05), 1.45 * scale, 0.045, 0.035, 0.0, palette["brass"], col_furniture)
+        create_box(f"RC_Lux_PendantGlow_{rid}", cx, cy, elev + min(h - 0.73, 2.02), 1.38 * scale, 0.025, 0.018, 0.0, palette["cove_led"], col_furniture)
+        return 1
+
+    if kind == "kitchen":
+        # 烟熏胡桃木高柜 + 鱼肚白瀑布中岛台
+        create_box(f"RC_Lux_KitCab_{rid}", cx, cy + 0.62 * scale, elev + 1.15, 2.2 * scale, 0.58, 2.3, 0.0, wood_mat, col_furniture, bevel=0.01)
+        create_box(f"RC_Lux_Island_{rid}", cx, cy - 0.32 * scale, elev + 0.45, 1.85 * scale, 0.85 * scale, 0.86, 0.0, wood_mat, col_furniture, bevel=0.01)
+        create_box(f"RC_Lux_IslandTop_{rid}", cx, cy - 0.32 * scale, elev + 0.90, 1.9 * scale, 0.9 * scale, 0.05, 0.0, palette["marble"], col_furniture, bevel=0.01)
+        create_box(f"RC_Lux_IslandToe_{rid}", cx, cy - 0.32 * scale, elev + 0.04, 1.78 * scale, 0.78 * scale, 0.08, 0.0, palette["brass"], col_furniture)
+        return 1
+
+    if kind == "sleep":
+        fw = pick_feature_wall(room)
+        ux, uy, nx, ny, ang = fw["ux"], fw["uy"], fw["nx"], fw["ny"], fw["angle_z"]
+        wx = fw["mx"] + nx * 0.09
+        wy = fw["my"] + ny * 0.09
+
+        def loc(u_off, n_off):
+            return wx + ux * u_off + nx * n_off, wy + uy * u_off + ny * n_off
+
+        wall_span = min(fw["length"] - 0.4, 3.25 * scale)
+        # 意式软包低床 + 紧贴实墙的烟熏胡桃木格栅护墙背板 + 垂吊香槟金球形吊灯（永不挡窗）
+        create_fluted_wall(f"RC_Lux_HeadWall_{rid}", wx, wy, elev + h * 0.48, wall_span, h - 0.24, wood_mat, palette["brass"], palette["cove_led"], col_furniture, angle_z=ang, groove_mat=palette["dark_groove"])
+        rx, ry = loc(0.0, 1.25 * scale)
+        create_box(f"RC_Lux_BedRug_{rid}", rx, ry, elev + 0.008, 2.95 * scale, 2.55 * scale, 0.015, ang, palette["rug"], col_furniture)
+        hx, hy = loc(0.0, 0.15)
+        create_box(f"RC_Lux_BedHead_{rid}", hx, hy, elev + 0.64, 2.18 * scale, 0.16, 1.04, ang, palette["taupe"], col_furniture, bevel=0.055, smooth=True)
+        bx, by = loc(0.0, 1.15 * scale)
+        create_box(f"RC_Lux_BedFrame_{rid}", bx, by, elev + 0.18, 2.02 * scale, 2.14 * scale, 0.28, ang, palette["taupe"], col_furniture, bevel=0.035, smooth=True)
+        create_box(f"RC_Lux_Mattress_{rid}", bx, by, elev + 0.42, 1.88 * scale, 2.02 * scale, 0.24, ang, palette["boucle"], col_furniture, bevel=0.06, smooth=True)
+        tx, ty = loc(0.0, 1.76 * scale)
+        create_box(f"RC_Lux_Throw_{rid}", tx, ty, elev + 0.555, 1.94 * scale, 0.68 * scale, 0.042, ang, palette["cashmere"], col_furniture, bevel=0.02, smooth=True)
+        for s in (-1, 1):
+            px, py = loc(s * 0.44 * scale, 0.46 * scale)
+            p_obj = create_sphere(f"RC_Lux_BedPillow_{rid}_{s}", px, py, elev + 0.61, 0.28 * scale, palette["boucle"], col_furniture, scale=(1.32, 0.58, 0.46))
+            p_obj.rotation_euler = Euler((0.0, 0.0, ang), "XYZ")
+            nx0, ny0 = loc(s * 1.28 * scale, 0.36 * scale)
+            create_box(f"RC_Lux_Night_{rid}_{s}", nx0, ny0, elev + 0.40, 0.54 * scale, 0.44 * scale, 0.24, ang, wood_mat, col_furniture, bevel=0.015)
+            create_box(f"RC_Lux_NightTop_{rid}_{s}", nx0, ny0, elev + 0.535, 0.55 * scale, 0.45 * scale, 0.025, ang, palette["marble"], col_furniture, bevel=0.008)
+            cord_len = max(0.3, h - 1.26)
+            create_cylinder(f"RC_Lux_Cord_{rid}_{s}", nx0, ny0, elev + 1.26 + cord_len * 0.5, 0.007, cord_len, palette["brass"], col_furniture, segments=12)
+            create_sphere(f"RC_Lux_Orb_{rid}_{s}", nx0, ny0, elev + 1.18, 0.095, palette["cove_led"], col_furniture)
+        return 1
+
+    if kind == "work":
+        if b["width"] >= 4.5:
+            # 开放式书房休闲厅 + 西侧弧梯电梯一体化（如三层）
+            st_x, st_y = b["x"] + 1.15, -(b["z"] + b["depth"] * 0.5)
+            create_box(f"RC_Lux_Elev_{rid}", st_x + 0.65, st_y, elev + h * 0.5, 0.92, 0.92, h - 0.08, 0.0, palette["glass"], col_furniture)
+            create_box(f"RC_Lux_ElevFrame_{rid}", st_x + 0.65, st_y - 0.46, elev + h * 0.5, 0.94, 0.045, h - 0.08, 0.0, palette["frame"], col_furniture)
+            for i in range(13):
+                a = -0.45 + i * 0.25
+                r = 0.72
+                create_box(f"RC_Lux_Step_{rid}_{i}", st_x - 0.12 + math.cos(a) * r, st_y + math.sin(a) * r, elev + 0.14 + i * (h / 14.0), 0.72, 0.26, 0.05, a, wood_mat, col_furniture, bevel=0.008)
+            ex, ey = b["x"] + b["width"] - 1.45, -(b["z"] + b["depth"] * 0.52)
+            create_box(f"RC_Lux_Desk_{rid}", ex, ey + 0.55, elev + 0.74, 1.75, 0.72, 0.05, 0.0, wood_mat, col_furniture, bevel=0.012)
+            create_box(f"RC_Lux_DeskL_{rid}", ex - 0.68, ey + 0.55, elev + 0.36, 0.06, 0.62, 0.72, 0.0, palette["frame"], col_furniture)
+            create_box(f"RC_Lux_DeskR_{rid}", ex + 0.68, ey + 0.55, elev + 0.36, 0.06, 0.62, 0.72, 0.0, palette["frame"], col_furniture)
+            create_box(f"RC_Lux_LoungeSofa_{rid}", ex + 0.15, ey - 0.62, elev + 0.34, 1.65, 0.78, 0.34, 0.0, palette["boucle"], col_furniture, bevel=0.05, smooth=True)
+            return 1
+        create_box(f"RC_Lux_Desk_{rid}", cx, cy, elev + 0.74, 1.85 * scale, 0.78 * scale, 0.055, 0.0, wood_mat, col_furniture, bevel=0.012)
+        create_box(f"RC_Lux_DeskL_{rid}", cx - 0.72 * scale, cy, elev + 0.36, 0.07, 0.68 * scale, 0.72, 0.0, palette["frame"], col_furniture)
+        create_box(f"RC_Lux_DeskR_{rid}", cx + 0.72 * scale, cy, elev + 0.36, 0.07, 0.68 * scale, 0.72, 0.0, palette["frame"], col_furniture)
+        create_box(f"RC_Lux_BookWall_{rid}", cx, cy + 0.85 * scale, elev + 1.15, 2.2 * scale, 0.36, 2.3, 0.0, wood_mat, col_furniture)
+        return 1
+
+    if kind == "bath":
+        create_box(f"RC_Lux_Vanity_{rid}", cx - 0.35 * scale, cy + 0.55 * scale, elev + 0.72, 1.2 * scale, 0.52, 0.26, 0.0, palette["marble"], col_furniture, bevel=0.01)
+        create_cylinder(f"RC_Lux_Mirror_{rid}", cx - 0.35 * scale, cy + 0.78 * scale, elev + 1.42, 0.36 * scale, 0.02, palette["brass"], col_furniture)
+        create_cylinder(f"RC_Lux_Tub_{rid}", cx + 0.35 * scale, cy - 0.42 * scale, elev + 0.29, 0.46 * scale, 0.56, palette["trim"], col_furniture)
+        return 1
+
+    if kind == "stair":
+        st_x = b["x"] + 1.15 if b["width"] >= 3.8 else cx
+        st_y = -(b["z"] + min(b["depth"] * 0.5, 1.65)) if b["width"] >= 3.8 else cy
+        create_box(f"RC_Lux_Elev_{rid}", st_x + 0.62 * scale, st_y, elev + h * 0.5, 0.92 * scale, 0.92 * scale, h - 0.08, 0.0, palette["glass"], col_furniture)
+        create_box(f"RC_Lux_ElevFrame_{rid}", st_x + 0.62 * scale, st_y - 0.46 * scale, elev + h * 0.5, 0.94 * scale, 0.05, h - 0.08, 0.0, palette["frame"], col_furniture)
+        for i in range(12):
+            a = -0.35 + i * 0.26
+            r = 0.65 * scale
+            create_box(f"RC_Lux_Step_{rid}_{i}", st_x - 0.22 * scale + math.cos(a) * r, st_y + math.sin(a) * r, elev + 0.14 + i * (h / 13.0), 0.72 * scale, 0.28 * scale, 0.055, a, wood_mat, col_furniture, bevel=0.008)
+        if b["width"] >= 4.2:
+            # 家庭厅廊水吧台
+            create_box(f"RC_Lux_HallBar_{rid}", b["x"] + b["width"] - 0.95, -(b["z"] + b["depth"] - 0.45), elev + 0.46, 1.35, 0.48, 0.88, 0.0, wood_mat, col_furniture, bevel=0.01)
+            create_box(f"RC_Lux_HallBarTop_{rid}", b["x"] + b["width"] - 0.95, -(b["z"] + b["depth"] - 0.45), elev + 0.92, 1.38, 0.50, 0.04, 0.0, palette["marble"], col_furniture, bevel=0.008)
+        return 1
+
+    if kind in ("courtyard", "terrace"):
+        create_cylinder(f"RC_Lux_PatioTbl_{rid}", cx, cy, elev + 0.68, 0.58 * scale, 0.045, palette["marble"], col_furniture)
+        create_cylinder(f"RC_Lux_PatioLeg_{rid}", cx, cy, elev + 0.34, 0.08, 0.66, palette["frame"], col_furniture)
+        for a in (0.0, 2.1, 4.2):
+            create_box(f"RC_Lux_PatioCh_{rid}_{a:.1f}", cx + math.cos(a) * 0.92 * scale, cy + math.sin(a) * 0.92 * scale, elev + 0.42, 0.52 * scale, 0.52 * scale, 0.44, a, palette["taupe"], col_furniture, bevel=0.05)
+        # 景树（石质花盆 + 树干 + 橄榄绿有机球状树冠）
+        tx, ty = cx - 1.15 * scale, cy + 0.55 * scale
+        create_cylinder(f"RC_Lux_Pot_{rid}", tx, ty, elev + 0.24, 0.28 * scale, 0.46, palette["slab"], col_furniture)
+        create_cylinder(f"RC_Lux_Trunk_{rid}", tx, ty, elev + 0.92, 0.048, 1.32, wood_mat, col_furniture)
+        create_sphere(f"RC_Lux_Canopy1_{rid}", tx, ty, elev + 1.72, 0.52 * scale, palette["foliage"], col_furniture, scale=(1.15, 1.05, 0.88))
+        create_sphere(f"RC_Lux_Canopy2_{rid}", tx + 0.26 * scale, ty - 0.14 * scale, elev + 1.56, 0.36 * scale, palette["foliage"], col_furniture, scale=(1.05, 1.0, 0.85))
+        create_sphere(f"RC_Lux_Canopy3_{rid}", tx - 0.24 * scale, ty + 0.16 * scale, elev + 1.88, 0.34 * scale, palette["foliage"], col_furniture, scale=(1.0, 1.05, 0.82))
+        return 1
+
+    return 0
+
+
+def build_items(project, assets_dir, mats, palette, col_furniture):
     rooms_by_id = {r["id"]: r for r in project.get("rooms", [])}
+    rooms_with_items = set()
     imported = 0
     slots = 0
     for item in project.get("items", []):
         room = rooms_by_id.get(item["room"])
         if room is None:
             continue
+        rooms_with_items.add(room["id"])
         b = room_bounds(room)
         elev = float(room.get("elevation", 0.0))
         px, py, pz = [float(v) for v in item["position"]]
         world_loc = rc_to_bl(b["x"] + px, elev + py, b["z"] + pz)
         rot = item.get("rotation") or [0.0, 0.0, 0.0]
-        # Room Canvas Y 轴偏航映射到 Blender Z 轴旋转
         euler = Euler((float(rot[0]), -float(rot[2]), float(rot[1])), "XYZ")
         scale = tuple(float(v) for v in (item.get("scale") or [1.0, 1.0, 1.0]))
 
@@ -351,7 +929,7 @@ def build_items(project, assets_dir, palette, col_furniture):
             imported += 1
         else:
             sw, sh, sd = [float(v) for v in (item.get("size") or [0.8, 0.8, 0.8])]
-            slot = create_wall_box(
+            slot = create_box(
                 f"RC_Slot_{item['id']}",
                 world_loc.x, world_loc.y, world_loc.z + sh * 0.5,
                 sw, sd, sh, euler.z, palette["slot"], col_furniture
@@ -362,7 +940,14 @@ def build_items(project, assets_dir, palette, col_furniture):
             slot["rc_room_id"] = item["room"]
             slot["rc_source"] = item.get("source", "blenderkit")
             slots += 1
-    return imported, slots
+
+    # 未配置外部 GLB 占位盒的房间，自动布置意式轻奢家具组合
+    furnished = 0
+    for room in project.get("rooms", []):
+        if room["id"] not in rooms_with_items:
+            furnished += furnish_luxury_room(room, mats, palette, col_furniture)
+
+    return imported, slots, furnished
 
 
 def setup_world_and_lights(project, col_lights):
@@ -375,7 +960,7 @@ def setup_world_and_lights(project, col_lights):
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputWorld")
     bg = nt.nodes.new("ShaderNodeBackground")
-    bg.inputs["Strength"].default_value = 0.85
+    bg.inputs["Strength"].default_value = 0.72
     sky = nt.nodes.new("ShaderNodeTexSky")
     for st in ("NISHITA", "PREETHAM"):
         try:
@@ -384,33 +969,36 @@ def setup_world_and_lights(project, col_lights):
         except Exception:
             pass
     if hasattr(sky, "sun_elevation"):
-        sky.sun_elevation = math.radians(38.0)
+        sky.sun_elevation = math.radians(24.0)
     if hasattr(sky, "sun_rotation"):
-        sky.sun_rotation = math.radians(35.0)
+        sky.sun_rotation = math.radians(42.0)
     nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
 
-    # 主太阳光
+    # 黄金时刻暖色低角度日光，拉出高级建筑光影层次
     sun_data = bpy.data.lights.new(name="RC_Sun", type="SUN")
-    sun_data.energy = 3.2
-    sun_data.angle = math.radians(1.5)
+    sun_data.energy = 3.8
+    sun_data.color = (1.0, 0.93, 0.84)
+    sun_data.angle = math.radians(1.2)
     sun_obj = bpy.data.objects.new(name="RC_Sun", object_data=sun_data)
-    sun_obj.rotation_euler = Euler((math.radians(52.0), 0.0, math.radians(-35.0)), "XYZ")
+    sun_obj.rotation_euler = Euler((math.radians(64.0), 0.0, math.radians(-38.0)), "XYZ")
     link_obj(sun_obj, col_lights)
 
-    # 每个房间放置柔和吸顶面光
     for room in project.get("rooms", []):
+        if room.get("kind") in ("courtyard", "terrace"):
+            continue
+        cx, cz = room_centroid_rc(room)
         b = room_bounds(room)
         h = float(room["height"])
         elev = float(room.get("elevation", 0.0))
         area_data = bpy.data.lights.new(name=f"RC_Light_{room['id']}", type="AREA")
         area_data.shape = "RECTANGLE"
-        area_data.size = min(1.4, b["width"] * 0.45)
-        area_data.size_y = min(1.4, b["depth"] * 0.45)
-        area_data.energy = 65.0
-        area_data.color = (1.0, 0.96, 0.90)
+        area_data.size = min(1.8, b["width"] * 0.42)
+        area_data.size_y = min(1.8, b["depth"] * 0.42)
+        area_data.energy = 85.0
+        area_data.color = (1.0, 0.91, 0.78)
         area_obj = bpy.data.objects.new(name=f"RC_Light_{room['id']}", object_data=area_data)
-        area_obj.location = rc_to_bl(b["x"] + b["width"] * 0.5, elev + h - 0.08, b["z"] + b["depth"] * 0.5)
+        area_obj.location = rc_to_bl(cx, elev + h - 0.1, cz)
         link_obj(area_obj, col_lights)
 
 
@@ -425,7 +1013,7 @@ def setup_cameras(project, col_cameras):
             cams.append({
                 "id": f"auto_{room['id']}",
                 "name": f"{room['name']}默认机位",
-                "position": [b["x"] + b["width"] * 0.5, elev + min(1.55, h * 0.56), b["max_z"] - min(0.35, b["depth"] * 0.15)],
+                "position": [b["x"] + b["width"] * 0.5, elev + min(1.5, h * 0.52), b["max_z"] - min(0.45, b["depth"] * 0.15)],
                 "target": [b["x"] + b["width"] * 0.5, elev + min(1.15, h * 0.42), b["z"] + b["depth"] * 0.3],
                 "fov": 52,
             })
@@ -458,6 +1046,19 @@ def configure_render(project):
     cfg = project.get("render") or {}
     want_engine = cfg.get("engine", "cycles")
     available_engines = {item.identifier for item in scene.render.bl_rna.properties["engine"].enum_items}
+
+    # AgX 电影级色调映射，避免高光死白并强化材质纵深感
+    try:
+        scene.view_settings.view_transform = "AgX"
+        for look in ("AgX - Medium High Contrast", "AgX - Base Contrast", "None"):
+            try:
+                scene.view_settings.look = look
+                break
+            except Exception:
+                pass
+        scene.view_settings.exposure = 0.15
+    except Exception:
+        pass
 
     if want_engine == "eevee":
         for candidate in ("BLENDER_EEVEE", "BLENDER_EEVEE_NEXT"):
@@ -511,7 +1112,7 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
         total_walls += wc
         total_openings += oc
 
-    imported_items, slot_items = build_items(project, assets_dir, palette, col_furniture)
+    imported_items, slot_items, furnished_rooms = build_items(project, assets_dir, mats, palette, col_furniture)
     setup_world_and_lights(project, col_lights)
     cam_count = setup_cameras(project, col_cameras)
     configure_render(project)
@@ -541,6 +1142,7 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
         "openings": total_openings,
         "importedItems": imported_items,
         "slotItems": slot_items,
+        "furnishedRooms": furnished_rooms,
         "cameras": cam_count,
         "blendPath": os.path.abspath(output_blend),
         "glbPath": glb_written,
@@ -551,7 +1153,7 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
 
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    parser = argparse.ArgumentParser(description="Build Blender scene from Room Canvas project.json")
+    parser = argparse.ArgumentParser(description="Build Italian Quiet Luxury Blender scene from Room Canvas project.json")
     parser.add_argument("--project", required=True, help="Path to project.json")
     parser.add_argument("--output", required=True, help="Output .blend path")
     parser.add_argument("--export-glb", default=None, help="Optional preview .glb export path")

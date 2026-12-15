@@ -462,6 +462,12 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id))
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
+    if (rooms.some(r => flaggedIds.has(r.id))) {
+      const badge = add(guides, 'g', { transform: 'translate(16 18)' })
+      add(badge, 'rect', { x: 0, y: 0, width: 248, height: 26, rx: 13, fill: '#fff4e5', stroke: highlight, 'stroke-width': 1 })
+      add(badge, 'text', { x: 124, y: 13, fill: '#9a5415', 'font-size': 11.5, 'font-weight': 600 },
+        '橙红框 = 尺寸/面积异常提示（点右侧定位修改）')
+    }
     renderOverlay()
   }
   layout(host.clientWidth, host.clientHeight)

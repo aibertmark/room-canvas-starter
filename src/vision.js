@@ -8,7 +8,7 @@ import { loadCloudConfig } from './render/config.js'
 
 const allowedImageExt = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 const mimeByExt = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }
-const validKinds = new Set(['lounge', 'sleep', 'work', 'dining', 'empty'])
+const validKinds = new Set(['lounge', 'sleep', 'work', 'dining', 'empty', 'kitchen', 'bath', 'stair', 'courtyard', 'terrace', 'open_hall'])
 
 function safeId(raw, fallback, used) {
   let id = String(raw || '').replace(/[^a-z0-9_-]+/gi, '_').replace(/^[^a-z]+/i, '').slice(0, 40)
@@ -156,10 +156,10 @@ export function auditFloorplanData(extracted, { materials = null } = {}) {
       let sill = Number.isFinite(o.sill) ? Number(o.sill.toFixed(2)) : (oKind === 'window' ? 0.85 : 0)
       let off = Number.isFinite(o.offset) ? Number(o.offset.toFixed(2)) : 0.2
 
-      if (oKind === 'door' && (ow < 0.6 || ow > 2.6)) {
+      if (oKind === 'door' && (ow < 0.6 || ow > 4.2)) {
         warnings.push({
           severity: 'warning', roomId: id, code: 'abnormal_door_width',
-          message: `「${name}」有一扇门宽识别为 ${ow} m（常规 0.7–2.2 m），请人工确认。`
+          message: `「${name}」有一扇门宽识别为 ${ow} m（常规单门 0.7–1.2 m，宽幅推拉门 ≤ 4.2 m），请人工确认。`
         })
       }
       if (ow < 0.2 || wall.length < 0.25) continue
@@ -204,6 +204,49 @@ export function auditFloorplanData(extracted, { materials = null } = {}) {
     }
 
     normalizedRooms.push(roomObj)
+  }
+
+  // 自动修复 1：若多楼层总图被模型按水平 X 方向并排平铺（各层 X 区间互不相交），自动按楼层主建筑西北角对齐垂直堆叠
+  const levelBuckets = new Map()
+  for (const r of normalizedRooms) {
+    const lv = roomLevel(r)
+    if (!levelBuckets.has(lv)) levelBuckets.set(lv, [])
+    levelBuckets.get(lv).push(r)
+  }
+  if (levelBuckets.size > 1) {
+    const levelRanges = [...levelBuckets.entries()].map(([lv, list]) => {
+      const bs = list.map(roomBounds)
+      return { lv, list, minX: Math.min(...bs.map(b => b.x)), maxX: Math.max(...bs.map(b => b.maxX)), minZ: Math.min(...bs.map(b => b.z)) }
+    }).sort((a, b) => a.minX - b.minX)
+    let disjointCount = 0
+    for (let i = 1; i < levelRanges.length; i++) {
+      if (levelRanges[i].minX >= levelRanges[i - 1].maxX - 0.1) disjointCount++
+    }
+    if (disjointCount > 0) {
+      for (const entry of levelRanges) {
+        const dx = entry.minX
+        for (const r of entry.list) {
+          r.contour = r.contour.map(([px, pz]) => [Number((px - dx).toFixed(3)), pz])
+        }
+      }
+      warnings.push({
+        severity: 'info', roomId: null, code: 'auto_stacked_levels',
+        message: '检测到多楼层在总图中横向平铺，已自动将各楼层沿 X 轴归零垂直对齐堆叠（可在 2D 编辑器按需微调）。'
+      })
+    }
+    // 自动修复 2：若地下室（level < 0）标高误设为 >= 0 且与 1F 重叠，整体下沉至 1F 下方
+    const f1Rooms = levelBuckets.get(1) || []
+    const f1MinElev = f1Rooms.length ? Math.min(...f1Rooms.map(roomElevation)) : 0
+    const b1Rooms = levelBuckets.get(-1) || []
+    if (b1Rooms.length && Math.max(...b1Rooms.map(r => roomElevation(r) + r.height)) > f1MinElev + EPS) {
+      const maxTop = Math.max(...b1Rooms.map(r => roomElevation(r) + r.height))
+      const shift = Number((maxTop - f1MinElev + 0.2).toFixed(3))
+      for (const r of b1Rooms) r.elevation = Number((roomElevation(r) - shift).toFixed(3))
+      warnings.push({
+        severity: 'info', roomId: null, code: 'auto_basement_elevation',
+        message: `检测到地下室标高与一层重叠，已自动将 B1 整体下沉 ${shift} m 至一层下方。`
+      })
+    }
   }
 
   // 检查同高度层房间空间重叠
@@ -255,11 +298,16 @@ export function auditFloorplanData(extracted, { materials = null } = {}) {
 
 const EXTRACTION_PROMPT = `你是一位严谨的建筑与室内测绘专家。请仔细阅读这张平面户型图，提取所有可辨识的尺寸标注、多边形房间轮廓、门窗开口以及多层信息（若有地下室/多楼层/错层，请分别标注 level 与 elevation）。
 
-要求：
-1. 所有坐标和尺寸统一换算为米（mm 除以 1000），X 轴向右，Z 轴向下（左上为原点）。
-2. 如为多层平面总图，把同一栋建筑上下对应的各楼层按公共墙/电梯井/楼梯间对齐到同一 (X, Z) 平面坐标系，并通过 level（-1=B1, 1=1F, 2=2F, 3=3F）与 elevation（底面标高，米）区分楼层。
-3. 严禁把猜测值伪装成实测值：图上明确标出的尺寸/面积记入 annotations 和 statedArea；无明确标注而按比例估算的房间标记 confidence: "estimated" 并在 warnings 中列出待人工核对项。
-4. 仅返回严格合法的 JSON 对象，结构如下：
+关键要求（务必严格遵守）：
+1. 所有坐标和尺寸统一换算为米（mm 除以 1000），X 轴向右，Z 轴向下。
+2. 【极其重要：垂直堆叠对齐】即使一张总图把 B1、1F、2F、3F 从左到右并排绘制，输出坐标时也**绝对不要**把不同楼层横向错开！每一层都必须以主建筑左上角为共同原点 (0, 0) 垂直堆叠对齐，仅通过 level（-1=B1, 1=1F, 2=2F, 3=3F）与 elevation（底面标高：例如 B1 上错层 -3.2m、下错层 -4.7m，1F 0m，2F 3.2m，3F 6.4m）区分楼层！
+3. 【极其重要：用已知面积和洞口反推真实比例】如果图面标出了房间面积（如 "上错层约 70 m²"、"北院约 30 m²"）或洞口宽度（如 "推拉门 3430"、"采光井 3300×1820"），请务必以此反推出真实的建筑面宽和进深（米），确保每个房间的几何面积尽量贴近图面标注面积！
+4. 【极其重要：严格按黑色实墙划分房间数与空间比例】只根据图中真实存在的黑色实墙划分独立房间！
+   - 开放式一体空间（如一楼开放厨房+餐厅+弧形楼梯+客厅之间无隔墙）必须合并为一个多边形房间（kind 填 open_hall），**严禁**凭空添加隔墙将其拆成多个小方块！
+   - 必须逐层核对独立带墙房间数量与长宽比例（例如卫生间、厨房、各卧室、弧梯区域、露台的面积占比要与图面几何比例严格一致，如二层 3 个卧室、三层 2 个主要房间等，不能漏拆也不能多拆）。
+5. 房间类型 kind 支持：open_hall（开放式客餐厨与楼梯一体化大厅）、lounge（独立客厅/休闲厅）、sleep（卧室/套房）、work（书房/书房休闲厅）、dining（独立餐厅）、kitchen（独立厨房）、bath（卫浴/客卫/主卫/公卫）、stair（楼梯/电梯厅廊）、courtyard（室外院落，height 填院墙高度如 1.7）、terrace（露天阳台/花园露台，height 填护栏高度如 1.15）、empty（家政/储藏/其他空间）。
+6. 严禁把猜测值伪装成实测值：无明确标注的房间标记 confidence: "estimated" 并在 warnings 中说明。
+7. 仅返回严格合法的 JSON 对象，结构如下：
 {
   "unit": "mm" | "cm" | "m",
   "pixelsPerMeter": 100,
@@ -270,19 +318,19 @@ const EXTRACTION_PROMPT = `你是一位严谨的建筑与室内测绘专家。�
     {
       "id": "living_1f",
       "name": "一层客厅",
-      "kind": "lounge" | "sleep" | "work" | "dining" | "empty",
+      "kind": "lounge",
       "level": 1,
       "elevation": 0,
-      "height": 3.0,
-      "contour": [[0, 0], [5.2, 0], [5.2, 4.5], [0, 4.5]],
-      "statedArea": 23.4,
+      "height": 3.2,
+      "contour": [[0, 0], [6.4, 0], [6.4, 5.0], [0, 5.0]],
+      "statedArea": 32.0,
       "confidence": "measured" | "estimated",
       "openings": [
-        { "id": "door_1", "kind": "door" | "window" | "archway", "wall": 0, "offset": 1.0, "width": 0.9, "height": 2.1, "sill": 0, "swing": "in" }
+        { "id": "door_1", "kind": "door" | "window" | "archway", "wall": 0, "offset": 1.0, "width": 0.9, "height": 2.2, "sill": 0, "swing": "in" }
       ]
     }
   ],
-  "warnings": ["图面未标层高，默认按 3.0m 估算，请人工确认"]
+  "warnings": ["图面未标层高，默认按 3.2m 估算，请人工确认"]
 }`
 
 function extractJsonBlock(text) {
