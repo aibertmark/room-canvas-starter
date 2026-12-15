@@ -1,4 +1,4 @@
-import { pointInPolygon, roomBounds, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { largestInscribedRect, pointInPolygon, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 
 const round3 = v => Number(Number(v).toFixed(3))
 
@@ -211,8 +211,15 @@ export function generateArchitecturalMep(project, customPlan = null) {
   // ======================== 2. 强电系统（橙色：配电箱竖向主干 + 各层沿墙走地上返至插座/厨电） ========================
   if (levels.length >= 2) {
     const powerRiser = levels.map(lv => {
-      const r = findRoomAt(byLevel.get(lv), dbX, dbZ)
-      return [dbX, roomElevation(r) + 1.55, dbZ]
+      const lvRooms = byLevel.get(lv)
+      const r = findRoomAt(lvRooms, dbX, dbZ)
+      const poly = roomContour(r)
+      const ok = pointInPolygon(dbX, dbZ, poly, 0.01)
+      const rect = largestInscribedRect(r)
+      const px = ok ? dbX : round3(Math.max(rect.x + 0.12, Math.min(rect.maxX - 0.12, dbX)))
+      const pz = ok ? dbZ : round3(Math.max(rect.z + 0.12, Math.min(rect.maxZ - 0.12, dbZ)))
+      const py = round3(roomElevation(r) + Math.min(1.55, r.height - 0.12))
+      return [px, py, pz]
     })
     routes.push({
       id: nextId('mep_power_riser'),
@@ -543,7 +550,61 @@ export function generateArchitecturalMep(project, customPlan = null) {
     }
   }
 
-  return routes
+  // 最终空间围栏兜底校验：确保无论用户如何缩短墙体、删除房间或改 L 型缺口，每条管线的每一个顶点都 100% 落在合法房间内
+  const roomMeta = allRooms.map(r => {
+    const contour = roomContour(r)
+    const rect = largestInscribedRect(r)
+    const center = roomCentroid(r)
+    const elev = roomElevation(r)
+    return { id: r.id, room: r, contour, rect, center, elev, top: elev + r.height }
+  })
+  const metaById = new Map(roomMeta.map(m => [m.id, m]))
+  const containsPt = (m, [x, y, z]) => y >= m.elev - 1e-6 && y <= m.top + 1e-6 && pointInPolygon(x, z, m.contour, 1e-6)
+  const clampToMeta = (m, [x, y, z]) => {
+    const padX = Math.min(0.10, m.rect.width * 0.25)
+    const padZ = Math.min(0.10, m.rect.depth * 0.25)
+    let cx = Math.max(m.rect.x + padX, Math.min(m.rect.maxX - padX, x))
+    let cz = Math.max(m.rect.z + padZ, Math.min(m.rect.maxZ - padZ, z))
+    if (!pointInPolygon(cx, cz, m.contour, 1e-6)) {
+      cx = m.center[0]
+      cz = m.center[1]
+    }
+    const cy = Math.max(m.elev + 0.05, Math.min(m.top - 0.05, y))
+    return [round3(cx), round3(cy), round3(cz)]
+  }
+  const pickNearestMeta = (pt, ownerMeta) => {
+    const [x, y, z] = pt
+    const sameBand = roomMeta.filter(m => y >= m.elev - 0.4 && y <= m.top + 0.4)
+    const pool = sameBand.length ? sameBand : (ownerMeta ? [ownerMeta] : roomMeta)
+    let best = pool[0]
+    let bestDist = Infinity
+    for (const m of pool) {
+      const clamped = clampToMeta(m, pt)
+      const d = Math.hypot(clamped[0] - x, (clamped[1] - y) * 2.5, clamped[2] - z)
+      if (d < bestDist) { bestDist = d; best = m }
+    }
+    return best
+  }
+
+  const safeRoutes = []
+  for (const rt of routes) {
+    const ownerMeta = metaById.get(rt.room) || roomMeta[0]
+    if (!ownerMeta) continue
+    const fixedPts = []
+    let touchesOwner = false
+    for (const pt of rt.points || []) {
+      const insideAny = roomMeta.some(m => containsPt(m, pt))
+      const safePt = insideAny ? pt : clampToMeta(pickNearestMeta(pt, ownerMeta), pt)
+      if (containsPt(ownerMeta, safePt)) touchesOwner = true
+      fixedPts.push(safePt)
+    }
+    if (!touchesOwner) {
+      fixedPts.unshift([round3(ownerMeta.center[0]), round3(ownerMeta.elev + Math.min(0.3, ownerMeta.room.height * 0.2)), round3(ownerMeta.center[1])])
+    }
+    const cleaned = cleanPoints(fixedPts)
+    if (cleaned.length >= 2) safeRoutes.push({ ...rt, room: ownerMeta.id, points: cleaned })
+  }
+  return safeRoutes
 }
 
 /**

@@ -92,3 +92,16 @@ test('generateArchitecturalMep 生成严格横平竖直、垂直管井对齐且�
     assert.ok(p[2] >= 2.5 && p[2] <= 4.58, `给水立管 Z=${p[2]} 必须垂直对齐西侧三层叠合卫浴井道`)
   }
 })
+
+test('generateArchitecturalMep 在用户大幅缩窄或切缺 3F 墙体后仍确保全部管线顶点落在合法房间内', () => {
+  const shrunk = structuredClone(sampleVilla)
+  // 模拟用户把 3F 书房西墙内缩 2m、南墙北移至 z=6.6，使旧竖井坐标 (0.16, 7.75) 完全悬空/落入低矮露台
+  const s3 = shrunk.rooms.find(r => r.id === 'f3_study')
+  s3.x = 2.0
+  s3.width = 3.6
+  s3.z = 4.6
+  s3.depth = 2.0
+  const routes = generateArchitecturalMep(shrunk)
+  assert.ok(routes.length >= 6)
+  validateProject({ ...shrunk, routes })
+})
