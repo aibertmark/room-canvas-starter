@@ -1,5 +1,6 @@
 import {
-  EPS, contourBounds, isSimplePolygon, polygonsOverlap, roomArea, roomContour, roomWalls, signedArea
+  EPS, contourBounds, isSimplePolygon, polygonsOverlap, roomArea,
+  roomContour, roomElevation, roomLevel, roomsVerticallyOverlap, roomWalls, signedArea
 } from './geometry.js'
 
 const roomKinds = [
@@ -64,7 +65,7 @@ function readImageSize(url) {
   })
 }
 
-export function createEditor({ getProject, getRoom, setRoom, onMutate, onSave, notify }) {
+export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1, onMutate, onSave, notify }) {
   let mode = 'select' // 'select' | 'calibrate' | 'draw' | 'door' | 'window' | 'archway'
   let calibPoints = []
   let draftPoints = []
@@ -92,9 +93,15 @@ export function createEditor({ getProject, getRoom, setRoom, onMutate, onSave, n
       return notify('房间包围盒尺寸须在 0.5 至 100 米之间。')
     }
     if (Math.abs(signedArea(draftPoints)) < 0.25) return notify('房间面积过小（至少 0.25 m²）。')
+    const activeLevel = getLevel() ?? 1
+    const sameLevelRoom = project.rooms.find(r => roomLevel(r) === activeLevel)
+    const defaultElev = sameLevelRoom
+      ? roomElevation(sameLevelRoom)
+      : (activeLevel > 1 ? Number(((activeLevel - 1) * 3.0).toFixed(2)) : activeLevel < 0 ? Number((activeLevel * 3.0).toFixed(2)) : 0)
+    const draftMeta = { level: activeLevel, elevation: defaultElev, height: 2.8 }
     for (const existing of project.rooms) {
-      if (polygonsOverlap(draftPoints, roomContour(existing), EPS)) {
-        return notify('新房间与「' + existing.name + '」存在重叠，请贴边绘制。')
+      if (roomsVerticallyOverlap(draftMeta, existing, EPS) && polygonsOverlap(draftPoints, roomContour(existing), EPS)) {
+        return notify('新房间与同高度层的「' + existing.name + '」存在重叠，请贴边绘制或切换楼层。')
       }
     }
     project.version = 2
@@ -103,6 +110,8 @@ export function createEditor({ getProject, getRoom, setRoom, onMutate, onSave, n
       id,
       name: '新房间 ' + (project.rooms.length + 1),
       kind: 'empty',
+      level: activeLevel,
+      elevation: defaultElev,
       height: 2.8,
       contour: draftPoints.map(p => [Number(p[0].toFixed(3)), Number(p[1].toFixed(3))]),
       finishes: defaultFinishes(project.materials),
@@ -167,7 +176,7 @@ export function createEditor({ getProject, getRoom, setRoom, onMutate, onSave, n
       return notify('房间尺寸超出允许范围，已撤销。')
     }
     for (const other of project.rooms) {
-      if (other.id !== room.id && polygonsOverlap(nextContour, roomContour(other), EPS)) {
+      if (other.id !== room.id && roomsVerticallyOverlap(room, other, EPS) && polygonsOverlap(nextContour, roomContour(other), EPS)) {
         return notify('拖动后与「' + other.name + '」重叠，已撤销。')
       }
     }
@@ -469,9 +478,49 @@ export function createEditor({ getProject, getRoom, setRoom, onMutate, onSave, n
         dirty = true
         onMutate({ rebuildScene: true })
       }
+      const levelInput = el('input')
+      levelInput.type = 'number'
+      levelInput.step = '1'
+      levelInput.min = '-5'
+      levelInput.max = '50'
+      levelInput.value = String(roomLevel(activeRoom))
+      levelInput.onchange = () => {
+        const lv = Number(levelInput.value)
+        if (!Number.isInteger(lv) || lv === 0 || lv < -5 || lv > 50) {
+          levelInput.value = String(roomLevel(activeRoom))
+          return notify('楼层须为非 0 整数（如 -1 表示 B1，1 表示 1F，2 表示 2F）。')
+        }
+        project.version = 2
+        activeRoom.level = lv
+        dirty = true
+        onMutate({ rebuildScene: true })
+      }
+      const elevInput = el('input')
+      elevInput.type = 'number'
+      elevInput.step = '0.1'
+      elevInput.min = '-30'
+      elevInput.max = '200'
+      elevInput.value = String(roomElevation(activeRoom))
+      elevInput.onchange = () => {
+        const ev = Number(elevInput.value)
+        if (!Number.isFinite(ev) || ev < -30 || ev > 200) { elevInput.value = String(roomElevation(activeRoom)); return }
+        const probe = { ...activeRoom, elevation: ev }
+        for (const other of project.rooms) {
+          if (other.id !== activeRoom.id && roomsVerticallyOverlap(probe, other, EPS) && polygonsOverlap(roomContour(activeRoom), roomContour(other), EPS)) {
+            elevInput.value = String(roomElevation(activeRoom))
+            return notify('修改标高后会与「' + other.name + '」空间重叠，已撤销。')
+          }
+        }
+        project.version = 2
+        activeRoom.elevation = ev
+        dirty = true
+        onMutate({ rebuildScene: true })
+      }
       form.append(
         el('small', '房间名称（面积 ' + roomArea(activeRoom).toFixed(2) + ' m²）'), nameInput,
         el('small', '用途预设'), kindSel,
+        el('small', '所在楼层（如 -1=B1, 1=1F, 2=2F）'), levelInput,
+        el('small', '楼层底面标高（米）'), elevInput,
         el('small', '层高（米）'), hInput
       )
 

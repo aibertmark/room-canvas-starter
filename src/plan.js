@@ -1,4 +1,4 @@
-import { roomArea, roomBounds, roomCentroid, roomContour, roomWalls } from './geometry.js'
+import { roomArea, roomBounds, roomCentroid, roomContour, roomLevel, roomWalls } from './geometry.js'
 
 const svgNS = 'http://www.w3.org/2000/svg'
 const accent = '#325c50'
@@ -148,11 +148,13 @@ function snapWorld(rooms, wx, wz, prevPoint, skipRoomId = null, skipIndex = -1) 
   return [Number(x.toFixed(3)), Number(z.toFixed(3))]
 }
 
-/** 世界坐标按同一比例映射到平面，x 向右、z 向下。selected 为当前房间 ID，edit 为可选编辑状态。 */
-export function drawPlan(host, project, onRoom, selected = null, edit = null) {
+/** 世界坐标按同一比例映射到平面，x 向右、z 向下。selected 为当前房间 ID，edit 为可选编辑状态，level 为可选楼层过滤。 */
+export function drawPlan(host, project, onRoom, selected = null, edit = null, level = null) {
   observers.get(host)?.disconnect()
   host.replaceChildren()
-  const { rooms, materials } = project
+  const { materials } = project
+  const rooms = level == null ? project.rooms : project.rooms.filter(r => roomLevel(r) === level)
+  if (!rooms.length) return
   const boxes = rooms.map(roomBounds)
   let left = Math.min(...boxes.map(b => b.x))
   let top = Math.min(...boxes.map(b => b.z))

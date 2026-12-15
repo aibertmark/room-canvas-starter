@@ -1,7 +1,7 @@
 // 所有坐标均为米。房间默认从 (x, 0, z) 向坐标正方向延伸，v2 支持多边形轮廓与门窗开口；共用边界不算重叠。
 import {
   EPS, contourBounds, contourWalls, isSimplePolygon, openingSill,
-  pointInPolygon, polygonsOverlap, roomContour, signedArea
+  pointInPolygon, polygonsOverlap, roomContour, roomElevation, roomsVerticallyOverlap, signedArea
 } from './geometry.js'
 
 const surfaces = ['floor', 'wall', 'wood']
@@ -101,7 +101,8 @@ function group(items, path, minimum, maximum, required, optional, check) {
 }
 
 function contains(room, contour, [x, y, z]) {
-  return y >= -EPS && y <= room.height + EPS && pointInPolygon(x, z, contour, EPS)
+  const elev = roomElevation(room)
+  return y >= elev - EPS && y <= elev + room.height + EPS && pointInPolygon(x, z, contour, EPS)
 }
 
 function validateOpenings(openings, room, walls, at) {
@@ -175,12 +176,19 @@ export function validateProject(value) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
     choice(room.kind, at + '.kind', ['lounge', 'sleep', 'work', 'dining', 'empty'])
     range(room.height, at + '.height', 1, 20)
+    if (v2 && Object.hasOwn(room, 'level')) {
+      integer(room.level, at + '.level', -5, 50)
+      if (room.level === 0) fail(at + '.level', '楼层编号请使用负整数（地下）或正整数（地上），不含 0')
+    }
+    if (v2 && Object.hasOwn(room, 'elevation')) {
+      range(room.elevation, at + '.elevation', -30, 200)
+    }
     let contour
     if (v2 && Object.hasOwn(room, 'contour')) {
       list(room.contour, at + '.contour', 3, 64)
@@ -222,8 +230,8 @@ export function validateProject(value) {
     }
     let n = 0
     for (const other of previous.values()) {
-      if (polygonsOverlap(contour, contours.get(other.id), EPS)) {
-        fail(at, '与 rooms[' + n + '] 的平面范围重叠')
+      if (roomsVerticallyOverlap(room, other, EPS) && polygonsOverlap(contour, contours.get(other.id), EPS)) {
+        fail(at, '与 rooms[' + n + '] 的空间范围重叠')
       }
       n++
     }
@@ -245,7 +253,7 @@ export function validateProject(value) {
         const field = at + '.points[' + i + ']'
         if (!Array.isArray(point) || point.length !== 3) fail(field, '应为 [x, y, z] 三个坐标')
         range(point[0], field + '[0]', -1000, 1000)
-        range(point[1], field + '[1]', 0, 20)
+        range(point[1], field + '[1]', v2 ? -30 : 0, v2 ? 220 : 20)
         range(point[2], field + '[2]', -1000, 1000)
         if (contains(owner, ownerContour, point)) touchesOwner = true
         else if (!value.rooms.some(room => contains(room, contours.get(room.id), point))) {

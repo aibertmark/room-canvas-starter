@@ -228,3 +228,22 @@ export function roomCentroid(room) {
 export function openingSill(opening) {
   return typeof opening.sill === 'number' ? opening.sill : (opening.kind === 'window' ? 0.9 : 0)
 }
+
+export function roomElevation(room) {
+  return typeof room.elevation === 'number' ? room.elevation : 0
+}
+
+export function roomLevel(room) {
+  return Number.isInteger(room.level) ? room.level : 1
+}
+
+export function formatLevel(level) {
+  return level < 0 ? 'B' + Math.abs(level) : level + 'F'
+}
+
+/** 两个房间仅在垂直高度区间有交集时，才可能发生实体空间重叠（天然支持上下楼层与挑空空间）。 */
+export function roomsVerticallyOverlap(a, b, eps = EPS) {
+  const a0 = roomElevation(a), a1 = a0 + a.height
+  const b0 = roomElevation(b), b1 = b0 + b.height
+  return a0 < b1 - eps && b0 < a1 - eps
+}

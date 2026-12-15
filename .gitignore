@@ -1,6 +1,7 @@
 # Publish code and the synthetic fixture only.
 *
 !/.gitignore
+!/LICENSE
 !/README.md
 !/AGENTS.md
 !/package.json

@@ -222,14 +222,18 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
     contour = room_contour(room)
     bounds = room_bounds(room)
     h = float(room["height"])
+    elev = float(room.get("elevation", 0.0))
+    level = int(room.get("level", 1))
+    level_tag = f"B{abs(level)}" if level < 0 else f"{level}F"
+    col_level = ensure_collection(f"RC_Level_{level_tag}", col_arch)
     rid = room["id"]
     finishes = room["finishes"]
     floor_mat = mats.get(finishes["floor"])
     wall_mat = mats.get(finishes["wall"])
 
-    create_polygon_mesh(f"RC_Floor_{rid}", contour, 0.0, False, floor_mat, col_arch)
-    create_polygon_mesh(f"RC_Slab_{rid}", contour, -0.005, False, palette["slab"], col_arch, extrude_down=0.13)
-    create_polygon_mesh(f"RC_Ceiling_{rid}", contour, h, True, palette["trim"], col_arch)
+    create_polygon_mesh(f"RC_Floor_{rid}", contour, elev, False, floor_mat, col_level)
+    create_polygon_mesh(f"RC_Slab_{rid}", contour, elev - 0.005, False, palette["slab"], col_level, extrude_down=0.13)
+    create_polygon_mesh(f"RC_Ceiling_{rid}", contour, elev + h, True, palette["trim"], col_level)
 
     t = min(0.055, bounds["width"] / 12.0, bounds["depth"] / 12.0)
     openings_by_wall = {}
@@ -257,7 +261,7 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
             um = (u0 + u1) * 0.5
             wx = ax + ux * um + nx * offset_inward
             wz = az + uz * um + nz * offset_inward
-            return create_wall_box(prefix, wx, -wz, (y0 + y1) * 0.5, seg_w, thickness, seg_h, angle_z, mat, target_col)
+            return create_wall_box(prefix, wx, -wz, elev + (y0 + y1) * 0.5, seg_w, thickness, seg_h, angle_z, mat, target_col)
 
         cursor = 0.0
         widx = wall["index"]
@@ -271,16 +275,16 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
             end = min(length, off + ow)
 
             if off > cursor + 1e-4:
-                put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", wall_mat, cursor, off, 0.0, h, t, t * 0.5, col_arch)
-                put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["trim"], cursor, off, 0.0, 0.076, 0.012, t + 0.006, col_arch)
+                put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", wall_mat, cursor, off, 0.0, h, t, t * 0.5, col_level)
+                put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["trim"], cursor, off, 0.0, 0.076, 0.012, t + 0.006, col_level)
                 wall_count += 1
 
             if sill > 1e-4:
-                put_segment(f"RC_Sill_{rid}_{o['id']}", wall_mat, off, end, 0.0, sill, t, t * 0.5, col_arch)
-                put_segment(f"RC_BaseSill_{rid}_{o['id']}", palette["trim"], off, end, 0.0, 0.076, 0.012, t + 0.006, col_arch)
+                put_segment(f"RC_Sill_{rid}_{o['id']}", wall_mat, off, end, 0.0, sill, t, t * 0.5, col_level)
+                put_segment(f"RC_BaseSill_{rid}_{o['id']}", palette["trim"], off, end, 0.0, 0.076, 0.012, t + 0.006, col_level)
 
             if top < h - 1e-4:
-                put_segment(f"RC_Lintel_{rid}_{o['id']}", wall_mat, off, end, top, h, t, t * 0.5, col_arch)
+                put_segment(f"RC_Lintel_{rid}_{o['id']}", wall_mat, off, end, top, h, t, t * 0.5, col_level)
 
             frame_t = t * 1.15
             bar = min(0.04, (end - off) * 0.12, (top - sill) * 0.12)
@@ -301,8 +305,8 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
             cursor = end
 
         if cursor < length - 1e-4:
-            put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", wall_mat, cursor, length, 0.0, h, t, t * 0.5, col_arch)
-            put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["trim"], cursor, length, 0.0, 0.076, 0.012, t + 0.006, col_arch)
+            put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", wall_mat, cursor, length, 0.0, h, t, t * 0.5, col_level)
+            put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["trim"], cursor, length, 0.0, 0.076, 0.012, t + 0.006, col_level)
             wall_count += 1
 
     return wall_count, opening_count
@@ -317,8 +321,9 @@ def build_items(project, assets_dir, palette, col_furniture):
         if room is None:
             continue
         b = room_bounds(room)
+        elev = float(room.get("elevation", 0.0))
         px, py, pz = [float(v) for v in item["position"]]
-        world_loc = rc_to_bl(b["x"] + px, py, b["z"] + pz)
+        world_loc = rc_to_bl(b["x"] + px, elev + py, b["z"] + pz)
         rot = item.get("rotation") or [0.0, 0.0, 0.0]
         # Room Canvas Y 轴偏航映射到 Blender Z 轴旋转
         euler = Euler((float(rot[0]), -float(rot[2]), float(rot[1])), "XYZ")
@@ -397,6 +402,7 @@ def setup_world_and_lights(project, col_lights):
     for room in project.get("rooms", []):
         b = room_bounds(room)
         h = float(room["height"])
+        elev = float(room.get("elevation", 0.0))
         area_data = bpy.data.lights.new(name=f"RC_Light_{room['id']}", type="AREA")
         area_data.shape = "RECTANGLE"
         area_data.size = min(1.4, b["width"] * 0.45)
@@ -404,7 +410,7 @@ def setup_world_and_lights(project, col_lights):
         area_data.energy = 65.0
         area_data.color = (1.0, 0.96, 0.90)
         area_obj = bpy.data.objects.new(name=f"RC_Light_{room['id']}", object_data=area_data)
-        area_obj.location = rc_to_bl(b["x"] + b["width"] * 0.5, h - 0.08, b["z"] + b["depth"] * 0.5)
+        area_obj.location = rc_to_bl(b["x"] + b["width"] * 0.5, elev + h - 0.08, b["z"] + b["depth"] * 0.5)
         link_obj(area_obj, col_lights)
 
 
@@ -415,11 +421,12 @@ def setup_cameras(project, col_cameras):
         for room in project.get("rooms", []):
             b = room_bounds(room)
             h = float(room["height"])
+            elev = float(room.get("elevation", 0.0))
             cams.append({
                 "id": f"auto_{room['id']}",
                 "name": f"{room['name']}默认机位",
-                "position": [b["x"] + b["width"] * 0.5, min(1.55, h * 0.56), b["max_z"] - min(0.35, b["depth"] * 0.15)],
-                "target": [b["x"] + b["width"] * 0.5, min(1.15, h * 0.42), b["z"] + b["depth"] * 0.3],
+                "position": [b["x"] + b["width"] * 0.5, elev + min(1.55, h * 0.56), b["max_z"] - min(0.35, b["depth"] * 0.15)],
+                "target": [b["x"] + b["width"] * 0.5, elev + min(1.15, h * 0.42), b["z"] + b["depth"] * 0.3],
                 "fov": 52,
             })
 

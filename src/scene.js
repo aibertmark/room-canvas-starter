@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { furnish } from './furnish.js'
-import { openingSill, pointInPolygon, roomBounds, roomCentroid, roomContour, roomWalls } from './geometry.js'
+import { openingSill, pointInPolygon, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { createSurfaces } from './surfaces.js'
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils
@@ -14,10 +14,12 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   const contour = roomContour(data)
   const bounds = roomBounds(data)
   const centroid = roomCentroid(data)
+  const elev = roomElevation(data)
+  const level = roomLevel(data)
   const { width: w, depth: d } = bounds
   const h = data.height
   const root = new THREE.Group()
-  root.position.set(bounds.x, 0, bounds.z)
+  root.position.set(bounds.x, elev, bounds.z)
   const materials = Object.fromEntries(axes.map(key => [key, surfaces.create(key)]))
 
   const localPts = contour.map(([px, pz]) => [px - bounds.x, pz - bounds.z])
@@ -199,12 +201,12 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   marker.dataset.room = data.id
   marker.textContent = data.name
   Object.assign(marker.style, { position: 'absolute', transform: 'translate(-50%, -50%)' })
-  const center = new THREE.Vector3(centroid[0], 0.5, centroid[1])
+  const center = new THREE.Vector3(centroid[0], elev + 0.5, centroid[1])
 
-  function section(progress) {
+  function section(progress, forceFull = false) {
     const sillCut = Math.min(0.68, h * 0.38)
-    const cutMain = lerp(sillCut, h, smoothstep(progress, 0.6, 0.94))
-    const cutFront = lerp(sillCut, h, smoothstep(progress, 0.94, 1))
+    const cutMain = forceFull ? h : lerp(sillCut, h, smoothstep(progress, 0.6, 0.94))
+    const cutFront = forceFull ? h : lerp(sillCut, h, smoothstep(progress, 0.94, 1))
     for (const part of sectionParts) {
       const cut = part.front ? cutFront : cutMain
       if (part.y0 >= cut - 1e-4) {
@@ -217,7 +219,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
         part.mesh.position.y = part.y0 + segH / 2
       }
     }
-    ceiling.visible = progress > 0.97
+    ceiling.visible = forceFull || progress > 0.97
   }
   function shade(grey) {
     greyMode = grey
@@ -225,7 +227,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       mesh.material = grey ? (mesh === floor ? palette.slab : mesh.userData.isGlass ? palette.glassGrey : palette.clay) : material
     }
   }
-  return { data, bounds, root, materials, meshes, marker, center, section, shade }
+  return { data, bounds, elev, level, root, materials, meshes, marker, center, section, shade }
 }
 
 function makeRoute(route, radius) {
@@ -266,13 +268,15 @@ function fit(rooms) {
   const bounds = new THREE.Box3()
   for (const room of rooms) {
     const box = roomBounds(room)
-    bounds.expandByPoint(new THREE.Vector3(box.x, 0, box.z))
-    bounds.expandByPoint(new THREE.Vector3(box.maxX, room.height, box.maxZ))
+    const elev = roomElevation(room)
+    bounds.expandByPoint(new THREE.Vector3(box.x, elev, box.z))
+    bounds.expandByPoint(new THREE.Vector3(box.maxX, elev + room.height, box.maxZ))
   }
   const center = bounds.getCenter(new THREE.Vector3())
-  center.y = 0.58
+  const minY = bounds.min.y
   const size = bounds.getSize(new THREE.Vector3())
-  return { center, size, extent: Math.max(size.length(), 2) }
+  if (size.y <= 4.5) center.y = minY + 0.58
+  return { center, size, minY, extent: Math.max(size.length(), 2) }
 }
 
 export function createScene(host, project, { onRoom = () => {}, onError = () => {} } = {}) {
@@ -334,7 +338,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     itemsByRoom.get(item.room).push(item)
   }
 
-  const { center, size, extent } = fit(project.rooms)
+  const { center, size, minY, extent } = fit(project.rooms)
   const hits = new Map()
   const rooms = project.rooms.map(room => buildRoom(
     room, surfaces, palette, itemsByRoom.get(room.id) || [], loadModel,
@@ -349,7 +353,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   }
   const routes = new Map()
   const receiver = new THREE.Mesh(new THREE.PlaneGeometry(extent * 4, extent * 4), new THREE.ShadowMaterial({ opacity: 0.16 }))
-  receiver.position.set(center.x, -0.14, center.z)
+  receiver.position.set(center.x, minY - 0.14, center.z)
   receiver.rotation.x = -Math.PI / 2
   receiver.receiveShadow = true
   scene.add(receiver)
@@ -373,7 +377,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   const neutral = new THREE.Color(0xfff6e5)
   scene.background = day.clone()
 
-  let state = { mode: 'real', lighting: 'day', finishes: {}, reduced: false, route: null, room: null }
+  let state = { mode: 'real', lighting: 'day', finishes: {}, reduced: false, route: null, room: null, level: null }
   let initialized = false
   let active = null
   let target = null
@@ -457,7 +461,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       const b = active.bounds
       const look = new THREE.Quaternion().setFromEuler(new THREE.Euler(-interior.tilt, interior.yaw, 0, 'YXZ'))
       const distance = b.depth * 0.59
-      const eye = new THREE.Vector3(active.center.x, Math.min(1.55, r.height * 0.58), b.z + b.depth - Math.min(0.23, b.depth * 0.18))
+      const eye = new THREE.Vector3(active.center.x, active.elev + Math.min(1.55, r.height * 0.58), b.z + b.depth - Math.min(0.23, b.depth * 0.18))
       const focus = new THREE.Vector3(0, 0, -distance).applyQuaternion(look).add(eye)
       const field = clamp(2 * Math.atan(0.62 * b.width / (aspect * distance)), 1.08, 1.67) / interior.zoom
       const span = half * Math.pow(distance * Math.tan(field / 2) / half, travel)
@@ -484,7 +488,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     lamp.intensity = 0
     if (active) {
       lamp.position.copy(active.center)
-      lamp.position.y = active.data.height - 0.18
+      lamp.position.y = active.elev + active.data.height - 0.18
       lamp.intensity = lerp(3.9, 0.65, light) * smoothstep(travel, 0.45, 1)
     }
   }
@@ -508,9 +512,13 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     const blending = surfaces.advance(now, state.reduced)
     placeCamera()
     illuminate()
+    const topLevel = state.level != null ? state.level : Math.max(...rooms.map(r => r.level))
     for (const room of rooms) {
-      room.section(room === active ? travel : 0)
-      let hidden = !!active || routes.has(state.route)
+      const visibleFloor = active ? true : (state.level == null || room.level <= state.level)
+      room.root.visible = visibleFloor
+      const isLowerStory = !active && room.level < topLevel
+      room.section(room === active ? travel : 0, isLowerStory)
+      let hidden = !visibleFloor || !!active || routes.has(state.route) || (state.level != null && room.level !== state.level)
       if (!hidden) {
         const pos = room.center.clone().project(camera)
         room.marker.style.left = ((pos.x + 1) * width / 2) + 'px'

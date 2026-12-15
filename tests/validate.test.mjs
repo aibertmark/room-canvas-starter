@@ -278,3 +278,53 @@ test('v2 拒绝自交多边形、与凹角重叠的房间、越界或重叠的�
   badDrive.render = { colabDriveDir: '../escape' }
   assert.throws(() => validateProject(badDrive), /render\.colabDriveDir/)
 })
+
+
+test('v2 支持多层别墅结构（地下室 B1、1F 挑空客厅、2F 卧室与垂直跨层管线）并拦截挑空空间冲突', () => {
+  const base = project()
+  const villa = {
+    version: 2,
+    title: '三层独栋别墅测试',
+    rooms: [
+      {
+        id: 'basement', name: '地下影音室', kind: 'lounge', level: -1, elevation: -3.2,
+        x: 0, z: 0, width: 8, depth: 6, height: 3.0,
+        finishes: { floor: 'pebble', wall: 'almond', wood: 'cocoa' }
+      },
+      {
+        id: 'atrium', name: '一层挑空客厅', kind: 'lounge', level: 1, elevation: 0,
+        contour: [[0, 0], [5, 0], [5, 6], [0, 6]], height: 6.2,
+        finishes: { floor: 'honey', wall: 'almond', wood: 'cocoa' }
+      },
+      {
+        id: 'kitchen', name: '一层餐厅', kind: 'dining', level: 1, elevation: 0,
+        x: 5, z: 0, width: 3, depth: 6, height: 3.0,
+        finishes: { floor: 'linen', wall: 'sage', wood: 'birch' }
+      },
+      {
+        id: 'master2f', name: '二层主卧', kind: 'sleep', level: 2, elevation: 3.2,
+        x: 5, z: 0, width: 3, depth: 6, height: 3.0,
+        finishes: { floor: 'honey', wall: 'mist', wood: 'birch' }
+      }
+    ],
+    materials: base.materials,
+    routes: [
+      {
+        id: 'riser', name: '跨层给水立管', kind: 'water', room: 'master2f',
+        detail: '从 B1 经 1F 升至 2F 主卧的立管。',
+        points: [[6, -2.5, 3], [6, 0.5, 3], [6, 4.2, 3]]
+      }
+    ]
+  }
+  assert.equal(validateProject(villa), villa)
+
+  // 二层房间若侵入一层 6.2m 挑空客厅范围内，应判为空间重叠
+  const conflict = structuredClone(villa)
+  conflict.rooms[3].x = 4.5
+  assert.throws(() => validateProject(conflict), /rooms\[3\]/)
+
+  // 楼层编号不允许为 0
+  const zeroLv = structuredClone(villa)
+  zeroLv.rooms[0].level = 0
+  assert.throws(() => validateProject(zeroLv), /rooms\[0\]\.level/)
+})

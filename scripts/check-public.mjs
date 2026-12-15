@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 const allowed = new Set([
   '.gitignore',
   'AGENTS.md',
+  'LICENSE',
   'README.md',
   'blender/assets_helper.py',
   'blender/build_scene.py',

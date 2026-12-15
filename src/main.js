@@ -1,5 +1,5 @@
 import { createEditor } from './editor.js'
-import { roomArea, roomBounds } from './geometry.js'
+import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel } from './geometry.js'
 import { drawPlan } from './plan.js'
 import { createScene } from './scene.js'
 
@@ -43,7 +43,7 @@ function start({ project, source }) {
   const getRoom = id => project.rooms.find(r => r.id === id)
   let base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
   const plans = { A: structuredClone(base), B: structuredClone(base) }
-  let mode = 'real', room = null, route = null, tool = '', scheme = 'A'
+  let mode = 'real', room = null, route = null, tool = '', scheme = 'A', level = null
   let lighting = 'day', surface = 'wood', scope = '', reduced = false
   let scene, canRender = true
   let blenderState = null
@@ -61,12 +61,25 @@ function start({ project, source }) {
     denoise: project.render?.denoise !== false
   }
 
+  function distinctLevels() {
+    return [...new Set(project.rooms.map(roomLevel))].sort((a, b) => a - b)
+  }
+
   function syncRoomCatalog() {
+    const levels = distinctLevels()
+    const levelSel = $('#levels')
+    levelSel.replaceChildren(new Option('全部楼层', ''))
+    for (const lv of levels) levelSel.add(new Option(formatLevel(lv), String(lv)))
+    if (level != null && !levels.includes(level)) level = null
+    levelSel.hidden = levels.length <= 1
+    levelSel.value = level == null ? '' : String(level)
+
     const sel = $('#rooms')
     sel.replaceChildren(new Option('全屋视角', ''))
     const validIds = new Set(project.rooms.map(r => r.id))
     for (const r of project.rooms) {
-      sel.add(new Option(r.name, r.id))
+      const label = levels.length > 1 ? `[${formatLevel(roomLevel(r))}] ${r.name}` : r.name
+      sel.add(new Option(label, r.id))
       if (!base[r.id]) base[r.id] = structuredClone(r.finishes)
       if (!plans.A[r.id]) plans.A[r.id] = structuredClone(r.finishes)
       if (!plans.B[r.id]) plans.B[r.id] = structuredClone(r.finishes)
@@ -105,6 +118,7 @@ function start({ project, source }) {
     getProject: () => project,
     getRoom: () => room,
     setRoom: id => { room = id || null },
+    getLevel: () => level ?? distinctLevels()[0] ?? 1,
     onMutate({ rebuildScene = false } = {}) {
       syncRoomCatalog()
       if (rebuildScene && scene) {
@@ -587,7 +601,8 @@ function start({ project, source }) {
     const box = roomBounds(data)
     const area = roomArea(data)
     const label = Array.isArray(data.contour) ? '包络宽 ' : '宽 '
-    panel.append(el('h3', '房间尺寸'),
+    const lvText = distinctLevels().length > 1 ? ` · ${formatLevel(roomLevel(data))}（标高 ${roomElevation(data)} m）` : ''
+    panel.append(el('h3', '房间尺寸' + lvText),
       el('p', label + (+box.width.toFixed(2)) + ' m　进深 ' + (+box.depth.toFixed(2)) + ' m'),
       el('p', '层高 ' + data.height + ' m　面积 ' + area.toFixed(2) + ' m²'))
     if (data.openings?.length) {
@@ -666,7 +681,10 @@ function start({ project, source }) {
       if (focused?.[key]) panel.querySelector('[data-' + key + '="' + focused[key] + '"]')?.focus({ preventScroll: true })
     }
     if (planar) {
-      drawPlan($('#plan'), project, enter, room, tool === 'edit' ? editor.getPlanState() : null)
+      const levels = distinctLevels()
+      const planLevel = levels.length > 1 ? (level ?? levels[0]) : null
+      $('#levels').value = planLevel == null ? '' : String(planLevel)
+      drawPlan($('#plan'), project, enter, room, tool === 'edit' ? editor.getPlanState() : null, planLevel)
       return
     }
     if (!canRender) return switchMode('plan')
@@ -679,10 +697,15 @@ function start({ project, source }) {
         return switchMode('plan')
       }
     }
-    scene.update({ mode, room, lighting, finishes: plans[scheme], route, reduced: less })
+    scene.update({ mode, room, lighting, finishes: plans[scheme], route, reduced: less, level })
   }
 
   syncRoomCatalog()
+  $('#levels').onchange = e => {
+    level = e.target.value === '' ? null : Number(e.target.value)
+    if (room && level != null && roomLevel(getRoom(room)) !== level) room = null
+    render()
+  }
   $('#rooms').onchange = e => enter(e.target.value)
   $('#back').onclick = home
   $('#edit').onclick = () => show('edit')

@@ -1,9 +1,9 @@
 {
   "name": "room-canvas-starter",
-  "version": "1.0.0",
-  "private": true,
+  "version": "2.0.0",
+  "license": "MIT",
   "type": "module",
-  "description": "A local-first room viewer with a synthetic project and a data adapter for Codex.",
+  "description": "Local-first 2D/3D multi-story room viewer, floorplan editor, Blender 5.2 MCP builder, and multi-backend GPU render hub.",
   "engines": {
     "node": ">=22"
   },
