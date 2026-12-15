@@ -1,4 +1,4 @@
-import { roomArea, roomBounds, roomCentroid, roomContour, roomLevel, roomWalls } from './geometry.js'
+import { roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 
 const svgNS = 'http://www.w3.org/2000/svg'
 const accent = '#325c50'
