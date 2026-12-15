@@ -2,7 +2,7 @@ import { collectCadSchedules, generateBoqCsv, generateCadDxf, generateCadSvg } f
 import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrate.js'
 import { createEditor } from './editor.js'
 import { decomposeDefaultFurniture } from './furnish.js'
-import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { autoCalibrateProjectOnSave, formatLevel, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 import { drawPlan } from './plan.js'
 import { createScene } from './scene.js'
@@ -467,6 +467,13 @@ function start({ project, source }) {
 
   async function persistProject(payload) {
     try {
+      // 保存前自动校准微倾墙角（0°/90°）、贴合相邻房墙微缝、拉直隔墙并防门窗越界
+      const calStats = autoCalibrateProjectOnSave(payload)
+      const calAny = (calStats.fixedAngles + calStats.snappedSeams + calStats.fixedWalls + calStats.fixedOpenings) > 0
+      if (calAny) {
+        project.rooms = payload.rooms
+        if (payload.walls) project.walls = payload.walls
+      }
       const sendPut = async data => {
         const res = await fetch('/api/project', {
           method: 'PUT',
@@ -493,9 +500,15 @@ function start({ project, source }) {
       historyStack.dirty = false
       clearLocalDraft()
       syncHistoryUI()
-      if (autoSyncedMep) rebuildSceneNow()
-      notify(autoSyncedMep
-        ? '水电管线已随新墙体自动贴合重算，项目已保存到 private/project.json！'
+      if (calAny || autoSyncedMep) rebuildSceneNow()
+      const notes = []
+      if (calStats.fixedAngles) notes.push(`拉正 ${calStats.fixedAngles} 处墙角`)
+      if (calStats.snappedSeams) notes.push(`贴合 ${calStats.snappedSeams} 处接缝`)
+      if (calStats.fixedWalls) notes.push(`校准 ${calStats.fixedWalls} 道隔墙`)
+      if (calStats.fixedOpenings) notes.push(`规整 ${calStats.fixedOpenings} 处门窗`)
+      if (autoSyncedMep) notes.push('同步贴合水电管线')
+      notify(notes.length
+        ? `保存前已自动校准（${notes.join('、')}），并保存到 private/project.json！`
         : '已保存到 private/project.json（自动保留历史备份）。')
       return true
     } catch (err) {

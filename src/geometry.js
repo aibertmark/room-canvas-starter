@@ -509,3 +509,172 @@ export function chooseFurniturePlacement(room, env = FURNITURE_ENVELOPES[room?.k
     doorPenalty: 0
   }
 }
+
+/**
+ * 保存前几何与角度自动校准（不破坏原有合法多边形与不引发房间重叠）：
+ * 1. 微倾墙体自动拉正至 0°/90°（容差 ≤ 3.5°）；
+ * 2. 同层相邻房间微缝自动吸附贴合（容差 ≤ 6cm）并规整至 1cm 施工精度；
+ * 3. 独立隔墙（walls）自动拉直（≤ 4°）且端头自动贴合最近房墙（≤ 10cm）；
+ * 4. 门窗开口宽度/偏移/高度自动防越界校准。
+ */
+export function autoCalibrateProjectOnSave(project) {
+  const stats = { fixedAngles: 0, snappedSeams: 0, fixedWalls: 0, fixedOpenings: 0 }
+  if (!project || !Array.isArray(project.rooms) || !project.rooms.length) return stats
+  const round2 = v => Number(v.toFixed(2))
+  const tanRoom = Math.tan(3.5 * Math.PI / 180)
+  const tanWall = Math.tan(4.0 * Math.PI / 180)
+
+  // 1. 房间轮廓角度拉正 + 邻房轴线微缝吸附
+  const committed = new Map()
+  for (const room of project.rooms) {
+    const lv = roomLevel(room)
+    const orig = roomContour(room)
+    const isRect = !Array.isArray(room.contour)
+    let pts = orig.map(([x, z]) => [x, z])
+    let angleFixed = 0
+    let seamFixed = 0
+
+    // 1a. 多边形房间微倾角拉正（≤ 3.5° 且偏移 ≤ 14cm）
+    if (!isRect && pts.length >= 4) {
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i]
+        const b = pts[(i + 1) % pts.length]
+        const dx = b[0] - a[0], dz = b[1] - a[1]
+        if (Math.abs(dx) > 0.2 && Math.abs(dz) > 1e-4 && Math.abs(dz) <= Math.min(0.14, Math.abs(dx) * tanRoom)) {
+          const midZ = round2((a[1] + b[1]) / 2)
+          a[1] = midZ; b[1] = midZ
+          angleFixed++
+        } else if (Math.abs(dz) > 0.2 && Math.abs(dx) > 1e-4 && Math.abs(dx) <= Math.min(0.14, Math.abs(dz) * tanRoom)) {
+          const midX = round2((a[0] + b[0]) / 2)
+          a[0] = midX; b[0] = midX
+          angleFixed++
+        }
+      }
+    }
+
+    // 1b. 同层相邻房间的共享轴线吸附（消除 1–6cm 接缝）
+    const peerXs = []
+    const peerZs = []
+    for (const [otherId, info] of committed) {
+      if (otherId === room.id || info.level !== lv) continue
+      for (const [px, pz] of info.contour) {
+        peerXs.push(px)
+        peerZs.push(pz)
+      }
+    }
+    const snapAxis = (val, targets) => {
+      let best = val, bestD = 0.06
+      for (const t of targets) {
+        const d = Math.abs(val - t)
+        if (d > 1e-4 && d <= bestD) { bestD = d; best = t }
+      }
+      if (best !== val) seamFixed++
+      return round2(best)
+    }
+    pts = pts.map(([x, z]) => [snapAxis(x, peerXs), snapAxis(z, peerZs)])
+
+    // 校验校准后是否仍然合法且不与已有房间重叠；否则保留原轮廓
+    const changed = pts.some((p, i) => Math.abs(p[0] - orig[i][0]) > 1e-4 || Math.abs(p[1] - orig[i][1]) > 1e-4)
+    let accepted = orig
+    if (changed && isSimplePolygon(pts, EPS)) {
+      const box = contourBounds(pts)
+      const okSize = box.width >= 0.5 && box.depth >= 0.5 && box.width <= 100 && box.depth <= 100 && Math.abs(signedArea(pts)) >= 0.25
+      let overlap = false
+      if (okSize) {
+        for (const [otherId, info] of committed) {
+          if (otherId !== room.id && roomsVerticallyOverlap(room, info.room, EPS) && polygonsOverlap(pts, info.contour, EPS)) {
+            overlap = true
+            break
+          }
+        }
+      }
+      if (okSize && !overlap) {
+        accepted = pts
+        stats.fixedAngles += angleFixed
+        stats.snappedSeams += seamFixed
+        if (isRect) {
+          room.x = box.x
+          room.z = box.z
+          room.width = round2(box.width)
+          room.depth = round2(box.depth)
+        } else {
+          room.contour = pts
+        }
+      }
+    }
+    committed.set(room.id, { room, level: lv, contour: accepted })
+
+    // 2. 门窗开口防越界校准
+    if (Array.isArray(room.openings) && room.openings.length) {
+      const walls = contourWalls(accepted)
+      for (const o of room.openings) {
+        const w = walls[o.wall]
+        if (!w) continue
+        let touched = false
+        if (o.width > w.length - 0.02) {
+          o.width = round2(Math.max(0.2, w.length - 0.04))
+          touched = true
+        }
+        if (o.offset + o.width > w.length + EPS) {
+          o.offset = round2(Math.max(0, w.length - o.width))
+          touched = true
+        }
+        const sill = openingSill(o)
+        if (sill + o.height > room.height + EPS) {
+          o.height = round2(Math.max(0.2, room.height - sill))
+          touched = true
+        }
+        if (touched) stats.fixedOpenings++
+      }
+    }
+  }
+
+  // 3. 独立隔墙（walls）角度拉直（≤ 4°）与端头吸附至同层房墙（≤ 10cm）
+  for (const cw of project.walls || []) {
+    const wLv = Number.isInteger(cw.level) ? cw.level : 1
+    const origA = [...cw.a], origB = [...cw.b]
+    let ax = round2(cw.a[0]), az = round2(cw.a[1])
+    let bx = round2(cw.b[0]), bz = round2(cw.b[1])
+    const dx = bx - ax, dz = bz - az
+    const len = Math.hypot(dx, dz)
+    if (len < 0.2) continue
+    if (Math.abs(dx) > 0.2 && Math.abs(dz) > 1e-4 && Math.abs(dz) <= Math.min(0.18, Math.abs(dx) * tanWall)) {
+      const midZ = round2((az + bz) / 2)
+      az = midZ; bz = midZ
+    } else if (Math.abs(dz) > 0.2 && Math.abs(dx) > 1e-4 && Math.abs(dx) <= Math.min(0.18, Math.abs(dz) * tanWall)) {
+      const midX = round2((ax + bx) / 2)
+      ax = midX; bx = midX
+    }
+    // 端头吸附到同层房间墙线（≤ 10cm），消除隔墙与主墙间的小缝隙
+    const floorWallXs = []
+    const floorWallZs = []
+    for (const info of committed.values()) {
+      if (info.level !== wLv) continue
+      for (const w of contourWalls(info.contour)) {
+        if (Math.abs(w.a[0] - w.b[0]) < 1e-4) floorWallXs.push({ x: w.a[0], z0: Math.min(w.a[1], w.b[1]) - 0.1, z1: Math.max(w.a[1], w.b[1]) + 0.1 })
+        if (Math.abs(w.a[1] - w.b[1]) < 1e-4) floorWallZs.push({ z: w.a[1], x0: Math.min(w.a[0], w.b[0]) - 0.1, x1: Math.max(w.a[0], w.b[0]) + 0.1 })
+      }
+    }
+    const snapEnd = (px, pz) => {
+      let sx = px, sz = pz
+      let bestX = 0.10, bestZ = 0.10
+      for (const fw of floorWallXs) {
+        if (pz >= fw.z0 && pz <= fw.z1 && Math.abs(px - fw.x) <= bestX) { bestX = Math.abs(px - fw.x); sx = round2(fw.x) }
+      }
+      for (const fw of floorWallZs) {
+        if (px >= fw.x0 && px <= fw.x1 && Math.abs(pz - fw.z) <= bestZ) { bestZ = Math.abs(pz - fw.z); sz = round2(fw.z) }
+      }
+      return [sx, sz]
+    }
+    ;[ax, az] = snapEnd(ax, az)
+    ;[bx, bz] = snapEnd(bx, bz)
+    if (Math.hypot(bx - ax, bz - az) >= 0.2) {
+      if (ax !== origA[0] || az !== origA[1] || bx !== origB[0] || bz !== origB[1]) {
+        cw.a = [ax, az]
+        cw.b = [bx, bz]
+        stats.fixedWalls++
+      }
+    }
+  }
+  return stats
+}

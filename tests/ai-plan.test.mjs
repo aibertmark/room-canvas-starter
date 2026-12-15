@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { planFurnitureWithAI } from '../src/furniture-ai.js'
-import { chooseFurniturePlacement, largestInscribedRect, pointInPolygon, roomContour } from '../src/geometry.js'
+import { autoCalibrateProjectOnSave, chooseFurniturePlacement, largestInscribedRect, pointInPolygon, roomContour } from '../src/geometry.js'
 import { buildBreakerSchedule } from '../src/mep.js'
 import { planMepWithAI } from '../src/mep-ai.js'
 import { validateProject } from '../src/validate.js'
@@ -92,4 +92,37 @@ test('chooseFurniturePlacement 遵守建筑物理法则：1:1 人体尺度不放
   assert.ok(deskPlace.scale <= 1.0)
   assert.equal(deskPlace.doorPenalty, 0, '书桌必须避开北门与南露台门，严禁摆在门口挡门')
   assert.ok(deskPlace.side === 'W' || deskPlace.side === 'E', '应优先背靠实墙而非门墙')
+})
+
+test('autoCalibrateProjectOnSave 保存前自动拉正微倾墙角、吸附邻房接缝、拉直隔墙并校准越界门窗', () => {
+  const proj = {
+    version: 2,
+    title: '保存自动校准测试',
+    rooms: [
+      {
+        id: 'r1', name: '客厅', kind: 'lounge', level: 1, elevation: 0, height: 3.0,
+        contour: [[0, 0], [4.0, 0.04], [4.03, 3.0], [0, 3.0]],
+        finishes: { floor: 'f', wall: 'w', wood: 'wd' },
+        openings: [{ id: 'd1', kind: 'door', wall: 0, offset: 3.5, width: 1.0, height: 2.2 }]
+      },
+      {
+        id: 'r2', name: '次卧', kind: 'sleep', level: 1, elevation: 0, height: 3.0,
+        x: 4.05, z: 0.02, width: 3.0, depth: 3.0,
+        finishes: { floor: 'f', wall: 'w', wood: 'wd' }
+      }
+    ],
+    walls: [
+      { id: 'cw1', name: '玄关墙', level: 1, elevation: 0, a: [0.06, 1.5], b: [2.0, 1.55], height: 2.8, thickness: 0.12 }
+    ],
+    materials: [],
+    routes: []
+  }
+  const st = autoCalibrateProjectOnSave(proj)
+  assert.ok(st.fixedAngles >= 1, '应自动拉正微倾墙角')
+  assert.ok(st.fixedOpenings >= 1, '应自动拉回越界门窗偏移')
+  assert.ok(st.fixedWalls >= 1, '应自动拉直隔墙并贴合主墙')
+  assert.equal(proj.rooms[0].contour[0][1], proj.rooms[0].contour[1][1], '北墙应拉直为 0° 水平')
+  assert.equal(proj.walls[0].a[0], 0, '隔墙西端应吸附贴合 x=0 主墙')
+  assert.equal(proj.walls[0].a[1], proj.walls[0].b[1], '微倾隔墙应自动拉直水平')
+  assert.ok(proj.rooms[0].openings[0].offset + proj.rooms[0].openings[0].width <= 4.05)
 })
