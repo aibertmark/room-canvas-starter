@@ -130,3 +130,151 @@ test('路径使用世界坐标 [x,y,z]，允许跨房间和贴边，拒绝越界
   rejects('routes[0].points[1]', p => { p.routes[0].points[1] = p.routes[0].points[0] })
   rejects('routes[0].points', p => { p.routes[0].points = [[0, 1, 0], [1, 1, 1]] })
 })
+
+
+test('v2 支持多边形房间、门窗开口、GLB 家具、相机机位、底图与渲染配置', () => {
+  const base = project()
+  const v2 = {
+    version: 2,
+    title: 'L 型空间 · v2 测试',
+    rooms: [
+      {
+        id: 'living',
+        name: 'L 型客厅',
+        kind: 'empty',
+        height: 2.9,
+        contour: [[0, 0], [6, 0], [6, 3], [3.2, 3], [3.2, 5.4], [0, 5.4]],
+        finishes: { floor: 'honey', wall: 'almond', wood: 'cocoa' },
+        openings: [
+          { id: 'win-n', kind: 'window', wall: 0, offset: 1.2, width: 2.4, height: 1.5, sill: 0.85 },
+          { id: 'door-e', kind: 'door', wall: 2, offset: 0.4, width: 0.9, height: 2.1, swing: 'in' },
+          { id: 'arch-s', kind: 'archway', wall: 4, offset: 0.8, width: 1.4, height: 2.2 }
+        ]
+      },
+      {
+        id: 'study',
+        name: '嵌入书房',
+        kind: 'work',
+        x: 3.2, z: 3, width: 2.8, depth: 2.4, height: 2.9,
+        finishes: { floor: 'linen', wall: 'mist', wood: 'birch' },
+        openings: [
+          { id: 'door-n', kind: 'door', wall: 0, offset: 0.6, width: 0.9, height: 2.1 }
+        ]
+      }
+    ],
+    materials: base.materials,
+    routes: [
+      {
+        id: 'power-l',
+        name: '客厅插座',
+        kind: 'power',
+        room: 'living',
+        detail: '沿 L 型内角走向的虚构测试线。',
+        points: [[0.5, 0.5, 4.8], [2.5, 0.5, 4.8], [2.5, 0.5, 1.2]]
+      }
+    ],
+    items: [
+      {
+        id: 'sofa-1',
+        name: '布艺沙发',
+        room: 'living',
+        asset: 'nordic_sofa.glb',
+        position: [1.5, 0, 1.2],
+        rotation: [0, 1.57, 0],
+        scale: [1, 1, 1],
+        size: [2.2, 0.85, 0.95],
+        source: 'blenderkit',
+        sourceId: 'bk-demo-001'
+      }
+    ],
+    cameras: [
+      { id: 'cam-main', name: '客厅主视角', room: 'living', position: [0.6, 1.5, 4.8], target: [3.2, 1.1, 1.2], fov: 50 }
+    ],
+    floorplan: {
+      file: 'plan_scan.png',
+      pixelsPerMeter: 120,
+      origin: [0, 0],
+      opacity: 0.4,
+      widthPx: 1200,
+      heightPx: 900
+    },
+    render: {
+      backend: 'colab-cli',
+      engine: 'cycles',
+      samples: 128,
+      resolution: [1920, 1080],
+      denoise: true,
+      colabDriveDir: 'RoomCanvas/renders'
+    }
+  }
+  assert.equal(validateProject(v2), v2)
+})
+
+test('v2 拒绝自交多边形、与凹角重叠的房间、越界或重叠的门窗与非法扩展字段', () => {
+  const base = project()
+  const makeV2 = () => ({
+    version: 2,
+    title: '校验测试',
+    rooms: [
+      {
+        id: 'lroom',
+        name: 'L 间',
+        kind: 'empty',
+        height: 2.8,
+        contour: [[0, 0], [6, 0], [6, 3], [3, 3], [3, 6], [0, 6]],
+        finishes: { floor: 'honey', wall: 'almond', wood: 'cocoa' },
+        openings: [{ id: 'w1', kind: 'window', wall: 0, offset: 1, width: 2, height: 1.2, sill: 0.9 }]
+      },
+      {
+        id: 'nook',
+        name: '角落间',
+        kind: 'empty',
+        x: 3, z: 3, width: 3, depth: 3, height: 2.8,
+        finishes: { floor: 'linen', wall: 'mist', wood: 'birch' }
+      }
+    ],
+    materials: base.materials,
+    routes: []
+  })
+  assert.doesNotThrow(() => validateProject(makeV2()))
+
+  // 自交多边形（蝴蝶结）
+  const bowtie = makeV2()
+  bowtie.rooms[0].contour = [[0, 0], [4, 4], [4, 0], [0, 4]]
+  assert.throws(() => validateProject(bowtie), /rooms\[0\]\.contour/)
+
+  // 角落间侵入 L 型房间
+  const overlap = makeV2()
+  overlap.rooms[1].x = 2.9
+  assert.throws(() => validateProject(overlap), /rooms\[1\]/)
+
+  // 门窗超出墙长 / 重叠 / 超出层高
+  const wideWin = makeV2()
+  wideWin.rooms[0].openings[0].offset = 4.5
+  assert.throws(() => validateProject(wideWin), /rooms\[0\]\.openings\[0\]\.width/)
+
+  const dupWin = makeV2()
+  dupWin.rooms[0].openings.push({ id: 'w2', kind: 'door', wall: 0, offset: 2.5, width: 1, height: 2 })
+  assert.throws(() => validateProject(dupWin), /rooms\[0\]\.openings\[1\]/)
+
+  const tallWin = makeV2()
+  tallWin.rooms[0].openings[0].height = 2.2
+  assert.throws(() => validateProject(tallWin), /rooms\[0\]\.openings\[0\]\.height/)
+
+  // 非法 GLB 文件名、相机重合点、非法渲染后端、危险 Drive 目录
+  const badAsset = makeV2()
+  badAsset.items = [{ id: 'a1', name: '椅子', room: 'lroom', position: [1, 0, 1], asset: '../bad.glb' }]
+  assert.throws(() => validateProject(badAsset), /items\[0\]\.asset/)
+
+  const badCam = makeV2()
+  badCam.cameras = [{ id: 'c1', name: '主视角', position: [1, 1, 1], target: [1, 1, 1] }]
+  assert.throws(() => validateProject(badCam), /cameras\[0\]\.target/)
+
+  const badRender = makeV2()
+  badRender.render = { backend: 'Confidential' }
+  assert.throws(() => validateProject(badRender), err => /render\.backend/.test(err.message) && !/Confidential/.test(err.message))
+
+  const badDrive = makeV2()
+  badDrive.render = { colabDriveDir: '../escape' }
+  assert.throws(() => validateProject(badDrive), /render\.colabDriveDir/)
+})

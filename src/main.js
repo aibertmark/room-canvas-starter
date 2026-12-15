@@ -1,3 +1,4 @@
+import { roomArea, roomBounds } from './geometry.js'
 import { drawPlan } from './plan.js'
 import { createScene } from './scene.js'
 
@@ -106,15 +107,36 @@ function start({ project, source }) {
       pressed(b, selected.every(r => plans[scheme][r.id][surface] === m.id))
       grid.append(b)
     }
-    const save = button('导出方案 ' + scheme, () => {
+    const exportBtn = button('导出方案 ' + scheme + ' JSON', () => {
       download({ ...project, rooms: rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] })) })
+    }, 'muted')
+    const saveLocal = button('保存方案 ' + scheme + ' 到本地项目', async () => {
+      const next = { ...project, rooms: rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] })) }
+      try {
+        const res = await fetch('/api/project', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(next)
+        })
+        const body = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(body.error || '当前处于只读模式，无法写入本地项目。')
+        for (const r of rooms) {
+          r.finishes = structuredClone(plans[scheme][r.id])
+          base[r.id] = structuredClone(r.finishes)
+        }
+        document.body.dataset.source = body.source || 'private'
+        notify('已保存到 private/project.json（自动保留历史备份）。')
+        setTimeout(() => notify(''), 3500)
+      } catch (err) {
+        notify(err.message || '保存失败，请检查本地项目配置。')
+      }
     }, 'primary')
     panel.append(target, tabs, grid,
       button('恢复所选范围的' + surfaces[surface], () => {
         for (const r of selected) plans[scheme][r.id][surface] = base[r.id][surface]
         render()
       }, 'muted'),
-      save, el('p', 'A、B 独立试配。刷新前可导出 JSON，贴图和图纸保留文件名引用。'))
+      saveLocal, exportBtn, el('p', 'A、B 独立试配。可直接保存到 private/project.json，或导出 JSON 文件。'))
   }
 
   function lines() {
@@ -144,8 +166,26 @@ function start({ project, source }) {
 
   function sheet() {
     const data = getRoom(room)
-    panel.append(el('h3', '房间尺寸'), el('p', '宽 ' + data.width + ' m　进深 ' + data.depth + ' m'),
-      el('p', '层高 ' + data.height + ' m　面积 ' + (data.width * data.depth).toFixed(2) + ' m²'))
+    const box = roomBounds(data)
+    const area = roomArea(data)
+    const label = Array.isArray(data.contour) ? '包络宽 ' : '宽 '
+    panel.append(el('h3', '房间尺寸'),
+      el('p', label + (+box.width.toFixed(2)) + ' m　进深 ' + (+box.depth.toFixed(2)) + ' m'),
+      el('p', '层高 ' + data.height + ' m　面积 ' + area.toFixed(2) + ' m²'))
+    if (data.openings?.length) {
+      const doors = data.openings.filter(o => o.kind === 'door').length
+      const windows = data.openings.filter(o => o.kind === 'window').length
+      const arches = data.openings.filter(o => o.kind === 'archway').length
+      const parts = []
+      if (doors) parts.push(doors + ' 扇门')
+      if (windows) parts.push(windows + ' 扇窗')
+      if (arches) parts.push(arches + ' 处门洞')
+      panel.append(el('p', '墙体开口：' + parts.join(' · ')))
+    }
+    const roomItems = (project.items || []).filter(i => i.room === data.id)
+    if (roomItems.length) {
+      panel.append(el('p', '独立模型：' + roomItems.length + ' 件'))
+    }
     if (data.drawing) {
       const a = el('a', '打开本地图纸')
       a.href = '/assets/' + encodeURIComponent(data.drawing)

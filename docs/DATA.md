@@ -1,6 +1,6 @@
-# 数据协议 v1
+# 数据协议 v1 / v2
 
-一个项目对应一个目录。把个人版本放到下列路径，启动时只读取当前项目。没有个人版时，查看器使用仓库中的虚构数据。示例可单独通过 `npm run example` 打开。
+一个项目对应一个目录。把个人版本放到下列路径，启动时只读取当前项目。没有个人版时，查看器使用仓库中的虚构数据。示例可单独通过 `npm run example` 打开。`v2` 完全向后兼容 `v1`，并扩展了多边形房间、门窗开口、独立三维模型（`.glb`/`.gltf`）、渲染机位、平面底图与渲染引擎偏好。
 
 ```text
 private/
@@ -62,3 +62,19 @@ private/
 先确定一个已知长度和坐标基准。将毫米尺寸除以 1000 转为米；若原图纵轴向上，转换时反转纵向坐标。选择一个房间，先用 `empty` 核对尺寸。材料与线路应来自当前项目的记录。未知线路保持空数组。需要查看某个房间的原图时，在房间对象中加入 `"drawing": "section.pdf"`。若需要表面纹理，在对应材质里加入 `"texture": "grain.jpg"`。两份文件都须实际存在。
 
 启动前执行 `npm run check`。如果本地项目格式有误，服务会停止并提示检查字段。修复后重新启动。导出的方案是一个完整的项目 JSON，可在备份后替换原来的个人版本。
+
+
+## 协议 v2 扩展字段
+
+当 `version` 为数字 `2` 时，除兼容全部 v1 字段外，额外支持以下结构：
+
+| 位置 | 字段 | 说明 |
+| --- | --- | --- |
+| 房间 | `contour` | 可选，3 至 64 个 `[x, z]` 顶点组成的非自交多边形（单位米）。提供时可省略 `x`/`z`/`width`/`depth` |
+| 房间 | `openings` | 可选，墙体开口数组（最多 64 个）。每项含 `id`、`kind`（`door`/`window`/`archway`）、`wall`（墙段下标）、`offset`、`width`、`height`，可选 `sill`、`swing`（`in`/`out`/`left`/`right`/`none`） |
+| 项目 | `items` | 可选，独立家具/三维模型清单（最多 512 件）。每项含 `id`、`name`、`room`、`position`（房间局部米制坐标），可选 `asset`（`.glb`/`.gltf` 单文件名，最大 64 MiB）、`rotation`、`scale`、`size`、`source`（`blenderkit`/`polyhaven`/`local`/`procedural`）、`sourceId` |
+| 项目 | `cameras` | 可选，渲染机位清单（最多 64 个）。每项含 `id`、`name`、`position`、`target`，可选 `room`、`fov`（15–120°） |
+| 项目 | `floorplan` | 可选，平面底图与比例尺校准对象：`file`（支持 PNG/JPG/JPEG/WebP/PDF/DXF）、`pixelsPerMeter`，可选 `origin`、`rotation`、`opacity`、`widthPx`、`heightPx` |
+| 项目 | `render` | 可选，渲染偏好对象：可选 `backend`（`local-metal`/`modal`/`runpod`/`colab-cli`/`colab-drive`）、`engine`（`cycles`/`eevee`）、`samples`、`resolution`、`denoise`、`colabDriveDir` |
+
+通过本机服务的 `PUT /api/project` 可直接将校验通过的方案写入 `private/project.json`，写入前自动将旧版备份到 `private/.backups/`。`npm run example` 模式下写入接口保持只读禁用。

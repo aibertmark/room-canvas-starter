@@ -1,7 +1,10 @@
+import { roomArea, roomBounds, roomCentroid, roomContour, roomWalls } from './geometry.js'
+
 const svgNS = 'http://www.w3.org/2000/svg'
 const accent = '#325c50'
 const ink = '#303d38'
 const muted = '#5b6963'
+const glass = '#4b7c9b'
 const observers = new WeakMap()
 
 function attrs(node, values) {
@@ -44,15 +47,75 @@ function dimension(group, length, label, size, transform) {
   add(g, 'text', { x: half, y, fill: muted, 'font-size': size, 'font-weight': 500 }, label)
 }
 
+function pointsAttr(contour, originX, originY, left, top, scale) {
+  return contour.map(([px, pz]) => `${originX + (px - left) * scale},${originY + (pz - top) * scale}`).join(' ')
+}
+
+function drawOpenings(layer, room, originX, originY, left, top, scale, size) {
+  const openings = room.openings
+  if (!openings?.length) return
+  const walls = roomWalls(room)
+  const wallStroke = size * 0.44
+  for (const o of openings) {
+    const wall = walls[o.wall]
+    if (!wall) continue
+    const [ux, uz] = wall.dir
+    const [nx, nz] = wall.inward
+    const p1x = originX + (wall.a[0] + ux * o.offset - left) * scale
+    const p1y = originY + (wall.a[1] + uz * o.offset - top) * scale
+    const p2x = originX + (wall.a[0] + ux * (o.offset + o.width) - left) * scale
+    const p2y = originY + (wall.a[1] + uz * (o.offset + o.width) - top) * scale
+    // 用背景色打断墙线，清晰标示开口位置
+    add(layer, 'line', {
+      x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+      stroke: '#fdfdfa', 'stroke-width': wallStroke + 2.2, 'stroke-linecap': 'butt'
+    })
+    if (o.kind === 'window') {
+      const off = Math.max(1.6, wallStroke * 0.28)
+      for (const s of [-1, 1]) {
+        add(layer, 'line', {
+          x1: p1x + nx * off * s, y1: p1y + nz * off * s,
+          x2: p2x + nx * off * s, y2: p2y + nz * off * s,
+          stroke: glass, 'stroke-width': 1.5
+        })
+      }
+      add(layer, 'line', {
+        x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+        stroke: '#c6dce8', 'stroke-width': Math.max(1, wallStroke * 0.32)
+      })
+    } else if (o.kind === 'door') {
+      const r = o.width * scale
+      const dirSign = o.swing === 'out' ? -1 : 1
+      const lx = p1x + nx * dirSign * r
+      const ly = p1y + nz * dirSign * r
+      const cross = (p2x - p1x) * (ly - p1y) - (p2y - p1y) * (lx - p1x)
+      const sweep = cross >= 0 ? 1 : 0
+      add(layer, 'line', { x1: p1x, y1: p1y, x2: lx, y2: ly, stroke: accent, 'stroke-width': 1.8 })
+      if (o.swing !== 'none') {
+        add(layer, 'path', {
+          d: `M${p2x} ${p2y} A${r} ${r} 0 0 ${sweep} ${lx} ${ly}`,
+          fill: 'none', stroke: accent, 'stroke-width': 1.1, 'stroke-dasharray': '3 2.5', opacity: 0.78
+        })
+      }
+    } else {
+      add(layer, 'line', {
+        x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+        stroke: muted, 'stroke-width': 1.2, 'stroke-dasharray': '4 3'
+      })
+    }
+  }
+}
+
 /** 世界坐标按同一比例映射到平面，x 向右、z 向下。selected 为当前房间 ID。 */
 export function drawPlan(host, project, onRoom, selected = null) {
   observers.get(host)?.disconnect()
   host.replaceChildren()
   const { rooms, materials } = project
-  const left = Math.min(...rooms.map(r => r.x))
-  const top = Math.min(...rooms.map(r => r.z))
-  const width = Math.max(...rooms.map(r => r.x + r.width)) - left
-  const depth = Math.max(...rooms.map(r => r.z + r.depth)) - top
+  const boxes = rooms.map(roomBounds)
+  const left = Math.min(...boxes.map(b => b.x))
+  const top = Math.min(...boxes.map(b => b.z))
+  const width = Math.max(...boxes.map(b => b.maxX)) - left
+  const depth = Math.max(...boxes.map(b => b.maxZ)) - top
   const colors = new Map(materials.map(m => [m.id, m.color]))
   const wide = width.toFixed(2) + ' m'
   const deep = depth.toFixed(2) + ' m'
@@ -63,20 +126,27 @@ export function drawPlan(host, project, onRoom, selected = null) {
   })
   svg.style.display = 'block'
   svg.style.userSelect = 'none'
+  const underlay = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const guides = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
-  const walls = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none', fill: 'none', stroke: ink })
-  const plots = rooms.map(room => {
+  const walls = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none', fill: 'none', stroke: ink, 'stroke-linejoin': 'miter' })
+  const roomsLayer = add(svg, 'g')
+  const openingsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
+
+  const plots = rooms.map((room, idx) => {
     const active = selected === room.id
-    const area = (room.width * room.depth).toFixed(2) + ' m²'
-    const wall = add(walls, 'rect')
-    const group = add(svg, 'g', {
+    const contour = roomContour(room)
+    const box = boxes[idx]
+    const centroid = roomCentroid(room)
+    const area = roomArea(room).toFixed(2) + ' m²'
+    const wall = add(walls, 'polygon')
+    const group = add(roomsLayer, 'g', {
       class: 'plan-room', 'data-room': room.id, role: 'button', tabindex: 0,
       'aria-pressed': active, 'aria-label': room.name, 'aria-description': area, cursor: 'pointer'
     })
     add(group, 'title', {}, room.name + ' · ' + area)
-    const base = add(group, 'rect', { fill: '#fdfdfa', stroke: ink, 'stroke-width': 1.6 })
-    const tint = add(group, 'rect', { 'pointer-events': 'none' })
-    const outline = add(group, 'rect', { fill: 'none', stroke: accent, 'pointer-events': 'none' })
+    const base = add(group, 'polygon', { fill: '#fdfdfa', stroke: ink, 'stroke-width': 1.6, 'stroke-linejoin': 'round' })
+    const tint = add(group, 'polygon', { 'pointer-events': 'none' })
+    const outline = add(group, 'polygon', { fill: 'none', stroke: accent, 'pointer-events': 'none', 'stroke-linejoin': 'round' })
     const title = add(group, 'text', { 'font-weight': 600, 'pointer-events': 'none' })
     const note = add(group, 'text', { fill: active ? accent : muted, 'pointer-events': 'none' }, area)
     let hover = false, focus = false
@@ -101,20 +171,20 @@ export function drawPlan(host, project, onRoom, selected = null) {
       if (!event.repeat) onRoom(room.id)
     })
 
-    return (x, y, scale, size) => {
-      const w = room.width * scale, h = room.depth * scale
-      const box = { width: w, height: h }
-      const padding = Math.min(4, w / 4, h / 4)
+    return (originX, originY, scale, size) => {
+      const pts = pointsAttr(contour, originX, originY, left, top, scale)
+      const w = box.width * scale, h = box.depth * scale
+      const cx = originX + (centroid[0] - left) * scale
+      const cy = originY + (centroid[1] - top) * scale
       const font = Math.max(11, Math.min(size * 1.42, w / 4.5, h / 3))
       const both = h > font * 3 && w > size * (area.length * 0.62 + 1.3)
-      attrs(wall, { x, y, ...box, 'stroke-width': size * 0.44 })
-      group.setAttribute('transform', `translate(${x} ${y})`)
-      attrs(base, box)
-      attrs(tint, box)
-      attrs(outline, { x: padding, y: padding, width: w - 2 * padding, height: h - 2 * padding })
-      attrs(title, { x: w / 2, y: h / 2 - (both ? font * 0.64 : 0), 'font-size': font })
+      attrs(wall, { points: pts, 'stroke-width': size * 0.44 })
+      attrs(base, { points: pts })
+      attrs(tint, { points: pts })
+      attrs(outline, { points: pts })
+      attrs(title, { x: cx, y: cy - (both ? font * 0.64 : 0), 'font-size': font })
       title.textContent = h >= font + 10 ? fit(room.name, w - 16, font) : ''
-      attrs(note, { x: w / 2, y: h / 2 + font * 0.75, 'font-size': size, display: both ? 'inline' : 'none' })
+      attrs(note, { x: cx, y: cy + font * 0.75, 'font-size': size, display: both ? 'inline' : 'none' })
     }
   })
 
@@ -126,10 +196,27 @@ export function drawPlan(host, project, onRoom, selected = null) {
     const scale = Math.min((w - 2 * margin) / width, (h - 2 * margin) / depth)
     const x = (w - width * scale) / 2, y = (h - depth * scale) / 2
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`)
+    underlay.replaceChildren()
+    const fp = project.floorplan
+    if (fp && /\.(?:png|jpe?g|webp)$/i.test(fp.file) && fp.widthPx && fp.heightPx) {
+      const [ox, oz] = fp.origin || [0, 0]
+      const imgW = (fp.widthPx / fp.pixelsPerMeter) * scale
+      const imgH = (fp.heightPx / fp.pixelsPerMeter) * scale
+      const ix = x + (ox - left) * scale
+      const iy = y + (oz - top) * scale
+      const img = add(underlay, 'image', {
+        href: '/assets/' + encodeURIComponent(fp.file),
+        x: ix, y: iy, width: imgW, height: imgH,
+        opacity: fp.opacity ?? 0.35, preserveAspectRatio: 'none'
+      })
+      if (fp.rotation) img.setAttribute('transform', `rotate(${fp.rotation} ${ix} ${iy})`)
+    }
     guides.replaceChildren()
     dimension(guides, width * scale, wide, size, `translate(${x} ${y})`)
     dimension(guides, depth * scale, deep, size, `translate(${x} ${y + depth * scale}) rotate(-90)`)
-    rooms.forEach((room, i) => plots[i](x + (room.x - left) * scale, y + (room.z - top) * scale, scale, size))
+    rooms.forEach((room, i) => plots[i](x, y, scale, size))
+    openingsLayer.replaceChildren()
+    for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
   }
   layout(host.clientWidth, host.clientHeight)
   if (typeof ResizeObserver !== 'undefined') {

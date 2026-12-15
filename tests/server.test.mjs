@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
-import { get } from 'node:http'
+import { mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { get, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createViewer, loadProject } from '../server.mjs'
+import { createViewer, loadProject, savePrivateProject } from '../server.mjs'
 
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 
@@ -158,4 +158,62 @@ test('仅接受带本机监听端口的 Host 和同源或无 Origin 的请求', 
       assert.equal(result.headers['access-control-allow-origin'], undefined)
     }
   }
+})
+
+
+test('savePrivateProject 写入 private/project.json 并自动备份旧版，支持 v2 GLB 资产校验', async t => {
+  const root = await workspace(t)
+  const base = await writeProject(root, 'private')
+  await writeFile(join(root, 'private', 'assets', 'chair.glb'), Buffer.from('glTF'))
+  const next = {
+    ...base,
+    version: 2,
+    title: '保存后的 v2 项目',
+    items: [{ id: 'chair-1', name: '餐椅', room: 'box', asset: 'chair.glb', position: [1, 0, 1] }]
+  }
+  const saved = await savePrivateProject(next, { root })
+  assert.equal(saved.source, 'private')
+  assert.ok(saved.assets.has('chair.glb'))
+  const loaded = await loadProject({ root })
+  assert.equal(loaded.project.title, '保存后的 v2 项目')
+  const backups = await readdir(join(root, 'private', '.backups'))
+  assert.equal(backups.length, 1)
+
+  const missingAsset = { ...next, items: [{ id: 'c2', name: '缺失', room: 'box', asset: 'missing.glb', position: [1, 0, 1] }] }
+  await assert.rejects(savePrivateProject(missingAsset, { root }))
+})
+
+test('PUT /api/project 可写入 private 并热更新 GET，示例模式下保持只读 405', async t => {
+  const root = await workspace(t)
+  const example = await writeProject(root, 'example')
+  const personal = await writeProject(root, 'private')
+
+  function put(port, body, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const req = request({
+        hostname: '127.0.0.1', port, path: '/api/project', method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...headers }, agent: false
+      }, res => {
+        const chunks = []
+        res.on('data', c => chunks.push(c))
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+      })
+      req.on('error', reject)
+      req.end(typeof body === 'string' ? body : JSON.stringify(body))
+    })
+  }
+
+  const normal = await serve(t, root, false)
+  const updated = { ...personal, title: '热更新标题' }
+  const res = await put(normal.port, updated)
+  assert.equal(res.status, 200)
+  const after = await normal.read('/api/project')
+  assert.equal(JSON.parse(after.body.toString()).project.title, '热更新标题')
+
+  const bad = await put(normal.port, { ...personal, version: 99 })
+  assert.equal(bad.status, 400)
+
+  const readOnly = await serve(t, root, true)
+  const denied = await put(readOnly.port, { ...example, title: '不应写入' })
+  assert.equal(denied.status, 405)
 })

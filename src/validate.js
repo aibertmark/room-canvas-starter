@@ -1,10 +1,17 @@
-// 所有坐标均为米。房间从 (x, 0, z) 向坐标正方向延伸，共用边界不算重叠。
-const EPS = 1e-8
+// 所有坐标均为米。房间默认从 (x, 0, z) 向坐标正方向延伸，v2 支持多边形轮廓与门窗开口；共用边界不算重叠。
+import {
+  EPS, contourBounds, contourWalls, isSimplePolygon, openingSill,
+  pointInPolygon, polygonsOverlap, roomContour, signedArea
+} from './geometry.js'
+
 const surfaces = ['floor', 'wall', 'wood']
 const reservedIds = new Set([...Object.getOwnPropertyNames(Object.prototype), 'prototype'])
 const reservedFiles = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\./i
 const imageFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp)$/i
 const drawingFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp|pdf)$/i
+const floorplanFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp|pdf|dxf)$/i
+const modelFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:glb|gltf)$/i
+const renderBackends = ['local-metal', 'modal', 'runpod', 'colab-cli', 'colab-drive']
 
 // 只在错误中使用协议规定的字段名和数组下标，不回显输入内容。
 function fail(path, reason) {
@@ -44,18 +51,37 @@ function choice(value, path, allowed) {
   if (!allowed.includes(value)) fail(path, '仅支持 ' + allowed.join('、'))
 }
 
-function range(value, path, minimum, maximum) {
+function range(value, path, minimum, maximum, unit = '，单位为米') {
   if (!Number.isFinite(value) || value < minimum || value > maximum) {
-    fail(path, '应为 ' + minimum + ' 至 ' + maximum + ' 之间的有限数值，单位为米')
+    fail(path, '应为 ' + minimum + ' 至 ' + maximum + ' 之间的有限数值' + unit)
   }
 }
 
-function file(value, path, drawing) {
-  if (typeof value !== 'string' || !(drawing ? drawingFile : imageFile).test(value) ||
-      reservedFiles.test(value)) {
-    const formats = 'PNG、JPG、JPEG、WebP' + (drawing ? '、PDF' : '')
+function integer(value, path, minimum, maximum) {
+  if (!Number.isInteger(value) || value < minimum || value > maximum) {
+    fail(path, '应为 ' + minimum + ' 至 ' + maximum + ' 之间的整数')
+  }
+}
+
+function identifier(value, path) {
+  if (typeof value !== 'string' || !/^[a-z][a-z0-9_-]{0,47}$/i.test(value) || reservedIds.has(value)) {
+    fail(path, '须用非保留名称，以英文字母开头，仅含英数字、下划线或短横线，最多 48 个字符')
+  }
+}
+
+function file(value, path, kind) {
+  const regex = kind === 'model' ? modelFile : kind === 'floorplan' ? floorplanFile : kind === 'drawing' ? drawingFile : imageFile
+  if (typeof value !== 'string' || !regex.test(value) || reservedFiles.test(value)) {
+    const formats = kind === 'model'
+      ? 'GLB、GLTF'
+      : 'PNG、JPG、JPEG、WebP' + (kind === 'drawing' ? '、PDF' : kind === 'floorplan' ? '、PDF、DXF' : '')
     fail(path, '应使用本地文件名，主名为 1 至 96 个英数字、短横线或下划线，以英数字开头，支持 ' + formats)
   }
+}
+
+function vec(value, path, dims, min, max, unit = '') {
+  if (!Array.isArray(value) || value.length !== dims) fail(path, '应为 ' + dims + ' 个数值组成的数组')
+  for (let i = 0; i < dims; i++) range(value[i], path + '[' + i + ']', min, max, unit)
 }
 
 function group(items, path, minimum, maximum, required, optional, check) {
@@ -65,9 +91,7 @@ function group(items, path, minimum, maximum, required, optional, check) {
     const row = items[i]
     const at = path + '[' + i + ']'
     fields(row, at, ['id', 'name', ...required], optional)
-    if (typeof row.id !== 'string' || !/^[a-z][a-z0-9_-]{0,47}$/i.test(row.id) || reservedIds.has(row.id)) {
-      fail(at + '.id', '须用非保留名称，以英文字母开头，仅含英数字、下划线或短横线，最多 48 个字符')
-    }
+    identifier(row.id, at + '.id')
     if (index.has(row.id)) fail(at + '.id', '与同一列表内的其他 ID 重复')
     text(row.name, at + '.name', 80)
     check(row, at, index)
@@ -76,20 +100,64 @@ function group(items, path, minimum, maximum, required, optional, check) {
   return index
 }
 
-function overlaps(a, b) {
-  return a.x < b.x + b.width - EPS && b.x < a.x + a.width - EPS &&
-    a.z < b.z + b.depth - EPS && b.z < a.z + a.depth - EPS
+function contains(room, contour, [x, y, z]) {
+  return y >= -EPS && y <= room.height + EPS && pointInPolygon(x, z, contour, EPS)
 }
 
-function contains(room, [x, y, z]) {
-  return x >= room.x - EPS && x <= room.x + room.width + EPS &&
-    z >= room.z - EPS && z <= room.z + room.depth + EPS && y <= room.height + EPS
+function validateOpenings(openings, room, walls, at) {
+  list(openings, at, 0, 64)
+  const seen = new Set()
+  const byWall = new Map()
+  for (let i = 0; i < openings.length; i++) {
+    const o = openings[i]
+    const path = at + '[' + i + ']'
+    fields(o, path, ['id', 'kind', 'wall', 'offset', 'width', 'height'], ['sill', 'swing'])
+    identifier(o.id, path + '.id')
+    if (seen.has(o.id)) fail(path + '.id', '同一房间内开口 ID 重复')
+    seen.add(o.id)
+    choice(o.kind, path + '.kind', ['door', 'window', 'archway'])
+    integer(o.wall, path + '.wall', 0, walls.length - 1)
+    const wall = walls[o.wall]
+    range(o.offset, path + '.offset', 0, wall.length)
+    range(o.width, path + '.width', 0.2, 20)
+    if (o.offset + o.width > wall.length + EPS) fail(path + '.width', '开口超出所在墙段长度')
+    if (Object.hasOwn(o, 'sill')) range(o.sill, path + '.sill', 0, room.height)
+    const sill = openingSill(o)
+    range(o.height, path + '.height', 0.2, room.height)
+    if (sill + o.height > room.height + EPS) fail(path + '.height', '开口顶部超出房间层高')
+    if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'left', 'right', 'none'])
+    if (!byWall.has(o.wall)) byWall.set(o.wall, [])
+    const existing = byWall.get(o.wall)
+    for (const prev of existing) {
+      if (o.offset < prev.offset + prev.width - EPS && prev.offset < o.offset + o.width - EPS) {
+        fail(path, '与同一墙段上的其他开口重叠')
+      }
+    }
+    existing.push(o)
+  }
 }
 
-/** 校验从 JSON 解析的完整项目。成功时返回输入对象，不修改原数据。 */
+/** 收集项目清单引用的全部本地素材文件名。 */
+export function collectProjectAssets(project) {
+  const names = new Set()
+  for (const m of project.materials || []) if (m.texture) names.add(m.texture)
+  for (const r of project.rooms || []) if (r.drawing) names.add(r.drawing)
+  for (const item of project.items || []) if (item.asset) names.add(item.asset)
+  if (project.floorplan?.file) names.add(project.floorplan.file)
+  return names
+}
+
+/** 校验从 JSON 解析的完整项目（兼容版本 1 与版本 2）。成功时返回输入对象，不修改原数据。 */
 export function validateProject(value) {
-  fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'])
-  if (value.version !== 1) fail('version', '当前仅支持数字版本 1')
+  if (!value || typeof value !== 'object' ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    fail('项目', '应为对象')
+  }
+  const version = value.version
+  if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
+  const v2 = version === 2
+  fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
+    v2 ? ['items', 'cameras', 'floorplan', 'render'] : [])
   text(value.title, 'title', 100)
 
   const materials = group(value.materials, 'materials', 3, 256,
@@ -99,33 +167,68 @@ export function validateProject(value) {
         fail(at + '.color', '应为六位十六进制颜色 #rrggbb')
       }
       if (Object.hasOwn(item, 'pattern')) choice(item.pattern, at + '.pattern', ['oak', 'stone', 'plain'])
-      if (Object.hasOwn(item, 'texture')) file(item.texture, at + '.texture', false)
+      if (Object.hasOwn(item, 'texture')) file(item.texture, at + '.texture', 'image')
     })
 
-  const rooms = group(value.rooms, 'rooms', 1, 128,
-    ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes'], ['drawing'], (room, at, previous) => {
-      choice(room.kind, at + '.kind', ['lounge', 'sleep', 'work', 'dining', 'empty'])
+  const contours = new Map()
+  const roomRequired = v2
+    ? ['height', 'kind', 'finishes']
+    : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
+  const roomOptional = v2
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing']
+    : ['drawing']
+
+  const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
+    choice(room.kind, at + '.kind', ['lounge', 'sleep', 'work', 'dining', 'empty'])
+    range(room.height, at + '.height', 1, 20)
+    let contour
+    if (v2 && Object.hasOwn(room, 'contour')) {
+      list(room.contour, at + '.contour', 3, 64)
+      for (let i = 0; i < room.contour.length; i++) {
+        vec(room.contour[i], at + '.contour[' + i + ']', 2, -1000, 1000, '，单位为米')
+      }
+      if (!isSimplePolygon(room.contour, EPS)) fail(at + '.contour', '应为无自交、非退化的简单多边形')
+      const box = contourBounds(room.contour)
+      if (box.width < 0.5 - EPS || box.width > 100 + EPS) fail(at + '.contour', '房间包围盒宽度应在 0.5 至 100 米之间')
+      if (box.depth < 0.5 - EPS || box.depth > 100 + EPS) fail(at + '.contour', '房间包围盒进深应在 0.5 至 100 米之间')
+      if (Math.abs(signedArea(room.contour)) < 0.25 - EPS) fail(at + '.contour', '房间面积不应小于 0.25 平方米')
+      if (Object.hasOwn(room, 'x')) range(room.x, at + '.x', -1000, 1000)
+      if (Object.hasOwn(room, 'z')) range(room.z, at + '.z', -1000, 1000)
+      if (Object.hasOwn(room, 'width')) range(room.width, at + '.width', 0.5, 100)
+      if (Object.hasOwn(room, 'depth')) range(room.depth, at + '.depth', 0.5, 100)
+      contour = room.contour
+    } else {
+      for (const key of ['x', 'z', 'width', 'depth']) {
+        if (!Object.hasOwn(room, key)) fail(at + '.' + key, '缺少必填字段')
+      }
       range(room.x, at + '.x', -1000, 1000)
       range(room.z, at + '.z', -1000, 1000)
       range(room.width, at + '.width', 0.5, 100)
       range(room.depth, at + '.depth', 0.5, 100)
-      range(room.height, at + '.height', 1, 20)
       if (room.x + room.width > 1000 + EPS) fail(at + '.width', '房间右边界超出 1000 米')
       if (room.z + room.depth > 1000 + EPS) fail(at + '.depth', '房间下边界超出 1000 米')
-      if (Object.hasOwn(room, 'drawing')) file(room.drawing, at + '.drawing', true)
-      fields(room.finishes, at + '.finishes', surfaces)
-      for (const surface of surfaces) {
-        const material = materials.get(room.finishes[surface])
-        const field = at + '.finishes.' + surface
-        if (!material) fail(field, '未找到引用的材质')
-        if (material.surface !== surface) fail(field, '引用的材质用途不匹配')
+      contour = roomContour(room)
+    }
+    if (Object.hasOwn(room, 'drawing')) file(room.drawing, at + '.drawing', 'drawing')
+    fields(room.finishes, at + '.finishes', surfaces)
+    for (const surface of surfaces) {
+      const material = materials.get(room.finishes[surface])
+      const field = at + '.finishes.' + surface
+      if (!material) fail(field, '未找到引用的材质')
+      if (material.surface !== surface) fail(field, '引用的材质用途不匹配')
+    }
+    if (v2 && Object.hasOwn(room, 'openings')) {
+      validateOpenings(room.openings, room, contourWalls(contour), at + '.openings')
+    }
+    let n = 0
+    for (const other of previous.values()) {
+      if (polygonsOverlap(contour, contours.get(other.id), EPS)) {
+        fail(at, '与 rooms[' + n + '] 的平面范围重叠')
       }
-      let n = 0
-      for (const other of previous.values()) {
-        if (overlaps(room, other)) fail(at, '与 rooms[' + n + '] 的平面范围重叠')
-        n++
-      }
-    })
+      n++
+    }
+    contours.set(room.id, contour)
+  })
 
   group(value.routes, 'routes', 0, 512,
     ['kind', 'room', 'detail', 'points'], [], (route, at) => {
@@ -136,6 +239,7 @@ export function validateProject(value) {
       list(route.points, at + '.points', 2, 256)
       // 允许跨房间的折线。仅核对给定顶点，未推断顶点之间的可通行性。
       let touchesOwner = false
+      const ownerContour = contours.get(owner.id)
       for (let i = 0; i < route.points.length; i++) {
         const point = route.points[i]
         const field = at + '.points[' + i + ']'
@@ -143,11 +247,74 @@ export function validateProject(value) {
         range(point[0], field + '[0]', -1000, 1000)
         range(point[1], field + '[1]', 0, 20)
         range(point[2], field + '[2]', -1000, 1000)
-        if (contains(owner, point)) touchesOwner = true
-        else if (!value.rooms.some(room => contains(room, point))) fail(field, '超出所有房间的空间范围')
+        if (contains(owner, ownerContour, point)) touchesOwner = true
+        else if (!value.rooms.some(room => contains(room, contours.get(room.id), point))) {
+          fail(field, '超出所有房间的空间范围')
+        }
         if (i > 0 && point.every((v, k) => v === route.points[i - 1][k])) fail(field, '与前一个点重合')
       }
       if (!touchesOwner) fail(at + '.points', '至少一个点须位于所属房间内或边界上')
     })
+
+  if (v2 && Object.hasOwn(value, 'items')) {
+    group(value.items, 'items', 0, 512, ['room', 'position'],
+      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId'], (item, at) => {
+        if (!rooms.has(item.room)) fail(at + '.room', '未找到引用的房间')
+        vec(item.position, at + '.position', 3, -1000, 1000, '，单位为米')
+        if (Object.hasOwn(item, 'asset')) file(item.asset, at + '.asset', 'model')
+        if (Object.hasOwn(item, 'rotation')) vec(item.rotation, at + '.rotation', 3, -100, 100)
+        if (Object.hasOwn(item, 'scale')) vec(item.scale, at + '.scale', 3, 0.01, 100)
+        if (Object.hasOwn(item, 'size')) vec(item.size, at + '.size', 3, 0.05, 50, '，单位为米')
+        if (Object.hasOwn(item, 'source')) choice(item.source, at + '.source', ['blenderkit', 'polyhaven', 'local', 'procedural'])
+        if (Object.hasOwn(item, 'sourceId')) text(item.sourceId, at + '.sourceId', 120)
+      })
+  }
+
+  if (v2 && Object.hasOwn(value, 'cameras')) {
+    group(value.cameras, 'cameras', 0, 64, ['position', 'target'], ['room', 'fov'], (cam, at) => {
+      if (Object.hasOwn(cam, 'room') && !rooms.has(cam.room)) fail(at + '.room', '未找到引用的房间')
+      vec(cam.position, at + '.position', 3, -1000, 1000, '，单位为米')
+      vec(cam.target, at + '.target', 3, -1000, 1000, '，单位为米')
+      if (cam.position.every((v, i) => Math.abs(v - cam.target[i]) <= EPS)) {
+        fail(at + '.target', '相机目标点不能与相机位置重合')
+      }
+      if (Object.hasOwn(cam, 'fov')) range(cam.fov, at + '.fov', 15, 120, '，单位为度')
+    })
+  }
+
+  if (v2 && Object.hasOwn(value, 'floorplan')) {
+    const fp = value.floorplan
+    fields(fp, 'floorplan', ['file', 'pixelsPerMeter'], ['origin', 'rotation', 'opacity', 'widthPx', 'heightPx'])
+    file(fp.file, 'floorplan.file', 'floorplan')
+    range(fp.pixelsPerMeter, 'floorplan.pixelsPerMeter', 1, 10000, '')
+    if (Object.hasOwn(fp, 'origin')) vec(fp.origin, 'floorplan.origin', 2, -1000, 1000, '，单位为米')
+    if (Object.hasOwn(fp, 'rotation')) range(fp.rotation, 'floorplan.rotation', -360, 360, '，单位为度')
+    if (Object.hasOwn(fp, 'opacity')) range(fp.opacity, 'floorplan.opacity', 0, 1, '')
+    if (Object.hasOwn(fp, 'widthPx')) integer(fp.widthPx, 'floorplan.widthPx', 1, 32768)
+    if (Object.hasOwn(fp, 'heightPx')) integer(fp.heightPx, 'floorplan.heightPx', 1, 32768)
+  }
+
+  if (v2 && Object.hasOwn(value, 'render')) {
+    const cfg = value.render
+    fields(cfg, 'render', [], ['backend', 'engine', 'samples', 'resolution', 'denoise', 'colabDriveDir'])
+    if (Object.hasOwn(cfg, 'backend')) choice(cfg.backend, 'render.backend', renderBackends)
+    if (Object.hasOwn(cfg, 'engine')) choice(cfg.engine, 'render.engine', ['cycles', 'eevee'])
+    if (Object.hasOwn(cfg, 'samples')) integer(cfg.samples, 'render.samples', 1, 4096)
+    if (Object.hasOwn(cfg, 'resolution')) {
+      list(cfg.resolution, 'render.resolution', 2, 2)
+      integer(cfg.resolution[0], 'render.resolution[0]', 128, 7680)
+      integer(cfg.resolution[1], 'render.resolution[1]', 128, 7680)
+    }
+    if (Object.hasOwn(cfg, 'denoise') && typeof cfg.denoise !== 'boolean') {
+      fail('render.denoise', '应为布尔值')
+    }
+    if (Object.hasOwn(cfg, 'colabDriveDir')) {
+      text(cfg.colabDriveDir, 'render.colabDriveDir', 120)
+      if (/^[/\\]|\.\.|[<>:"|?*]/.test(cfg.colabDriveDir)) {
+        fail('render.colabDriveDir', '应为安全的相对目录名')
+      }
+    }
+  }
+
   return value
 }

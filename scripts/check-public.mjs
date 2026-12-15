@@ -15,6 +15,7 @@ const allowed = new Set([
   'scripts/check-public.mjs',
   'server.mjs',
   'src/furnish.js',
+  'src/geometry.js',
   'src/main.js',
   'src/plan.js',
   'src/scene.js',

@@ -1,22 +1,37 @@
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { lstat, readFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { validateProject } from './src/validate.js'
+import { collectProjectAssets, validateProject } from './src/validate.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const host = '127.0.0.1'
+const maxProjectBytes = 4 * 1024 * 1024
+const maxAssetBytes = 32 * 1024 * 1024
+const maxModelBytes = 64 * 1024 * 1024
+const maxBackups = 20
+
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp', '.pdf': 'application/pdf'
+  '.webp': 'image/webp', '.pdf': 'application/pdf',
+  '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.dxf': 'application/dxf'
 }
 
 async function ordinary(file, dir = false, size = 0) {
   const stat = await lstat(file)
   if (dir ? !stat.isDirectory() : !stat.isFile() || stat.size > size) throw Error('文件类型或大小不符合要求')
+}
+
+async function ensureDir(directory) {
+  try {
+    await ordinary(directory, true)
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw Error('目录类型不合法，不能使用符号链接')
+    await mkdir(directory)
+  }
 }
 
 async function hasLocal(root) {
@@ -35,7 +50,9 @@ async function checkAsset(folder, name) {
   const directory = path.join(folder, 'assets')
   await ordinary(directory, true)
   const file = path.join(directory, name)
-  await ordinary(file, false, 32 * 1024 * 1024)
+  const ext = path.extname(name).toLowerCase()
+  const limit = ext === '.glb' || ext === '.gltf' ? maxModelBytes : maxAssetBytes
+  await ordinary(file, false, limit)
   return file
 }
 
@@ -46,38 +63,93 @@ export async function loadProject({ root = here, example = false } = {}) {
   let input
   try {
     await ordinary(folder, true)
-    await ordinary(file, false, 4 * 1024 * 1024)
+    await ordinary(file, false, maxProjectBytes)
     input = JSON.parse(await readFile(file, 'utf8'))
   } catch {
     throw Error('检查 ' + source + '/project.json 的 JSON 格式、大小和文件类型。')
   }
   const project = validateProject(input)
-  const files = [...project.materials.map(m => m.texture), ...project.rooms.map(r => r.drawing)]
-  const assets = new Set(files.filter(Boolean))
+  const assets = collectProjectAssets(project)
   try {
     await Promise.all([...assets].map(name => checkAsset(folder, name)))
   } catch {
-    throw Error('检查 ' + source + '/assets 中的图纸和贴图，须存在且为 32 MiB 以内的普通文件。')
+    throw Error('检查 ' + source + '/assets 中的图纸、贴图和模型，须存在且为合规大小的普通文件。')
   }
   return { source, project, assets }
 }
 
+export async function savePrivateProject(input, { root = here } = {}) {
+  const project = validateProject(input)
+  const privateDir = path.join(root, 'private')
+  const assets = collectProjectAssets(project)
+  if (assets.size > 0) {
+    try {
+      await Promise.all([...assets].map(name => checkAsset(privateDir, name)))
+    } catch {
+      throw Error('检查 private/assets 中的图纸、贴图和模型，须存在且为合规大小的普通文件。')
+    }
+  }
+  await ensureDir(privateDir)
+  const target = path.join(privateDir, 'project.json')
+  let hasExisting = false
+  try {
+    await ordinary(target, false, maxProjectBytes)
+    hasExisting = true
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw Error('private/project.json 须为普通文件，不能使用符号链接。')
+  }
+  if (hasExisting) {
+    const backupDir = path.join(privateDir, '.backups')
+    await ensureDir(backupDir)
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    await copyFile(target, path.join(backupDir, 'project-' + stamp + '.json'))
+    const backups = (await readdir(backupDir))
+      .filter(name => /^project-.*\.json$/.test(name))
+      .sort()
+    for (const stale of backups.slice(0, Math.max(0, backups.length - maxBackups))) {
+      await rm(path.join(backupDir, stale), { force: true })
+    }
+  }
+  const temp = path.join(privateDir, 'project.json.tmp-' + process.pid + '-' + Date.now())
+  await writeFile(temp, JSON.stringify(project, null, 2) + '\n', 'utf8')
+  await rename(temp, target)
+  return { source: 'private', project, assets }
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let total = 0
+    req.on('data', chunk => {
+      total += chunk.length
+      if (total > limit) {
+        reject(Object.assign(new Error('请求体超过 4 MiB 上限'), { status: 413 }))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}
+
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'style.css']
+  ...['main.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ...['three.module.js', 'three.core.js']
     .map(name => ['/vendor/' + name, 'node_modules/three/build/' + name]),
-  ['/vendor/addons/geometries/RoundedBoxGeometry.js', 'node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js']
+  ['/vendor/addons/geometries/RoundedBoxGeometry.js', 'node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js'],
+  ['/vendor/addons/loaders/GLTFLoader.js', 'node_modules/three/examples/jsm/loaders/GLTFLoader.js'],
+  ['/vendor/addons/utils/BufferGeometryUtils.js', 'node_modules/three/examples/jsm/utils/BufferGeometryUtils.js']
 ])
 
 export async function createViewer({ root = here, example = false } = {}) {
-  const { project, source, assets } = await loadProject({ root, example })
-  const folder = path.join(root, source)
+  let current = await loadProject({ root, example })
   const html = await readFile(path.join(here, 'index.html'), 'utf8')
   const map = html.match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]
   const hash = createHash('sha256').update(map).digest('base64')
-  const payload = JSON.stringify({ project, source })
 
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
@@ -85,7 +157,7 @@ export async function createViewer({ root = here, example = false } = {}) {
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'sha256-" + hash +
-      "'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+      "'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     const send = (status, data, ext = '') => {
       res.writeHead(status, { 'Content-Type': mime[ext] || 'text/plain; charset=utf-8' })
       res.end(data)
@@ -94,14 +166,40 @@ export async function createViewer({ root = here, example = false } = {}) {
     if (req.headers.host !== local ||
         (req.headers.origin && req.headers.origin !== 'http://' + local) ||
         ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return send(403, 'Forbidden')
-    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'Read only')
     const url = req.url.split('?')[0]
+
+    if (req.method === 'PUT' && url === '/api/project') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法写入本地项目。' }), '.json')
+      if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+        return send(415, JSON.stringify({ error: '仅接收 application/json 内容。' }), '.json')
+      }
+      try {
+        const raw = await readBody(req, maxProjectBytes)
+        let parsed
+        try { parsed = JSON.parse(raw) } catch { return send(400, JSON.stringify({ error: 'JSON 格式无效。' }), '.json') }
+        current = await savePrivateProject(parsed, { root })
+        return send(200, JSON.stringify({ ok: true, source: current.source, project: current.project }), '.json')
+      } catch (err) {
+        const status = err.status || 400
+        return send(status, JSON.stringify({ error: err.message || '保存失败。' }), '.json')
+      }
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'Read only')
     if (url === '/') return send(200, html, '.html')
-    if (url === '/api/project') return send(200, payload, '.json')
+    if (url === '/api/project') {
+      try {
+        current = await loadProject({ root, example })
+        return send(200, JSON.stringify({ project: current.project, source: current.source }), '.json')
+      } catch (err) {
+        return send(500, JSON.stringify({ error: err.message || '加载本地项目失败。' }), '.json')
+      }
+    }
     try {
       let file
       if (modules.has(url)) file = path.join(here, modules.get(url))
-      else if (url.startsWith('/assets/') && assets.has(url.slice(8))) {
+      else if (url.startsWith('/assets/') && current.assets.has(url.slice(8))) {
+        const folder = path.join(root, current.source)
         await ordinary(folder, true)
         file = await checkAsset(folder, url.slice(8))
       }
@@ -116,7 +214,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     if (process.argv.includes('--check')) {
       const { project, source } = await loadProject({ example })
-      console.log(source, '·', project.rooms.length, '个房间 ·', project.materials.length, '种材质 ·', project.routes.length, '条线路')
+      const items = project.items?.length ? ' · ' + project.items.length + ' 件模型' : ''
+      console.log(source, '·', project.rooms.length, '个房间 ·', project.materials.length, '种材质 ·', project.routes.length, '条线路' + items)
     } else {
       const port = Number(process.env.PORT || 4178)
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口不合法')

@@ -1,84 +1,231 @@
 import * as THREE from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { furnish } from './furnish.js'
+import { openingSill, pointInPolygon, roomBounds, roomCentroid, roomContour, roomWalls } from './geometry.js'
 import { createSurfaces } from './surfaces.js'
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils
 const routeColors = { water: 0x2684b5, power: 0xc15f35, light: 0xaa7513, network: 0x7255a8 }
 const axes = ['floor', 'wall', 'wood']
 const up = new THREE.Vector3(0, 1, 0)
-const plain = (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.87 })
+const plain = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.87, ...extra })
 
-function buildRoom(data, surfaces, palette) {
-  const { width: w, depth: d, height: h } = data
+function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh, redraw) {
+  const contour = roomContour(data)
+  const bounds = roomBounds(data)
+  const centroid = roomCentroid(data)
+  const { width: w, depth: d } = bounds
+  const h = data.height
   const root = new THREE.Group()
-  root.position.set(data.x, 0, data.z)
+  root.position.set(bounds.x, 0, bounds.z)
   const materials = Object.fromEntries(axes.map(key => [key, surfaces.create(key)]))
 
-  function place(parent, geometry, material, x, y, z) {
-    const mesh = new THREE.Mesh(geometry, material)
-    mesh.position.set(x, y, z)
-    parent.add(mesh)
-    return mesh
-  }
-  function box(parent, mat, x, y, z, width, height, depth) {
-    return place(parent, new THREE.BoxGeometry(width, height, depth), mat, x, y, z)
-  }
+  const localPts = contour.map(([px, pz]) => [px - bounds.x, pz - bounds.z])
+  const floorShape = new THREE.Shape()
+  localPts.forEach(([lx, lz], i) => {
+    if (i === 0) floorShape.moveTo(lx, -lz)
+    else floorShape.lineTo(lx, -lz)
+  })
+  floorShape.closePath()
 
-  box(root, palette.edge, w / 2, -0.07, d / 2, w, 0.13, d)
-  const floor = place(root, new THREE.PlaneGeometry(w, d), materials.floor, w / 2, 0, d / 2)
-  floor.rotation.x = -Math.PI / 2
-  // Ground UVs stay on a common metre grid across room boundaries.
-  const uv = floor.geometry.attributes.uv
+  const ceilShape = new THREE.Shape()
+  localPts.forEach(([lx, lz], i) => {
+    if (i === 0) ceilShape.moveTo(lx, lz)
+    else ceilShape.lineTo(lx, lz)
+  })
+  ceilShape.closePath()
+
+  const slabGeo = new THREE.ExtrudeGeometry(floorShape, { depth: 0.13, bevelEnabled: false })
+  const slab = new THREE.Mesh(slabGeo, palette.edge)
+  slab.rotation.x = -Math.PI / 2
+  slab.position.y = -0.135
+  root.add(slab)
+
+  const floorGeo = new THREE.ShapeGeometry(floorShape)
+  const pos = floorGeo.attributes.position
+  const uv = floorGeo.attributes.uv
+  // 地面 UV 按全屋米制网格统一映射，相邻房间接缝纹理连续。
   for (let i = 0; i < uv.count; i++) {
-    uv.setXY(i, (data.x + uv.getX(i) * w) / 2, (data.z + (1 - uv.getY(i)) * d) / 2)
+    uv.setXY(i, (bounds.x + pos.getX(i)) / 2, (bounds.z - pos.getY(i)) / 2)
+  }
+  const floor = new THREE.Mesh(floorGeo, materials.floor)
+  floor.rotation.x = -Math.PI / 2
+  root.add(floor)
+
+  const ceiling = new THREE.Mesh(new THREE.ShapeGeometry(ceilShape), palette.trim)
+  ceiling.rotation.x = Math.PI / 2
+  ceiling.position.y = h
+  ceiling.visible = false
+  root.add(ceiling)
+
+  const wallsGroup = new THREE.Group()
+  root.add(wallsGroup)
+  const sectionParts = []
+  const t = Math.min(0.055, w / 12, d / 12)
+  const openingsByWall = new Map()
+  for (const o of data.openings || []) {
+    if (!openingsByWall.has(o.wall)) openingsByWall.set(o.wall, [])
+    openingsByWall.get(o.wall).push(o)
+  }
+  for (const list of openingsByWall.values()) list.sort((a, b) => a.offset - b.offset)
+
+  const walls = roomWalls(data)
+  for (const wall of walls) {
+    const [ux, uz] = wall.dir
+    const [nx, nz] = wall.inward
+    const theta = Math.atan2(uz, ux)
+    const front = nz < -0.5
+
+    function wallBox(mat, u0, u1, y0, y1, thickness, offsetFromOuter, sectional = true, isGlass = false) {
+      const segW = u1 - u0
+      const segH = y1 - y0
+      if (segW <= 1e-4 || segH <= 1e-4) return null
+      const um = (u0 + u1) / 2
+      const cx = (wall.a[0] - bounds.x) + ux * um + nx * offsetFromOuter
+      const cz = (wall.a[1] - bounds.z) + uz * um + nz * offsetFromOuter
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(segW, 1, thickness), mat)
+      mesh.position.set(cx, y0 + segH / 2, cz)
+      mesh.rotation.y = -theta
+      mesh.scale.y = segH
+      mesh.userData.isGlass = isGlass
+      wallsGroup.add(mesh)
+      if (sectional) sectionParts.push({ mesh, y0, y1, front })
+      return mesh
+    }
+
+    function baseboard(u0, u1) {
+      wallBox(palette.trim, u0, u1, 0, 0.076, 0.012, t + 0.006, false)
+    }
+
+    const wallOpenings = openingsByWall.get(wall.index) || []
+    let cursor = 0
+    for (const o of wallOpenings) {
+      if (o.offset > cursor + 1e-4) {
+        wallBox(materials.wall, cursor, o.offset, 0, h, t, t / 2)
+        baseboard(cursor, o.offset)
+      }
+      const sill = openingSill(o)
+      const top = Math.min(h, sill + o.height)
+      const end = Math.min(wall.length, o.offset + o.width)
+      if (sill > 1e-4) {
+        wallBox(materials.wall, o.offset, end, 0, sill, t, t / 2)
+        baseboard(o.offset, end)
+      }
+      if (top < h - 1e-4) {
+        wallBox(materials.wall, o.offset, end, top, h, t, t / 2)
+      }
+      const frameThick = t * 1.12
+      const bar = Math.min(0.036, (end - o.offset) * 0.12, (top - sill) * 0.12)
+      if (o.kind === 'window') {
+        wallBox(palette.frame, o.offset, end, sill, sill + bar, frameThick, t / 2)
+        wallBox(palette.frame, o.offset, end, top - bar, top, frameThick, t / 2)
+        wallBox(palette.frame, o.offset, o.offset + bar, sill + bar, top - bar, frameThick, t / 2)
+        wallBox(palette.frame, end - bar, end, sill + bar, top - bar, frameThick, t / 2)
+        wallBox(palette.glass, o.offset + bar, end - bar, sill + bar, top - bar, 0.012, t / 2, true, true)
+      } else if (o.kind === 'door') {
+        wallBox(palette.frame, o.offset, o.offset + bar, sill, top, frameThick, t / 2)
+        wallBox(palette.frame, end - bar, end, sill, top, frameThick, t / 2)
+        wallBox(palette.frame, o.offset + bar, end - bar, top - bar, top, frameThick, t / 2)
+      }
+      cursor = end
+    }
+    if (cursor < wall.length - 1e-4) {
+      wallBox(materials.wall, cursor, wall.length, 0, h, t, t / 2)
+      baseboard(cursor, wall.length)
+    }
   }
 
-  const ceiling = place(root, new THREE.PlaneGeometry(w, d), palette.trim, w / 2, h, d / 2)
-  ceiling.rotation.x = Math.PI / 2
-  ceiling.visible = false
-  const walls = new THREE.Group()
-  const front = new THREE.Group()
-  root.add(walls, front)
-  const t = Math.min(0.055, w / 12, d / 12)
-  for (const sign of [-1, 1]) {
-    const x = w / 2 + sign * (w - t) / 2
-    const z = d / 2 + sign * (d - t) / 2
-    const side = sign > 0 ? front : walls
-    box(walls, materials.wall, x, 0.5, d / 2, t, 1, d)
-    box(side, materials.wall, w / 2, 0.5, z, w - t * 2, 1, t)
-    box(root, palette.trim, x - sign * t * 0.6, 0.038, d / 2, 0.012, 0.076, d - t * 2)
-    box(root, palette.trim, w / 2, 0.038, z - sign * t * 0.6, w - t * 2, 0.076, 0.012)
-  }
   const furniture = new THREE.Group()
   root.add(furniture)
-  furnish(furniture, data, materials.wood)
+  let greyMode = false
   const meshes = []
+
+  function registerMesh(obj) {
+    if (!obj.isMesh) return
+    obj.castShadow = obj !== ceiling && obj !== floor && !obj.userData.isGlass
+    obj.receiveShadow = !obj.userData.isGlass
+    const entry = [obj, obj.material]
+    meshes.push(entry)
+    if (greyMode) {
+      obj.material = obj === floor ? palette.slab : obj.userData.isGlass ? palette.glassGrey : palette.clay
+    }
+    onDynamicMesh(obj, data.id)
+  }
+
+  if (roomItems.length > 0) {
+    for (const item of roomItems) {
+      const holder = new THREE.Group()
+      holder.position.set(...item.position)
+      if (item.rotation) holder.rotation.set(...item.rotation)
+      if (item.scale) holder.scale.set(...item.scale)
+      furniture.add(holder)
+
+      const [sw, sh, sd] = item.size || [0.7, 0.7, 0.7]
+      const placeholder = new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), palette.placeholder)
+      placeholder.position.y = sh / 2
+      holder.add(placeholder)
+
+      if (item.asset) {
+        loadModel(item.asset).then(sceneObj => {
+          if (!sceneObj) return
+          placeholder.visible = false
+          const clone = sceneObj.clone(true)
+          holder.add(clone)
+          clone.traverse(registerMesh)
+          redraw()
+        })
+      }
+    }
+  } else if (!Array.isArray(data.contour)) {
+    furnish(furniture, { ...data, width: w, depth: d }, materials.wood)
+  } else if (data.kind !== 'empty') {
+    // 多边形房间：仅当内置家具的四个底角均落于多边形内部时放置示意家具，避免穿墙。
+    const fx0 = bounds.x + w * 0.2, fx1 = bounds.x + w * 0.8
+    const fz0 = bounds.z + 0.15, fz1 = bounds.z + d * 0.75
+    const fits = [[fx0, fz0], [fx1, fz0], [fx1, fz1], [fx0, fz1]].every(([x, z]) => pointInPolygon(x, z, contour))
+    if (fits) furnish(furniture, { ...data, width: w, depth: d }, materials.wood)
+  }
+
   root.traverse(obj => {
     if (!obj.isMesh) return
-    obj.castShadow = obj !== ceiling && obj !== floor
-    obj.receiveShadow = true
+    obj.castShadow = obj !== ceiling && obj !== floor && !obj.userData.isGlass
+    obj.receiveShadow = !obj.userData.isGlass
     meshes.push([obj, obj.material])
   })
+
   const marker = document.createElement('button')
   marker.type = 'button'
   marker.className = 'room-marker'
   marker.dataset.room = data.id
   marker.textContent = data.name
   Object.assign(marker.style, { position: 'absolute', transform: 'translate(-50%, -50%)' })
-  const center = new THREE.Vector3(data.x + w / 2, 0.5, data.z + d / 2)
+  const center = new THREE.Vector3(centroid[0], 0.5, centroid[1])
 
   function section(progress) {
-    const sill = Math.min(0.68, h * 0.38)
-    walls.scale.y = lerp(sill, h, smoothstep(progress, 0.6, 0.94))
-    front.scale.y = lerp(sill, h, smoothstep(progress, 0.94, 1))
+    const sillCut = Math.min(0.68, h * 0.38)
+    const cutMain = lerp(sillCut, h, smoothstep(progress, 0.6, 0.94))
+    const cutFront = lerp(sillCut, h, smoothstep(progress, 0.94, 1))
+    for (const part of sectionParts) {
+      const cut = part.front ? cutFront : cutMain
+      if (part.y0 >= cut - 1e-4) {
+        part.mesh.visible = false
+      } else {
+        const topY = Math.min(part.y1, cut)
+        const segH = Math.max(0.001, topY - part.y0)
+        part.mesh.visible = true
+        part.mesh.scale.y = segH
+        part.mesh.position.y = part.y0 + segH / 2
+      }
+    }
     ceiling.visible = progress > 0.97
   }
   function shade(grey) {
+    greyMode = grey
     for (const [mesh, material] of meshes) {
-      mesh.material = grey ? (mesh === floor ? palette.slab : palette.clay) : material
+      mesh.material = grey ? (mesh === floor ? palette.slab : mesh.userData.isGlass ? palette.glassGrey : palette.clay) : material
     }
   }
-  return { data, root, materials, meshes, marker, center, section, shade }
+  return { data, bounds, root, materials, meshes, marker, center, section, shade }
 }
 
 function makeRoute(route, radius) {
@@ -117,9 +264,10 @@ function makeRoute(route, radius) {
 
 function fit(rooms) {
   const bounds = new THREE.Box3()
-  for (const { x, z, width, depth, height } of rooms) {
-    bounds.expandByPoint(new THREE.Vector3(x, 0, z))
-    bounds.expandByPoint(new THREE.Vector3(x + width, height, z + depth))
+  for (const room of rooms) {
+    const box = roomBounds(room)
+    bounds.expandByPoint(new THREE.Vector3(box.x, 0, box.z))
+    bounds.expandByPoint(new THREE.Vector3(box.maxX, room.height, box.maxZ))
   }
   const center = bounds.getCenter(new THREE.Vector3())
   center.y = 0.58
@@ -146,11 +294,53 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     if (!disposed && !frame) frame = requestAnimationFrame(tick)
   }
   const surfaces = createSurfaces(project.materials, redraw, onError)
-  const palette = { trim: plain(0xf4f1ea), edge: plain(0xb9b8b5), slab: plain(0xd0d5da), clay: plain(0xe4e7e8) }
+  const palette = {
+    trim: plain(0xf4f1ea),
+    edge: plain(0xb9b8b5),
+    slab: plain(0xd0d5da),
+    clay: plain(0xe4e7e8),
+    frame: plain(0x5f6864, { roughness: 0.55 }),
+    glass: new THREE.MeshStandardMaterial({
+      color: 0xaad4ec, roughness: 0.12, metalness: 0.1, transparent: true, opacity: 0.28, depthWrite: false
+    }),
+    glassGrey: new THREE.MeshStandardMaterial({
+      color: 0xcbd5dc, roughness: 0.25, transparent: true, opacity: 0.22, depthWrite: false
+    }),
+    placeholder: new THREE.MeshStandardMaterial({
+      color: 0x8da69c, roughness: 0.75, transparent: true, opacity: 0.55
+    })
+  }
+
+  const gltfLoader = new GLTFLoader()
+  const modelCache = new Map()
+  function loadModel(assetName) {
+    if (!modelCache.has(assetName)) {
+      const url = '/assets/' + encodeURIComponent(assetName)
+      const promise = gltfLoader.loadAsync(url).then(gltf => {
+        if (disposed) return null
+        return gltf.scene
+      }).catch(() => {
+        if (!disposed) onError('三维模型未能载入，已使用占位盒显示。')
+        return null
+      })
+      modelCache.set(assetName, promise)
+    }
+    return modelCache.get(assetName)
+  }
+
+  const itemsByRoom = new Map()
+  for (const item of project.items || []) {
+    if (!itemsByRoom.has(item.room)) itemsByRoom.set(item.room, [])
+    itemsByRoom.get(item.room).push(item)
+  }
+
   const { center, size, extent } = fit(project.rooms)
-  const rooms = project.rooms.map(room => buildRoom(room, surfaces, palette))
-  const lookup = new Map(rooms.map(room => [room.data.id, room]))
   const hits = new Map()
+  const rooms = project.rooms.map(room => buildRoom(
+    room, surfaces, palette, itemsByRoom.get(room.id) || [], loadModel,
+    (mesh, roomId) => hits.set(mesh, roomId), redraw
+  ))
+  const lookup = new Map(rooms.map(room => [room.data.id, room]))
   for (const room of rooms) {
     scene.add(room.root)
     for (const [mesh] of room.meshes) hits.set(mesh, room.data.id)
@@ -264,11 +454,12 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     } else {
       camera = lens
       const r = active.data
+      const b = active.bounds
       const look = new THREE.Quaternion().setFromEuler(new THREE.Euler(-interior.tilt, interior.yaw, 0, 'YXZ'))
-      const distance = r.depth * 0.59
-      const eye = new THREE.Vector3(active.center.x, Math.min(1.55, r.height * 0.58), r.z + r.depth - Math.min(0.23, r.depth * 0.18))
+      const distance = b.depth * 0.59
+      const eye = new THREE.Vector3(active.center.x, Math.min(1.55, r.height * 0.58), b.z + b.depth - Math.min(0.23, b.depth * 0.18))
       const focus = new THREE.Vector3(0, 0, -distance).applyQuaternion(look).add(eye)
-      const field = clamp(2 * Math.atan(0.62 * r.width / (aspect * distance)), 1.08, 1.67) / interior.zoom
+      const field = clamp(2 * Math.atan(0.62 * b.width / (aspect * distance)), 1.08, 1.67) / interior.zoom
       const span = half * Math.pow(distance * Math.tan(field / 2) / half, travel)
       // A dolly zoom joins the parallel projection to the eye-level lens.
       const angle = field * travel
@@ -458,6 +649,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       mat.dispose()
     }
     for (const texture of textures) texture.dispose()
+    modelCache.clear()
     surfaces.dispose()
     sun.shadow.dispose()
     renderer.dispose()
