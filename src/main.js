@@ -245,7 +245,13 @@ function start({ project, source }) {
     } else if (tool === 'lines') {
       mode = 'model'
       room = null
-      route = project.routes.length ? '__all__' : null
+      if (!project.routes.length && project.rooms.length) {
+        project.routes = generateArchitecturalMep(project)
+        if (project.routes.length) {
+          notify(`已按当前户型自动生成 ${project.routes.length} 条全屋水电走线方案。`)
+        }
+      }
+      route = project.routes.length ? (mepKind === 'all' ? '__all__' : '__kind__:' + mepKind) : null
     } else if (tool === 'edit') {
       mode = 'plan'
     } else if (tool === 'blender') {

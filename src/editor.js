@@ -2,6 +2,7 @@ import {
   EPS, contourBounds, isSimplePolygon, polygonsOverlap, roomArea,
   roomContour, roomElevation, roomLevel, roomsVerticallyOverlap, roomWalls, signedArea
 } from './geometry.js'
+import { generateArchitecturalMep } from './mep.js'
 
 const roomKinds = [
   ['empty', '空房间（待布置）'],
@@ -301,13 +302,11 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     }
     if (!added) return notify('没有可导入的新房间（均与现有空间重叠）。')
     project.rooms = targetRooms
-    if (replaceAll) {
-      project.routes = []
-      if (project.items) project.items = []
-    }
+    if (replaceAll && project.items) project.items = []
+    project.routes = generateArchitecturalMep(project)
     dirty = true
     setRoom(targetRooms[0]?.id || null)
-    notify('已从 DXF 导入 ' + added + ' 个房间。')
+    notify(`已从 DXF 导入 ${added} 个房间，并自动生成 ${project.routes.length} 条水电走线方案。`)
     onMutate({ rebuildScene: true })
   }
 
@@ -353,6 +352,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         }
         project.version = 2
         project.rooms = data.rooms
+        project.routes = generateArchitecturalMep(project)
         if (data.pixelsPerMeter) fp.pixelsPerMeter = data.pixelsPerMeter
         hideRooms = false
         dirty = true
