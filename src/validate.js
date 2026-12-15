@@ -184,7 +184,7 @@ export function validateProject(value) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
@@ -198,6 +198,9 @@ export function validateProject(value) {
     }
     if (v2 && Object.hasOwn(room, 'elevation')) {
       range(room.elevation, at + '.elevation', -30, 200)
+    }
+    if (v2 && Object.hasOwn(room, 'customFurnished') && typeof room.customFurnished !== 'boolean') {
+      fail(at + '.customFurnished', '应为布尔值')
     }
     let contour
     if (v2 && Object.hasOwn(room, 'contour')) {

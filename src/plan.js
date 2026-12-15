@@ -239,8 +239,153 @@ function drawMep2d(layer, guides, routes, rooms, x0, y0, left, top, scale, mepVi
     `水电平面(${drawn}路)：蓝给水·橙强电·黄照明·绿弱电·虚线走顶·双圈立管`)
 }
 
+function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld, furnitureView) {
+  layer.replaceChildren()
+  if (!items?.length || !rooms.length) return
+  const roomMap = new Map(rooms.map(r => [r.id, { room: r, bounds: roomBounds(r) }]))
+  const interactive = Boolean(furnitureView?.interactive)
+  layer.setAttribute('pointer-events', interactive ? 'auto' : 'none')
+  const visible = items.filter(it => roomMap.has(it.room))
+  if (!visible.length) return
+
+  const round2 = v => Number(v.toFixed(2))
+  const snap05 = v => Math.round(v * 20) / 20
+
+  for (const item of visible) {
+    const info = roomMap.get(item.room)
+    const b = info.bounds
+    const [sw, , sd] = item.size || [0.9, 0.8, 0.9]
+    const [sx, , sz] = item.scale || [1, 1, 1]
+    const wPx = Math.max(12, sw * sx * scale)
+    const dPx = Math.max(12, sd * sz * scale)
+    const ry = item.rotation?.[1] || 0
+    const deg = -(ry * 180) / Math.PI
+    let lx = Number(item.position?.[0] ?? b.width * 0.5)
+    let lz = Number(item.position?.[2] ?? b.depth * 0.5)
+    const cx = x0 + (b.x + lx - left) * scale
+    const cy = y0 + (b.z + lz - top) * scale
+    const active = furnitureView?.activeRoomId === item.room
+
+    const g = add(layer, 'g', {
+      class: 'plan-item',
+      'data-item': item.id,
+      transform: `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${deg.toFixed(1)})`,
+      cursor: interactive ? 'grab' : 'default'
+    })
+    add(g, 'title', {}, `${item.name}（${(sw * sx).toFixed(2)}×${(sd * sz).toFixed(2)}m · X=${lx.toFixed(2)}m, Z=${lz.toFixed(2)}m）`)
+    const rect = add(g, 'rect', {
+      x: (-wPx / 2).toFixed(1),
+      y: (-dPx / 2).toFixed(1),
+      width: wPx.toFixed(1),
+      height: dPx.toFixed(1),
+      rx: Math.min(5, wPx * 0.14, dPx * 0.14).toFixed(1),
+      fill: active ? '#fff4e3' : '#f5efe6',
+      'fill-opacity': interactive ? 0.92 : 0.72,
+      stroke: active ? highlight : '#8c6946',
+      'stroke-width': active ? 1.8 : 1.2
+    })
+    // 正面朝向指示边（+Z / 屏幕旋转后本地 +Y 为家具正面）
+    add(g, 'line', {
+      x1: (-wPx * 0.34).toFixed(1),
+      y1: (dPx / 2 - 2.5).toFixed(1),
+      x2: (wPx * 0.34).toFixed(1),
+      y2: (dPx / 2 - 2.5).toFixed(1),
+      stroke: highlight,
+      'stroke-width': 2.2,
+      'stroke-linecap': 'round',
+      'pointer-events': 'none'
+    })
+    const labelFont = Math.max(8.5, Math.min(11, Math.min(wPx, dPx) * 0.32))
+    const shortName = fit(item.name, Math.max(wPx - 4, 34), labelFont)
+    if (shortName) {
+      add(g, 'text', {
+        x: 0,
+        y: 0,
+        transform: `rotate(${(-deg).toFixed(1)})`,
+        fill: '#463423',
+        'font-size': labelFont.toFixed(1),
+        'font-weight': 600,
+        'pointer-events': 'none'
+      }, shortName)
+    }
+
+    if (interactive) {
+      let dragging = false
+      let moved = false
+      let offX = 0, offZ = 0
+      let curLx = lx, curLz = lz
+      let coordPill = null
+
+      g.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return
+        e.stopPropagation()
+        dragging = true
+        moved = false
+        g.setPointerCapture(e.pointerId)
+        g.setAttribute('cursor', 'grabbing')
+        rect.setAttribute('stroke', highlight)
+        rect.setAttribute('stroke-width', '2.4')
+        const [wx, wz] = toWorld(e.clientX, e.clientY)
+        offX = b.x + lx - wx
+        offZ = b.z + lz - wz
+        coordPill = add(layer, 'text', {
+          x: cx, y: cy - dPx / 2 - 12,
+          fill: highlight, 'font-size': 11, 'font-weight': 700, 'pointer-events': 'none'
+        }, `X ${lx.toFixed(2)}m · Z ${lz.toFixed(2)}m`)
+      })
+      const halfX = Math.min(b.width * 0.48, (Math.abs(Math.cos(ry)) * sw * sx + Math.abs(Math.sin(ry)) * sd * sz) * 0.5 + 0.04)
+      const halfZ = Math.min(b.depth * 0.48, (Math.abs(Math.sin(ry)) * sw * sx + Math.abs(Math.cos(ry)) * sd * sz) * 0.5 + 0.04)
+      g.addEventListener('pointermove', e => {
+        if (!dragging) return
+        e.stopPropagation()
+        const [wx, wz] = toWorld(e.clientX, e.clientY)
+        const nextLx = round2(Math.max(halfX, Math.min(b.width - halfX, snap05(wx + offX - b.x))))
+        const nextLz = round2(Math.max(halfZ, Math.min(b.depth - halfZ, snap05(wz + offZ - b.z))))
+        if (nextLx !== curLx || nextLz !== curLz) {
+          moved = true
+          curLx = nextLx
+          curLz = nextLz
+          const nx = x0 + (b.x + curLx - left) * scale
+          const ny = y0 + (b.z + curLz - top) * scale
+          g.setAttribute('transform', `translate(${nx.toFixed(1)} ${ny.toFixed(1)}) rotate(${deg.toFixed(1)})`)
+          if (coordPill) {
+            attrs(coordPill, { x: nx, y: ny - dPx / 2 - 12 })
+            coordPill.textContent = `X ${curLx.toFixed(2)}m · Z ${curLz.toFixed(2)}m`
+          }
+        }
+      })
+      const finish = e => {
+        if (!dragging) return
+        e.stopPropagation()
+        dragging = false
+        g.setAttribute('cursor', 'grab')
+        rect.setAttribute('stroke', active ? highlight : '#8c6946')
+        rect.setAttribute('stroke-width', active ? '1.8' : '1.2')
+        coordPill?.remove()
+        coordPill = null
+        if (e.type === 'pointerup' && moved) {
+          lx = curLx
+          lz = curLz
+          furnitureView.onMoveItem?.(item.id, curLx, curLz)
+        } else if (e.type === 'pointerup') {
+          furnitureView.onSelectItem?.(item.id, item.room)
+        }
+      }
+      g.addEventListener('pointerup', finish)
+      g.addEventListener('pointercancel', finish)
+    }
+  }
+
+  if (interactive) {
+    const badge = add(layer, 'g', { transform: 'translate(10 8)', 'pointer-events': 'none' })
+    add(badge, 'rect', { x: 0, y: 0, width: 344, height: 24, rx: 12, fill: '#fff8efeb', stroke: '#d8b48a', 'stroke-width': 1 })
+    add(badge, 'text', { x: 172, y: 12, fill: '#7c4a1d', 'font-size': 10.5, 'font-weight': 600 },
+      `2D 家具平面拖放(${visible.length}件)：按住家具直接拖移位置 · 橙边为正面朝向`)
+  }
+}
+
 /** 世界坐标按同一比例映射到平面，x 向右、z 向下。selected 为当前房间 ID，edit 为可选编辑状态，level 为可选楼层过滤。 */
-export function drawPlan(host, project, onRoom, selected = null, edit = null, level = null, mepView = null) {
+export function drawPlan(host, project, onRoom, selected = null, edit = null, level = null, mepView = null, furnitureView = null) {
   observers.get(host)?.disconnect()
   host.replaceChildren()
   const { materials } = project
@@ -282,6 +427,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const roomsLayer = add(svg, 'g')
   const dimsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const openingsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
+  const furnitureLayer = add(svg, 'g', { class: 'plan-furniture' })
   const mepLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const overlayLayer = add(svg, 'g')
   const hoverLayer = add(svg, 'g', { 'pointer-events': 'none' })
@@ -531,6 +677,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id))
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
+    drawFurniture2d(furnitureLayer, project.items || [], rooms, x, y, left, top, scale, toWorld, furnitureView)
     drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, mepView)
     if (rooms.some(r => flaggedIds.has(r.id))) {
       const badge = add(guides, 'g', { transform: 'translate(16 18)' })

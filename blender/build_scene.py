@@ -657,6 +657,9 @@ def furnish_luxury_room(room, mats, palette, col_furniture, layout_cfg=None):
     kind = room.get("kind", "empty")
     if kind == "empty":
         return 0
+    custom_only = bool(room.get("customFurnished"))
+    if custom_only and kind != "open_hall":
+        return 0
     lay = layout_cfg or {}
     cx, cz = room_centroid_rc(room)
     b = room_bounds(room)
@@ -672,13 +675,14 @@ def furnish_luxury_room(room, mats, palette, col_furniture, layout_cfg=None):
         # 一层开放式一体化客餐厨 + 中心圆柱古铜玻璃电梯 + 双跑弧形楼梯（严格对齐原平面图与东向西主轴构图）
         bx0, bz0 = b["x"], b["z"]
         bw, bd = b["width"], b["depth"]
-        # 1. 西北开放厨房：北侧洗菜台 + 鱼肚白瀑布岛台 + 靠客卫胡桃木高柜
-        create_box(f"RC_Lux_KitSink_{rid}", bx0 + 1.12, -(bz0 + 0.36), elev + 0.44, 1.92, 0.58, 0.84, 0.0, wood_mat, col_furniture, bevel=0.01)
-        create_box(f"RC_Lux_KitSinkTop_{rid}", bx0 + 1.12, -(bz0 + 0.36), elev + 0.88, 1.95, 0.60, 0.04, 0.0, palette["marble"], col_furniture, bevel=0.008)
-        create_box(f"RC_Lux_Island_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.45, 0.82, 1.48, 0.86, 0.0, wood_mat, col_furniture, bevel=0.01)
-        create_box(f"RC_Lux_IslandTop_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.90, 0.86, 1.54, 0.05, 0.0, palette["marble"], col_furniture, bevel=0.01)
-        create_box(f"RC_Lux_IslandToe_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.04, 0.76, 1.42, 0.08, 0.0, palette["brass"], col_furniture)
-        create_box(f"RC_Lux_KitTall_{rid}", bx0 + 0.92, -(bz0 + 2.18), elev + 1.15, 1.58, 0.56, 2.30, 0.0, wood_mat, col_furniture, bevel=0.01)
+        # 1. 西北开放厨房：北侧洗菜台 + 鱼肚白瀑布岛台 + 靠客卫胡桃木高柜（customFurnished 时交由独立家具项接管）
+        if not custom_only:
+            create_box(f"RC_Lux_KitSink_{rid}", bx0 + 1.12, -(bz0 + 0.36), elev + 0.44, 1.92, 0.58, 0.84, 0.0, wood_mat, col_furniture, bevel=0.01)
+            create_box(f"RC_Lux_KitSinkTop_{rid}", bx0 + 1.12, -(bz0 + 0.36), elev + 0.88, 1.95, 0.60, 0.04, 0.0, palette["marble"], col_furniture, bevel=0.008)
+            create_box(f"RC_Lux_Island_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.45, 0.82, 1.48, 0.86, 0.0, wood_mat, col_furniture, bevel=0.01)
+            create_box(f"RC_Lux_IslandTop_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.90, 0.86, 1.54, 0.05, 0.0, palette["marble"], col_furniture, bevel=0.01)
+            create_box(f"RC_Lux_IslandToe_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.04, 0.76, 1.42, 0.08, 0.0, palette["brass"], col_furniture)
+            create_box(f"RC_Lux_KitTall_{rid}", bx0 + 0.92, -(bz0 + 2.18), elev + 1.15, 1.58, 0.56, 2.30, 0.0, wood_mat, col_furniture, bevel=0.01)
         # 客卫东侧整幅美国黑胡桃木连纹护墙板（含隐形门视觉，位于电梯右侧/北侧）
         create_box(f"RC_Lux_BathWalnut_{rid}", bx0 + 1.88, -(bz0 + 3.55), elev + h * 0.5, 0.04, 2.10, h - 0.06, 0.0, wood_mat, col_furniture, bevel=0.004)
         # 2. 中轴西侧：正中电梯 + 上/下双跑弧形楼梯（支持 render.layout 实时调整位置、方向与造型）
@@ -721,6 +725,8 @@ def furnish_luxury_room(room, mats, palette, col_furniture, layout_cfg=None):
         create_box(f"RC_Lux_DownGlass_{rid}", ex + 0.56, ey - up_sign * 1.06, elev + 0.52, 0.016, 0.96, 0.86, 0.0, palette["glass"], col_furniture)
         create_box(f"RC_Lux_DownRail_{rid}", ex + 0.56, ey - up_sign * 1.06, elev + 0.98, 0.055, 0.98, 0.045, 0.0, wood_mat, col_furniture, bevel=0.012)
         create_box(f"RC_Lux_DownRailLED_{rid}", ex + 0.56, ey - up_sign * 1.06, elev + 0.94, 0.018, 0.92, 0.014, 0.0, palette["cove_led"], col_furniture)
+        if custom_only:
+            return 1
         # 3. 餐区：支持正对电梯主轴 (west-facing) 或贴北院推拉门 (north-facing)
         dining_axis = lay.get("diningAxis", "west-facing")
         if dining_axis == "north-facing":
@@ -983,6 +989,123 @@ def furnish_luxury_room(room, mats, palette, col_furniture, layout_cfg=None):
     return 0
 
 
+def build_procedural_item_bl(item, world_loc, euler, scale, wood_mat, palette, col_furniture):
+    """为无外部 GLB 的独立家具项生成意式轻奢程序化实体模型，绑定在可变换锚点下。"""
+    sw, sh, sd = [float(v) for v in (item.get("size") or [0.9, 0.8, 0.9])]
+    iid = item["id"]
+    label = f"{item.get('name') or iid}".lower()
+    anchor = bpy.data.objects.new(f"RC_Item_{iid}", None)
+    anchor.location = world_loc
+    anchor.rotation_euler = euler
+    anchor.scale = scale
+    anchor["rc_item_id"] = iid
+    anchor["rc_item_name"] = item.get("name", iid)
+    anchor["rc_room_id"] = item["room"]
+    anchor["rc_source"] = item.get("source", "procedural")
+    link_obj(anchor, col_furniture)
+
+    part_idx = 0
+
+    def pbox(lx, ly, lz, dx, dy, dz, mat, bevel=0.01, smooth=False):
+        nonlocal part_idx
+        part_idx += 1
+        obj = create_box(f"RC_Part_{iid}_{part_idx}", lx, ly, lz, dx, dy, dz, 0.0, mat, col_furniture, bevel=bevel, smooth=smooth)
+        obj.parent = anchor
+        return obj
+
+    def pcyl(lx, ly, lz, r, h_c, mat, segs=24):
+        nonlocal part_idx
+        part_idx += 1
+        obj = create_cylinder(f"RC_Part_{iid}_{part_idx}", lx, ly, lz, r, h_c, mat, col_furniture, segments=segs)
+        obj.parent = anchor
+        return obj
+
+    def psph(lx, ly, lz, r, mat, sc=(1.0, 1.0, 1.0)):
+        nonlocal part_idx
+        part_idx += 1
+        obj = create_sphere(f"RC_Part_{iid}_{part_idx}", lx, ly, lz, r, mat, col_furniture, scale=sc)
+        obj.parent = anchor
+        return obj
+
+    # 注：Three.js 局部 (x, y, z) 映射到 Blender 局部 (x, -z, y)
+    if any(k in label for k in ("nightstand", "床头柜")):
+        pbox(0, 0, (sh - 0.14) * 0.5 + 0.10, sw, sd, max(0.1, sh - 0.14), wood_mat, bevel=0.01)
+        pbox(0, 0, sh - 0.02, sw * 1.02, sd * 1.02, 0.035, palette["marble"], bevel=0.008)
+        pbox(0, -sd * 0.5 - 0.012, sh * 0.62, 0.08, 0.02, 0.018, palette["brass"], bevel=0.0)
+    elif any(k in label for k in ("sofa", "沙发")):
+        pbox(0, 0, 0.06, sw, sd * 0.94, 0.12, wood_mat, bevel=0.012)
+        pbox(0, -0.02, 0.25, sw * 0.96, sd * 0.88, 0.26, palette["boucle"], bevel=0.055, smooth=True)
+        pbox(0, sd * 0.34, 0.56, sw * 0.96, sd * 0.24, 0.44, palette["boucle"], bevel=0.055, smooth=True)
+        pbox(-sw * 0.5 + 0.08, 0, 0.34, 0.16, sd * 0.92, 0.44, palette["boucle"], bevel=0.045, smooth=True)
+        pbox(sw * 0.5 - 0.08, 0, 0.34, 0.16, sd * 0.92, 0.44, palette["boucle"], bevel=0.045, smooth=True)
+        psph(-sw * 0.26, sd * 0.15, 0.52, 0.18, palette["cashmere"], (1.0, 0.55, 0.9))
+        psph(sw * 0.26, sd * 0.15, 0.52, 0.18, palette["taupe"], (1.0, 0.55, 0.9))
+    elif any(k in label for k in ("bed", "床")):
+        pbox(0, 0, 0.14, sw, sd, 0.28, palette["taupe"], bevel=0.03, smooth=True)
+        pbox(0, sd * 0.5 - 0.07, sh * 0.5, sw * 1.04, 0.14, sh, palette["taupe"], bevel=0.04, smooth=True)
+        pbox(0, -0.02, 0.40, sw * 0.92, sd * 0.92, 0.24, palette["boucle"], bevel=0.055, smooth=True)
+        pbox(0, -sd * 0.28, 0.54, sw * 0.94, sd * 0.32, 0.05, palette["cashmere"], bevel=0.015, smooth=True)
+        psph(-sw * 0.22, sd * 0.28, 0.58, 0.24, palette["boucle"], (1.25, 0.65, 0.45))
+        psph(sw * 0.22, sd * 0.28, 0.58, 0.24, palette["boucle"], (1.25, 0.65, 0.45))
+    elif any(k in label for k in ("coffee", "茶几")):
+        r1 = min(sw, sd) * 0.42
+        pcyl(-r1 * 0.28, 0, sh - 0.02, r1, 0.045, palette["marble"])
+        pcyl(-r1 * 0.28, 0, (sh - 0.04) * 0.5, r1 * 0.45, max(0.05, sh - 0.04), palette["frame"])
+        pcyl(r1 * 0.55, -r1 * 0.28, sh * 0.76, r1 * 0.72, 0.04, wood_mat)
+        pcyl(r1 * 0.55, -r1 * 0.28, sh * 0.37, r1 * 0.34, max(0.05, sh * 0.74), palette["brass"])
+    elif any(k in label for k in ("dining", "餐桌")):
+        pbox(0, 0, sh - 0.025, sw, sd, 0.05, palette["marble"], bevel=0.015)
+        pbox(-sw * 0.3, 0, (sh - 0.05) * 0.5, 0.10, sd * 0.56, max(0.1, sh - 0.05), palette["frame"])
+        pbox(sw * 0.3, 0, (sh - 0.05) * 0.5, 0.10, sd * 0.56, max(0.1, sh - 0.05), palette["frame"])
+        for sx in (-sw * 0.3, 0.0, sw * 0.3):
+            for sy in (-sd * 0.68, sd * 0.68):
+                pbox(sx, sy, 0.44, 0.42, 0.40, 0.07, palette["leather"], bevel=0.02)
+                pbox(sx, sy * 1.24, 0.65, 0.40, 0.07, 0.36, palette["leather"], bevel=0.02)
+                pcyl(sx, sy, 0.21, 0.025, 0.42, palette["frame"], segs=12)
+    elif any(k in label for k in ("lamp", "灯")):
+        pcyl(0, 0, 0.018, min(sw, sd) * 0.45, 0.035, palette["marble"])
+        pcyl(0, 0, (sh - 0.22) * 0.5 + 0.03, 0.014, max(0.2, sh - 0.22), palette["brass"], segs=14)
+        psph(0, 0, sh - 0.11, 0.13, palette["cove_led"])
+    elif any(k in label for k in ("plant", "tree", "橄榄", "绿植", "盆栽")):
+        r = min(sw, sd) * 0.32
+        pcyl(0, 0, 0.21, r, 0.42, palette["slab"])
+        pcyl(0, 0, sh * 0.35 + 0.15, 0.045, max(0.3, sh * 0.65), wood_mat, segs=14)
+        psph(0, 0, sh * 0.78, r * 1.45, palette["foliage"], (1.1, 1.05, 0.9))
+        psph(r * 0.55, r * 0.25, sh * 0.68, r * 1.0, palette["foliage"], (1.0, 1.0, 0.85))
+    elif any(k in label for k in ("island", "中岛", "岛台")):
+        pbox(0, 0, (sh - 0.13) * 0.5 + 0.08, sw * 0.96, sd * 0.96, max(0.1, sh - 0.13), wood_mat, bevel=0.01)
+        pbox(0, 0, sh - 0.028, sw, sd, 0.055, palette["marble"], bevel=0.01)
+        pbox(0, 0, 0.04, sw * 0.90, sd * 0.90, 0.08, palette["brass"], bevel=0.0)
+    elif any(k in label for k in ("vanity", "台盆", "洗手")):
+        pbox(0, 0, sh * 0.66, sw * 0.95, sd * 0.92, sh * 0.36, wood_mat, bevel=0.01)
+        pbox(0, 0, sh * 0.90, sw, sd, 0.08, palette["marble"], bevel=0.01)
+        pcyl(0, sd * 0.44, sh + 0.56, min(sw, 0.72) * 0.36, 0.025, palette["brass"])
+    elif any(k in label for k in ("tub", "浴缸")):
+        r = min(sw, sd) * 0.48
+        tub = pcyl(0, 0, sh * 0.5, r, sh, palette["trim"], segs=32)
+        tub.scale = (sw / (2 * r), sd / (2 * r), 1.0)
+        pcyl(sw * 0.44, sd * 0.25, (sh + 0.28) * 0.5, 0.02, sh + 0.28, palette["brass"], segs=12)
+    elif any(k in label for k in ("tv", "电视")):
+        pbox(0, 0, sh * 0.42, sw, sd, sh * 0.62, wood_mat, bevel=0.012)
+        pbox(0, 0, sh * 0.75, sw * 1.01, sd * 1.02, 0.035, palette["marble"], bevel=0.008)
+        pbox(0, sd * 0.25, sh + 0.65, sw * 0.65, 0.04, 0.82, palette["frame"], bevel=0.006)
+    elif any(k in label for k in ("desk", "书桌")):
+        pbox(0, 0, sh - 0.028, sw, sd, 0.055, wood_mat, bevel=0.012)
+        pbox(-sw * 0.42, 0, (sh - 0.05) * 0.5, 0.06, sd * 0.85, max(0.1, sh - 0.05), palette["frame"])
+        pbox(sw * 0.42, 0, (sh - 0.05) * 0.5, 0.06, sd * 0.85, max(0.1, sh - 0.05), palette["frame"])
+    elif any(k in label for k in ("wardrobe", "衣柜", "高柜", "书柜")) or (any(k in label for k in ("cabinet", "柜")) and sh > 1.2):
+        pbox(0, 0, sh * 0.5, sw, sd, sh, wood_mat, bevel=0.01)
+        pbox(-0.05, -sd * 0.5 - 0.01, sh * 0.5, 0.025, 0.02, sh * 0.45, palette["brass"], bevel=0.0)
+        pbox(0.05, -sd * 0.5 - 0.01, sh * 0.5, 0.025, 0.02, sh * 0.45, palette["brass"], bevel=0.0)
+    elif any(k in label for k in ("nightstand", "cabinet", "边柜", "床头柜", "水吧", "柜")):
+        pbox(0, 0, (sh - 0.14) * 0.5 + 0.10, sw, sd, max(0.1, sh - 0.14), wood_mat, bevel=0.01)
+        pbox(0, 0, sh - 0.02, sw * 1.02, sd * 1.02, 0.035, palette["marble"], bevel=0.008)
+        pbox(0, -sd * 0.5 - 0.012, sh * 0.62, 0.08, 0.02, 0.018, palette["brass"], bevel=0.0)
+    else:
+        pbox(0, 0, sh * 0.5, sw, sd, sh, wood_mat, bevel=0.01)
+    return anchor
+
+
 def build_items(project, assets_dir, mats, palette, col_furniture):
     rooms_by_id = {r["id"]: r for r in project.get("rooms", [])}
     rooms_with_items = set()
@@ -1022,17 +1145,8 @@ def build_items(project, assets_dir, mats, palette, col_furniture):
                     obj.parent = anchor
             imported += 1
         else:
-            sw, sh, sd = [float(v) for v in (item.get("size") or [0.8, 0.8, 0.8])]
-            slot = create_box(
-                f"RC_Slot_{item['id']}",
-                world_loc.x, world_loc.y, world_loc.z + sh * 0.5,
-                sw, sd, sh, euler.z, palette["slot"], col_furniture
-            )
-            slot.display_type = "WIRE"
-            slot["rc_item_id"] = item["id"]
-            slot["rc_item_name"] = item["name"]
-            slot["rc_room_id"] = item["room"]
-            slot["rc_source"] = item.get("source", "blenderkit")
+            wood_mat = mats.get(room["finishes"].get("wood")) or palette["walnut"]
+            build_procedural_item_bl(item, world_loc, euler, scale, wood_mat, palette, col_furniture)
             slots += 1
 
     # 未配置外部 GLB 占位盒的房间，自动布置意式轻奢家具组合

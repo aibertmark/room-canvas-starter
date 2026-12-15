@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { decomposeDefaultFurniture } from '../src/furnish.js'
 import { validateProject } from '../src/validate.js'
 
 const source = await readFile(new URL('../example/project.json', import.meta.url), 'utf8')
@@ -327,4 +328,23 @@ test('v2 支持多层别墅结构（地下室 B1、1F 挑空客厅、2F 卧室�
   const zeroLv = structuredClone(villa)
   zeroLv.rooms[0].level = 0
   assert.throws(() => validateProject(zeroLv), /rooms\[0\]\.level/)
+
+  // 支持房间关闭默认整体软装并改由独立可编辑家具接管
+  const customFurn = structuredClone(villa)
+  customFurn.rooms[0].customFurnished = true
+  assert.equal(validateProject(customFurn), customFurn)
+  const badCustomFurn = structuredClone(villa)
+  badCustomFurn.rooms[0].customFurnished = 'yes'
+  assert.throws(() => validateProject(badCustomFurn), /rooms\[0\]\.customFurnished/)
+
+  // 验证默认软装一键拆解生成的独立家具在各类房型下都通过严格校验
+  const allKinds = ['open_hall', 'lounge', 'sleep', 'work', 'dining', 'kitchen', 'bath', 'courtyard', 'terrace', 'stair']
+  for (const kind of allKinds) {
+    const sample = structuredClone(villa)
+    sample.rooms[0].kind = kind
+    sample.rooms[0].customFurnished = true
+    sample.items = decomposeDefaultFurniture(sample.rooms[0])
+    assert.ok(sample.items.length >= 2, `房型 ${kind} 应拆解出至少 2 件独立家具`)
+    assert.equal(validateProject(sample), sample)
+  }
 })

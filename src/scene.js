@@ -12,7 +12,7 @@ const plain = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, rou
 
 function buildProceduralItem(item, palette, wood) {
   const [sw, sh, sd] = item.size || [0.9, 0.8, 0.9]
-  const label = `${item.id || ''} ${item.name || ''}`.toLowerCase()
+  const label = `${item.name || item.id || ''}`.toLowerCase()
   const grp = new THREE.Group()
   const matBoucle = new THREE.MeshStandardMaterial({ color: 0xf2ede4, roughness: 0.88 })
   const matTaupe = new THREE.MeshStandardMaterial({ color: 0xcfc4b5, roughness: 0.86 })
@@ -39,7 +39,11 @@ function buildProceduralItem(item, palette, wood) {
     grp.add(m)
   }
 
-  if (/sofa|沙发/.test(label)) {
+  if (/nightstand|床头柜/.test(label)) {
+    box(wood, sw, sh - 0.14, sd, 0, (sh - 0.14) / 2 + 0.10, 0)
+    box(matMarble, sw * 1.02, 0.035, sd * 1.02, 0, sh - 0.02, 0)
+    box(matBrass, 0.08, 0.018, 0.02, 0, sh * 0.62, sd / 2 + 0.012)
+  } else if (/sofa|沙发/.test(label)) {
     box(wood, sw, 0.12, sd * 0.94, 0, 0.06, 0)
     box(matBoucle, sw * 0.96, 0.26, sd * 0.88, 0, 0.25, 0.02)
     box(matBoucle, sw * 0.96, 0.44, sd * 0.24, 0, 0.56, -sd * 0.34)
@@ -82,10 +86,29 @@ function buildProceduralItem(item, palette, wood) {
     sph(matOlive, r * 1.45, 0, sh * 0.78, 0, 1.1, 0.9, 1.05)
     sph(matOlive, r * 1.05, r * 0.6, sh * 0.68, -r * 0.3, 1.0, 0.85, 1.0)
     sph(matOlive, r * 1.0, -r * 0.5, sh * 0.86, r * 0.3, 1.0, 0.85, 1.0)
-  } else if (/wardrobe|cabinet|衣柜|展示柜|柜/.test(label) && sh > 1.2) {
+  } else if (/island|中岛|岛台/.test(label)) {
+    box(wood, sw * 0.96, sh - 0.13, sd * 0.96, 0, (sh - 0.13) / 2 + 0.08, 0)
+    box(matMarble, sw, 0.055, sd, 0, sh - 0.028, 0)
+    box(matBrass, sw * 0.90, 0.08, sd * 0.90, 0, 0.04, 0)
+  } else if (/vanity|台盆|洗手/.test(label)) {
+    box(wood, sw * 0.95, sh * 0.36, sd * 0.92, 0, sh * 0.66, 0)
+    box(matMarble, sw, 0.08, sd, 0, sh * 0.90, 0)
+    cyl(matBrass, Math.min(sw, 0.72) * 0.36, 0.025, 0, sh + 0.56, -sd * 0.44)
+  } else if (/tub|浴缸/.test(label)) {
+    const r = Math.min(sw, sd) * 0.48
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.86, sh, 28), matMarble)
+    m.position.set(0, sh / 2, 0)
+    m.scale.set(sw / (2 * r), 1, sd / (2 * r))
+    grp.add(m)
+    cyl(matBrass, 0.02, sh + 0.28, sw * 0.44, (sh + 0.28) / 2, -sd * 0.25)
+  } else if (/wardrobe|衣柜|高柜|书柜/.test(label) || (/cabinet|柜/.test(label) && sh > 1.2)) {
     box(wood, sw, sh, sd, 0, sh / 2, 0)
     box(matBrass, 0.025, sh * 0.45, 0.02, -0.05, sh * 0.5, sd / 2 + 0.01)
     box(matBrass, 0.025, sh * 0.45, 0.02, 0.05, sh * 0.5, sd / 2 + 0.01)
+  } else if (/nightstand|cabinet|边柜|床头柜|水吧|柜/.test(label)) {
+    box(wood, sw, sh - 0.14, sd, 0, (sh - 0.14) / 2 + 0.10, 0)
+    box(matMarble, sw * 1.02, 0.035, sd * 1.02, 0, sh - 0.02, 0)
+    box(matBrass, 0.08, 0.018, 0.02, 0, sh * 0.62, sd / 2 + 0.012)
   } else if (/tv|电视/.test(label)) {
     box(wood, sw, sh * 0.62, sd, 0, sh * 0.42, 0)
     box(matMarble, sw * 1.01, 0.035, sd * 1.02, 0, sh * 0.75, 0)
@@ -254,8 +277,8 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     onDynamicMesh(obj, data.id)
   }
 
-  // 1. 房间基础意式轻奢布局（支持矩形与 open_hall 等多边形房间）
-  if (data.kind !== 'empty') {
+  // 1. 房间基础意式轻奢布局（当房间开启 customFurnished 时交由独立 project.items 完全接管）
+  if (data.kind !== 'empty' && !data.customFurnished) {
     if (!Array.isArray(data.contour) || data.kind === 'open_hall') {
       furnish(furniture, { ...data, width: w, depth: d }, materials.wood)
     } else {

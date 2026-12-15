@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { roomBounds } from './geometry.js'
 
 // Layout envelopes in metres, measured from the back of each arrangement.
 const envelopes = {
@@ -395,5 +396,115 @@ export function furnish(group, room, wood) {
       mesh.receiveShadow = true
       layout.add(mesh)
     }
+  }
+}
+
+/**
+ * 将指定房间的默认整体程序化软装拆解为一组可单独拖动、缩放、旋转、删除的独立家具件 (project.items)。
+ * 坐标采用房间包围盒局部米制坐标 [lx, 0, lz]，并按房间实际尺寸安全缩放与限位。
+ */
+export function decomposeDefaultFurniture(room, existingIds = new Set()) {
+  if (!room || room.kind === 'empty') return []
+  const b = roomBounds(room)
+  const w = b.width
+  const d = b.depth
+  const span = Math.min(w, d)
+  const s = Math.max(0.55, Math.min(1.0, (span - 0.35) / 3.0))
+  const used = new Set(existingIds)
+  const safeSlug = String(room.id || 'room').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 14) || 'room'
+  const round2 = v => Number(v.toFixed(2))
+  const clampX = (x, halfW = 0.25) => round2(Math.max(Math.min(halfW, w * 0.45), Math.min(w - Math.min(halfW, w * 0.45), x)))
+  const clampZ = (z, halfD = 0.25) => round2(Math.max(Math.min(halfD, d * 0.45), Math.min(d - Math.min(halfD, d * 0.45), z)))
+
+  const make = (key, name, size, lx, lz, yawDeg = 0) => {
+    const sw = round2(Math.min(size[0] * s, Math.max(0.35, w - 0.3)))
+    const sh = round2(Math.min(size[1], Math.max(0.35, (room.height || 2.8) - 0.15)))
+    const sd = round2(Math.min(size[2] * s, Math.max(0.35, d - 0.3)))
+    let idx = 1
+    let id = `it_${safeSlug}_${key}_${idx}`
+    while (used.has(id)) {
+      idx++
+      id = `it_${safeSlug}_${key}_${idx}`
+    }
+    used.add(id)
+    const rotRad = Number(((yawDeg * Math.PI) / 180).toFixed(4))
+    const halfX = (Math.abs(Math.cos(rotRad)) * sw + Math.abs(Math.sin(rotRad)) * sd) * 0.5 + 0.08
+    const halfZ = (Math.abs(Math.sin(rotRad)) * sw + Math.abs(Math.cos(rotRad)) * sd) * 0.5 + 0.08
+    return {
+      id,
+      name,
+      room: room.id,
+      position: [clampX(lx, halfX), 0, clampZ(lz, halfZ)],
+      rotation: [0, rotRad, 0],
+      scale: [1, 1, 1],
+      size: [sw, sh, sd],
+      source: 'procedural'
+    }
+  }
+
+  switch (room.kind) {
+    case 'open_hall':
+      return [
+        make('island', '鱼肚白瀑布中岛台', [0.92, 0.90, 1.80], w * 0.28, d * 0.14, 0),
+        make('wardrobe', '厨房烟熏木高柜', [1.60, 2.25, 0.56], w * 0.18, 0.38, 0),
+        make('dining', '奢石六人餐桌椅组', [2.10, 0.76, 0.98], w * 0.66, d * 0.48, 90),
+        make('cabinet', '东北水吧边柜', [1.65, 0.92, 0.48], w - 0.34, d * 0.16, 90),
+        make('tv', '胡桃木悬浮电视柜', [2.45, 0.48, 0.44], 0.34, d * 0.78, 90),
+        make('coffee', '鱼肚白双拼圆茶几', [1.15, 0.36, 1.05], w * 0.48, d * 0.78, 0),
+        make('sofa', '米白羊羔绒模块化沙发', [2.70, 0.82, 1.00], w * 0.76, d * 0.78, -90),
+        make('lamp', '香槟金球形落地灯', [0.36, 1.68, 0.36], w * 0.80, d * 0.62, 0),
+        make('plant', '橄榄景树石盆栽', [0.85, 1.78, 0.85], w * 0.84, d * 0.92, 0)
+      ]
+    case 'lounge':
+      return [
+        make('sofa', '米白羊羔绒模块化沙发', [2.55, 0.82, 0.98], w * 0.5, d * 0.28, 0),
+        make('coffee', '鱼肚白双拼圆茶几', [1.15, 0.36, 1.02], w * 0.5, d * 0.56, 0),
+        make('tv', '胡桃木悬浮电视柜', [2.30, 0.48, 0.44], w * 0.5, d - 0.34, 180),
+        make('lamp', '香槟金球形落地灯', [0.36, 1.68, 0.36], w * 0.84, d * 0.26, 0),
+        make('plant', '橄榄景树石盆栽', [0.82, 1.68, 0.82], w * 0.16, d * 0.28, 0)
+      ]
+    case 'sleep':
+      return [
+        make('bed', '意式软包双人床', [2.02, 1.08, 2.12], w * 0.5, d * 0.40, 0),
+        make('cabinet', '左侧床头柜', [0.54, 0.52, 0.44], w * 0.5 - 1.32 * s, d * 0.22, 0),
+        make('cabinet', '右侧床头柜', [0.54, 0.52, 0.44], w * 0.5 + 1.32 * s, d * 0.22, 0),
+        make('wardrobe', '高定胡桃木衣柜', [1.85, 2.35, 0.58], w * 0.5, d - 0.36, 180),
+        make('lamp', '香槟金球形落地灯', [0.36, 1.62, 0.36], w * 0.84, d * 0.66, 0)
+      ]
+    case 'work':
+      return [
+        make('desk', '意式胡桃木书桌', [1.78, 0.76, 0.78], w * 0.46, d * 0.38, 0),
+        make('wardrobe', '高定胡桃木书柜', [1.85, 2.25, 0.42], w * 0.5, 0.30, 0),
+        make('sofa', '意式休闲双人沙发', [1.65, 0.80, 0.86], w * 0.62, d * 0.74, 180),
+        make('lamp', '香槟金球形落地灯', [0.36, 1.65, 0.36], w * 0.84, d * 0.36, 0)
+      ]
+    case 'dining':
+      return [
+        make('dining', '奢石六人餐桌椅组', [2.05, 0.76, 0.96], w * 0.5, d * 0.52, 0),
+        make('cabinet', '意式胡桃木餐边柜', [1.55, 0.90, 0.46], w * 0.5, 0.32, 0),
+        make('plant', '橄榄景树石盆栽', [0.82, 1.68, 0.82], w * 0.84, d * 0.24, 0)
+      ]
+    case 'kitchen':
+      return [
+        make('wardrobe', '厨房烟熏木高柜', [2.25, 2.25, 0.58], w * 0.5, 0.36, 0),
+        make('island', '鱼肚白瀑布中岛台', [1.85, 0.90, 0.88], w * 0.5, d * 0.62, 0)
+      ]
+    case 'bath':
+      return [
+        make('vanity', '悬空石材浴室台盆', [1.20, 0.84, 0.52], w * 0.36, 0.34, 0),
+        make('tub', '椭圆独立浴缸', [1.55, 0.58, 0.78], w * 0.62, d * 0.68, 0)
+      ]
+    case 'courtyard':
+    case 'terrace':
+      return [
+        make('coffee', '户外大理石休闲圆桌', [1.12, 0.70, 1.12], w * 0.5, d * 0.52, 0),
+        make('sofa', '户外休闲双人座', [1.65, 0.78, 0.82], w * 0.5, d * 0.22, 0),
+        make('plant', '橄榄景树石盆栽', [0.90, 1.85, 0.90], w * 0.20, d * 0.32, 0)
+      ]
+    default:
+      return [
+        make('cabinet', '端景玄关边柜', [1.25, 0.88, 0.44], w * 0.72, d - 0.34, 180),
+        make('plant', '橄榄景树石盆栽', [0.78, 1.62, 0.78], w * 0.82, d * 0.24, 0)
+      ]
   }
 }

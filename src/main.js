@@ -1,4 +1,5 @@
 import { createEditor } from './editor.js'
+import { decomposeDefaultFurniture } from './furnish.js'
 import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel } from './geometry.js'
 import { generateArchitecturalMep } from './mep.js'
 import { drawPlan } from './plan.js'
@@ -209,7 +210,7 @@ function start({ project, source }) {
     scope = room || ''
     if (room) furnitureRoomId = room
     if (mode === 'plan') {
-      if (tool !== 'edit') tool = room ? 'sheet' : ''
+      if (tool !== 'edit' && tool !== 'furniture') tool = room ? 'sheet' : ''
     } else if (tool !== 'finish' && tool !== 'furniture') tool = ''
     render()
   }
@@ -224,11 +225,17 @@ function start({ project, source }) {
       return notify('请先在平面底图上画出至少 1 个房间，再切回 3D 视图。')
     }
     if (tool === 'edit') editor.reset()
-    if (tool === 'lines') {
+    if (tool === 'lines' || tool === 'furniture') {
       mode = next
       if (mode === 'plan') {
-        room = null
-        if (level == null) level = distinctLevels().includes(1) ? 1 : (distinctLevels()[0] ?? 1)
+        if (tool === 'furniture') {
+          const tr = getRoom(furnitureRoomId)
+          if (tr) level = roomLevel(tr)
+          else if (level == null) level = distinctLevels().includes(1) ? 1 : (distinctLevels()[0] ?? 1)
+        } else {
+          room = null
+          if (level == null) level = distinctLevels().includes(1) ? 1 : (distinctLevels()[0] ?? 1)
+        }
       }
       render()
       return
@@ -248,9 +255,12 @@ function start({ project, source }) {
       mode = 'real'
       scope = room || ''
     } else if (tool === 'furniture') {
-      mode = 'real'
       if (room) furnitureRoomId = room
       else if (!getRoom(furnitureRoomId)) furnitureRoomId = project.rooms[0]?.id || ''
+      if (mode === 'plan') {
+        const tr = getRoom(furnitureRoomId)
+        if (tr) level = roomLevel(tr)
+      }
     } else if (tool === 'lines') {
       room = null
       if (!project.routes.length && project.rooms.length) {
@@ -1067,6 +1077,18 @@ function start({ project, source }) {
     if (!getRoom(furnitureRoomId)) furnitureRoomId = room || project.rooms[0]?.id || ''
     const targetRoom = getRoom(furnitureRoomId)
 
+    const viewTabs = el('div', '', 'tabs categories')
+    const b3d = button('3D 实景摆放', () => { mode = 'real'; render() })
+    const b2d = button('2D 平面拖放', () => {
+      mode = 'plan'
+      if (targetRoom) level = roomLevel(targetRoom)
+      else if (level == null) level = distinctLevels().includes(1) ? 1 : (distinctLevels()[0] ?? 1)
+      render()
+    })
+    pressed(b3d, mode !== 'plan')
+    pressed(b2d, mode === 'plan')
+    viewTabs.append(b3d, b2d)
+
     const roomSel = el('select')
     roomSel.setAttribute('aria-label', '摆放目标房间')
     for (const r of project.rooms) {
@@ -1075,15 +1097,48 @@ function start({ project, source }) {
     roomSel.value = furnitureRoomId
     roomSel.onchange = () => {
       furnitureRoomId = roomSel.value
+      const tr = getRoom(furnitureRoomId)
+      if (mode === 'plan' && tr) level = roomLevel(tr)
       enter(furnitureRoomId)
     }
 
     const focusBtn = button(room === furnitureRoomId ? '返回全屋俯瞰视角' : '进入该房间内部查看', () => {
+      if (mode === 'plan') mode = 'real'
       enter(room === furnitureRoomId ? null : furnitureRoomId)
     }, 'muted full')
 
-    panel.append(el('h3', '目标空间'), roomSel, focusBtn)
+    panel.append(el('h3', '摆放视图与目标空间'), viewTabs, roomSel, focusBtn)
     if (!targetRoom) return
+
+    // 默认程序化家具一键转独立可编辑件（支持单独拖动、缩放、旋转、删除，同步 3D/2D/Blender）
+    if (targetRoom.kind !== 'empty') {
+      const convBox = el('section', '', 'detail edit-form')
+      if (!targetRoom.customFurnished) {
+        convBox.append(
+          el('small', '当前房间使用默认整体软装；一键拆解后，床/沙发/餐桌/茶几/电视柜/岛台等每一件都可在 3D 或 2D 平面上单独拖移、缩放、旋转或删除：'),
+          button('将当前房间默认家具转为独立可编辑件', () => {
+            project.version = 2
+            const existingIds = new Set(project.items.map(it => it.id))
+            const parts = decomposeDefaultFurniture(targetRoom, existingIds)
+            if (!parts.length) return notify('当前房间暂无可拆解的默认家具。')
+            project.items.push(...parts)
+            targetRoom.customFurnished = true
+            notify(`已将「${targetRoom.name}」默认家具转为 ${parts.length} 件独立可编辑家具，支持 3D/2D 直接拖动与调大小！`)
+            rebuildSceneNow()
+          }, 'primary')
+        )
+      } else {
+        convBox.append(
+          el('small', '当前房间已切换为「独立家具接管」模式（默认整体软装已隐藏，所有家具均可在下方或画面中逐件调整）。'),
+          button('恢复该房间默认自动软装', () => {
+            delete targetRoom.customFurnished
+            notify(`已恢复「${targetRoom.name}」的默认自动软装（已添加的独立家具保留在下方，可按需删减）。`)
+            rebuildSceneNow()
+          }, 'muted full')
+        )
+      }
+      panel.append(convBox)
+    }
 
     const b = roomBounds(targetRoom)
     const addItemToRoom = (preset, assetFile = '') => {
@@ -1232,6 +1287,10 @@ function start({ project, source }) {
         notify('已移除「' + item.name + '」。')
         rebuildSceneNow()
       }, 'mini'))
+      const syncItemCanvas = () => {
+        scene?.updateItemTransform(item)
+        if (mode === 'plan') drawPlanForCurrentState()
+      }
       const nums = el('div', '', 'item-nums')
       const mkNum = (label, val, step, min, max, onChg) => {
         const wrap = el('label', label)
@@ -1245,18 +1304,23 @@ function start({ project, source }) {
           const n = Number(inp.value)
           if (!Number.isFinite(n)) return
           onChg(n)
-          scene?.updateItemTransform(item)
+          syncItemCanvas()
         }
         wrap.append(inp)
         return wrap
       }
       const rotDeg = Math.round(((item.rotation?.[1] || 0) * 180) / Math.PI)
       const scl = Number((item.scale?.[0] || 1).toFixed(2))
+      const baseSize = item.size || [1, 0.8, 1]
+      const dimNote = el('small', `当前占地：${(baseSize[0] * scl).toFixed(2)}m × ${(baseSize[2] * scl).toFixed(2)}m · 高 ${(baseSize[1] * scl).toFixed(2)}m`)
       nums.append(
         mkNum('X(m)', item.position[0], 0.1, 0.1, b.width, v => { item.position[0] = Number(v.toFixed(2)) }),
         mkNum('Z(m)', item.position[2], 0.1, 0.1, b.depth, v => { item.position[2] = Number(v.toFixed(2)) }),
         mkNum('旋转°', rotDeg, 15, -360, 360, v => { item.rotation = [0, Number(((v * Math.PI) / 180).toFixed(4)), 0] }),
-        mkNum('缩放', scl, 0.1, 0.2, 4, v => { item.scale = [v, v, v] })
+        mkNum('缩放', scl, 0.1, 0.2, 4, v => {
+          item.scale = [v, v, v]
+          dimNote.textContent = `当前占地：${(baseSize[0] * v).toFixed(2)}m × ${(baseSize[2] * v).toFixed(2)}m · 高 ${(baseSize[1] * v).toFixed(2)}m`
+        })
       )
       const sliders = el('div', '', 'edit-form')
       const mkSlider = (label, val, min, max, step, unit, onSlide) => {
@@ -1271,13 +1335,16 @@ function start({ project, source }) {
           const n = Number(r.value)
           lbl.textContent = `${label}：${n}${unit}`
           onSlide(n)
-          scene?.updateItemTransform(item)
+          syncItemCanvas()
         }
         sliders.append(lbl, r)
       }
-      mkSlider('整体大小缩放', scl, 0.3, 2.5, 0.05, '×', v => { item.scale = [v, v, v] })
+      mkSlider('整体大小缩放', scl, 0.3, 2.5, 0.05, '×', v => {
+        item.scale = [v, v, v]
+        dimNote.textContent = `当前占地：${(baseSize[0] * v).toFixed(2)}m × ${(baseSize[2] * v).toFixed(2)}m · 高 ${(baseSize[1] * v).toFixed(2)}m`
+      })
       mkSlider('水平朝向旋转', rotDeg, 0, 360, 5, '°', v => { item.rotation = [0, Number(((v * Math.PI) / 180).toFixed(4)), 0] })
-      card.append(head, nums, sliders)
+      card.append(head, dimNote, nums, sliders)
       panel.append(card)
     }
 
@@ -1467,6 +1534,42 @@ function start({ project, source }) {
     panel.append(button('进入 3D 实景', () => switchMode('real'), 'primary'))
   }
 
+  function drawPlanForCurrentState() {
+    const levels = distinctLevels()
+    const planLevel = levels.length > 1 ? (level ?? levels[0]) : null
+    $('#levels').value = planLevel == null ? '' : String(planLevel)
+    const mepOverlay = tool === 'lines'
+      ? {
+          kind: mepKind,
+          roomId: mepRoomId || null,
+          routeId: (route && route !== '__all__' && !route.startsWith('__kind__:')) ? route : null
+        }
+      : null
+    const furnitureOverlay = {
+      interactive: tool === 'furniture',
+      activeRoomId: tool === 'furniture' ? furnitureRoomId : null,
+      onMoveItem: (itemId, lx, lz) => {
+        const it = (project.items || []).find(x => x.id === itemId)
+        if (!it) return
+        it.position[0] = lx
+        it.position[2] = lz
+        furnitureRoomId = it.room
+        scene?.updateItemTransform(it)
+        notify(`已在 2D 平面移动「${it.name}」至 X=${lx}m, Z=${lz}m（点下方保存即可写入项目）。`)
+        if (tool === 'furniture') render()
+      },
+      onSelectItem: (_itemId, rmId) => {
+        if (rmId && rmId !== furnitureRoomId) {
+          furnitureRoomId = rmId
+          room = rmId
+          if (tool === 'furniture') render()
+        }
+      }
+    }
+    const selRoom = tool === 'lines' ? (mepRoomId || null) : tool === 'furniture' ? (furnitureRoomId || room) : room
+    drawPlan($('#plan'), project, enter, selRoom, tool === 'edit' ? editor.getPlanState() : null, planLevel, mepOverlay, furnitureOverlay)
+  }
+
   function render() {
     const planar = mode === 'plan'
     const less = motion.matches || reduced
@@ -1496,6 +1599,8 @@ function start({ project, source }) {
     $('.work').classList.toggle('open', !!tool)
     $('aside').inert = !tool
     $('#hint').textContent = tool === 'edit' ? '编辑模式：点选/拖角点 · 校准底图 · 画房间加门窗' :
+      tool === 'furniture' && planar ? '2D 家具布置：按住家具直接拖移位置 · 右侧滑块实时改尺寸与旋转' :
+      tool === 'furniture' ? '3D 家具布置：在画面直接按住家具拖移 · 或切至 2D 平面精准摆放' :
       planar ? '点房间查看尺寸和图纸' : room ? '拖动环视 · 滚轮变焦 · Esc 返回' :
       route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · 拖动旋转 · 滚轮缩放'
     $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
@@ -1516,17 +1621,7 @@ function start({ project, source }) {
       if (focused?.[key]) panel.querySelector('[data-' + key + '="' + focused[key] + '"]')?.focus({ preventScroll: true })
     }
     if (planar) {
-      const levels = distinctLevels()
-      const planLevel = levels.length > 1 ? (level ?? levels[0]) : null
-      $('#levels').value = planLevel == null ? '' : String(planLevel)
-      const mepOverlay = tool === 'lines'
-        ? {
-            kind: mepKind,
-            roomId: mepRoomId || null,
-            routeId: (route && route !== '__all__' && !route.startsWith('__kind__:')) ? route : null
-          }
-        : null
-      drawPlan($('#plan'), project, enter, tool === 'lines' ? (mepRoomId || null) : room, tool === 'edit' ? editor.getPlanState() : null, planLevel, mepOverlay)
+      drawPlanForCurrentState()
       return
     }
     if (!canRender) return switchMode('plan')
