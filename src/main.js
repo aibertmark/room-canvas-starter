@@ -178,7 +178,7 @@ function start({ project, source }) {
     const tip = $('#walk-hud-tip')
     if (tip) {
       tip.textContent = curRoom
-        ? '拖动环视 · 步入邻区自动切换 · F/C 跨层'
+        ? '点地板脚步走过去 · 点门洞徽章跨区/跨层 · 拖动环视'
         : '点房间或上方按钮进室内 · 拖动旋转'
     }
     const levels = distinctLevels()
@@ -2625,7 +2625,7 @@ function start({ project, source }) {
     $('#hint').textContent = tool === 'edit' ? '编辑模式：点选/拖角点 · 校准底图 · 画房间加门窗' :
       tool === 'furniture' && planar ? '2D 家具布置：按住家具拖移 · 滚轮缩放画布 · 右侧调 W/D/H 与旋转' :
       tool === 'furniture' ? '3D 家具布置：按住家具拖移 · R 键旋转 90° · Delete 删除 · WASD 走动' :
-      planar ? '点房间查看尺寸和图纸 · 滚轮缩放 · 拖动空白平移' : room ? 'WASD 跨区漫游 · Q/E 调视高 · F/C 跨楼层 · [/] 切区域 · Esc 返回' :
+      planar ? '点房间查看尺寸和图纸 · 滚轮缩放 · 拖动空白平移' : room ? '点地板脚步步进 · 点门洞脚印跨区/跨层 · 拖动环视 · WASD 漫游 · Esc 返回' :
       route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · WASD 平移 · Q/E 缩放 · F/C 切楼层 · 拖动旋转'
     $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
       tool === 'calibrate' ? '测绘尺寸联动校正' :

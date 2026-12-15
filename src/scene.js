@@ -168,6 +168,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   }
   const floor = new THREE.Mesh(floorGeo, materials.floor)
   floor.rotation.x = -Math.PI / 2
+  floor.userData.rcFloorRoomId = data.id
   root.add(floor)
 
   const ceiling = new THREE.Mesh(new THREE.ShapeGeometry(ceilShape), palette.trim)
@@ -371,7 +372,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       mesh.material = grey ? (mesh === floor ? palette.slab : mesh.userData.isGlass ? palette.glassGrey : palette.clay) : material
     }
   }
-  return { data, bounds, elev, level, root, materials, wallMaterials, meshes, marker, center, section, shade }
+  return { data, bounds, elev, level, root, floor, materials, wallMaterials, meshes, marker, center, section, shade }
 }
 
 function makeRoute(route, radius) {
@@ -421,6 +422,86 @@ function fit(rooms) {
   const size = bounds.getSize(new THREE.Vector3())
   if (size.y <= 4.5) center.y = minY + 0.58
   return { center, size, minY, extent: Math.max(size.length(), 2) }
+}
+
+function createFootstepTexture() {
+  const c = document.createElement('canvas')
+  c.width = 256
+  c.height = 256
+  const ctx = c.getContext('2d')
+  ctx.clearRect(0, 0, 256, 256)
+  // 外圈柔光底盘（Matterport / 贝壳看房风格）
+  const grad = ctx.createRadialGradient(128, 128, 22, 128, 128, 118)
+  grad.addColorStop(0, 'rgba(255,255,255,0.42)')
+  grad.addColorStop(0.7, 'rgba(50,92,80,0.20)')
+  grad.addColorStop(1, 'rgba(50,92,80,0)')
+  ctx.fillStyle = grad
+  ctx.beginPath()
+  ctx.arc(128, 128, 118, 0, Math.PI * 2)
+  ctx.fill()
+  // 双层高对比环形外框（浅色/深色地板都清晰可见）
+  ctx.lineWidth = 10
+  ctx.strokeStyle = 'rgba(255,255,255,0.92)'
+  ctx.beginPath()
+  ctx.arc(128, 128, 96, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.lineWidth = 4.5
+  ctx.strokeStyle = 'rgba(42,102,86,0.95)'
+  ctx.beginPath()
+  ctx.arc(128, 128, 96, 0, Math.PI * 2)
+  ctx.stroke()
+  // 中心一前一后双脚印（脚尖朝画布上方 = 3D 行进方向）
+  const drawFoot = (cx, cy, tilt) => {
+    ctx.save()
+    ctx.translate(cx, cy)
+    ctx.rotate(tilt)
+    ctx.fillStyle = '#ffffff'
+    ctx.strokeStyle = '#245849'
+    ctx.lineWidth = 3.5
+    // 前脚掌
+    ctx.beginPath()
+    ctx.ellipse(0, -14, 15, 22, 0, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+    // 后脚跟
+    ctx.beginPath()
+    ctx.ellipse(0, 22, 11, 13, 0, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+  }
+  drawFoot(102, 138, -0.08)
+  drawFoot(154, 118, 0.08)
+  const tex = new THREE.CanvasTexture(c)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}
+
+function createRippleTexture() {
+  const c = document.createElement('canvas')
+  c.width = 256
+  c.height = 256
+  const ctx = c.getContext('2d')
+  ctx.clearRect(0, 0, 256, 256)
+  ctx.lineWidth = 12
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)'
+  ctx.beginPath()
+  ctx.arc(128, 128, 102, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.lineWidth = 5
+  ctx.strokeStyle = 'rgba(50,92,80,0.95)'
+  ctx.beginPath()
+  ctx.arc(128, 128, 102, 0, Math.PI * 2)
+  ctx.stroke()
+  const tex = new THREE.CanvasTexture(c)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}
+
+const footSvg = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><ellipse cx="9" cy="9.5" rx="2.6" ry="4.1" transform="rotate(-10 9 9.5)"/><circle cx="9.6" cy="16" r="2.1"/><ellipse cx="15.2" cy="7.5" rx="2.6" ry="4.1" transform="rotate(10 15.2 7.5)"/><circle cx="14.6" cy="14" r="2.1"/></svg>'
+
+function formatLvTag(lv) {
+  return lv < 0 ? `B${Math.abs(lv)}` : `${lv}F`
 }
 
 export function createScene(host, project, {
@@ -594,24 +675,64 @@ export function createScene(host, project, {
     }
     return null
   }
-  function startGlideTo(nextRoom, toX, toY, toZ, reason) {
+  function startGlideTo(nextRoom, toX, toY, toZ, reason, { toYaw = null, duration = 380, silent = false } = {}) {
     const instant = state.reduced
+    const changedRoom = active !== nextRoom
     active = target = nextRoom
     travel = 1
     movement = null
+    let yawDelta = 0
+    if (typeof toYaw === 'number' && Number.isFinite(toYaw)) {
+      yawDelta = Math.atan2(Math.sin(toYaw - interior.yaw), Math.cos(toYaw - interior.yaw))
+    }
     if (instant) {
       interior.eyeX = toX
       interior.eyeY = toY
       interior.eyeZ = toZ
+      if (yawDelta) interior.yaw += yawDelta
       glide = null
     } else {
       glide = {
         fromX: interior.eyeX, fromY: interior.eyeY, fromZ: interior.eyeZ,
-        toX, toY, toZ, start: performance.now(), duration: 360
+        toX, toY, toZ,
+        fromYaw: interior.yaw, yawDelta,
+        start: performance.now(), duration
       }
     }
-    onRoomCross?.(nextRoom.data.id, reason)
+    if (changedRoom) rebuildPortals(nextRoom)
+    if (!silent && (changedRoom || reason === 'floor-up' || reason === 'floor-down' || reason === 'step')) {
+      onRoomCross?.(nextRoom.data.id, reason)
+    }
     redraw()
+  }
+  function walkIntoRoom(nextRoom, reason = 'walk') {
+    if (!nextRoom || nextRoom === active) return
+    const cur = active
+    const poly = roomContours.get(nextRoom.data.id)
+    const b = nextRoom.bounds
+    let toX = nextRoom.center.x, toZ = nextRoom.center.z
+    if (cur && cur.level === nextRoom.level) {
+      // 从当前房间跨入邻区时，落在邻区靠门槛一侧偏内 1.1m 处，并自然朝向邻区中心
+      const dx = nextRoom.center.x - cur.center.x
+      const dz = nextRoom.center.z - cur.center.z
+      const d = Math.max(0.01, Math.hypot(dx, dz))
+      const entryX = clamp(cur.center.x + (dx / d) * Math.min(d * 0.62, d), b.x + Math.min(0.85, b.width * 0.35), b.maxX - Math.min(0.85, b.width * 0.35))
+      const entryZ = clamp(cur.center.z + (dz / d) * Math.min(d * 0.62, d), b.z + Math.min(0.85, b.depth * 0.35), b.maxZ - Math.min(0.85, b.depth * 0.35))
+      if (!poly || poly.length < 3 || pointInPolygon(entryX, entryZ, poly)) {
+        toX = entryX
+        toZ = entryZ
+      }
+    } else {
+      const base = roomBaseEye(nextRoom)
+      toX = base.x
+      toZ = base.z
+    }
+    const toY = nextRoom.elev + Math.min(1.55, nextRoom.data.height * 0.58)
+    const lookDx = nextRoom.center.x - toX
+    const lookDz = nextRoom.center.z - toZ
+    const toYaw = Math.hypot(lookDx, lookDz) > 0.25 ? Math.atan2(-lookDx, -lookDz) : 0
+    const dist = Math.hypot(toX - interior.eyeX, toZ - interior.eyeZ)
+    startGlideTo(nextRoom, toX, toY, toZ, reason, { toYaw, duration: clamp(dist * 95 + 240, 320, 560) })
   }
   function stepFloor(delta) {
     if (disposed || !delta) return false
@@ -684,6 +805,188 @@ export function createScene(host, project, {
   const selHelper = new THREE.BoxHelper(new THREE.Object3D(), 0xc15f35)
   selHelper.visible = false
   scene.add(selHelper)
+
+  // 3D 虚拟漫游地板脚印光圈 + 点击涟漪 + 空间门洞/跨层热点
+  const footTex = createFootstepTexture()
+  const footMat = new THREE.MeshBasicMaterial({ map: footTex, transparent: true, opacity: 0.94, depthWrite: false, side: THREE.DoubleSide })
+  const footMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.64, 0.64), footMat)
+  footMesh.rotation.x = -Math.PI / 2
+  footMesh.renderOrder = 40
+  const footGroup = new THREE.Group()
+  footGroup.add(footMesh)
+  footGroup.visible = false
+  scene.add(footGroup)
+
+  const rippleTex = createRippleTexture()
+  const rippleMat = new THREE.MeshBasicMaterial({ map: rippleTex, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide })
+  const rippleMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.62), rippleMat)
+  rippleMesh.rotation.x = -Math.PI / 2
+  rippleMesh.renderOrder = 41
+  rippleMesh.visible = false
+  scene.add(rippleMesh)
+  let rippleAnim = null
+  let hoverWalk = null
+
+  const walkTip = document.createElement('div')
+  walkTip.className = 'walk-floor-tip'
+  walkTip.hidden = true
+  host.append(walkTip)
+
+  const portalLayer = document.createElement('div')
+  portalLayer.className = 'walk-portals'
+  host.append(portalLayer)
+  let activePortals = []
+  let portalForRoomId = null
+
+  function computeThresholdPoint(fromRm, toRm) {
+    const fb = fromRm.bounds
+    const walls = roomWalls(fromRm.data)
+    let bestDoor = null
+    let bestDoorDist = Infinity
+    for (const o of fromRm.data.openings || []) {
+      if (o.kind !== 'door' && o.kind !== 'arch') continue
+      const w = walls[o.wall]
+      if (!w) continue
+      const um = o.offset + o.width / 2
+      const wx = w.a[0] + w.dir[0] * um + w.inward[0] * 0.36
+      const wz = w.a[1] + w.dir[1] * um + w.inward[1] * 0.36
+      const d = Math.hypot(wx - toRm.center.x, wz - toRm.center.z)
+      if (d < bestDoorDist) {
+        bestDoorDist = d
+        bestDoor = [wx, wz]
+      }
+    }
+    const centerDist = Math.hypot(fromRm.center.x - toRm.center.x, fromRm.center.z - toRm.center.z)
+    if (bestDoor && bestDoorDist < centerDist * 0.92) {
+      return new THREE.Vector3(bestDoor[0], fromRm.elev + 0.14, bestDoor[1])
+    }
+    // 沿两房间中心连线，落在当前房间靠近对方边界内侧 0.42m 处
+    const padX = Math.min(0.42, fb.width * 0.28)
+    const padZ = Math.min(0.42, fb.depth * 0.28)
+    const dx = toRm.center.x - fromRm.center.x
+    const dz = toRm.center.z - fromRm.center.z
+    let tx = fromRm.center.x, tz = fromRm.center.z
+    let tBest = 1
+    if (Math.abs(dx) > 1e-4) {
+      const boundX = dx > 0 ? fb.maxX - padX : fb.x + padX
+      tBest = Math.min(tBest, Math.max(0.15, (boundX - fromRm.center.x) / dx))
+    }
+    if (Math.abs(dz) > 1e-4) {
+      const boundZ = dz > 0 ? fb.maxZ - padZ : fb.z + padZ
+      tBest = Math.min(tBest, Math.max(0.15, (boundZ - fromRm.center.z) / dz))
+    }
+    tx = fromRm.center.x + dx * tBest
+    tz = fromRm.center.z + dz * tBest
+    const poly = roomContours.get(fromRm.data.id)
+    if (poly && poly.length >= 3 && !pointInPolygon(tx, tz, poly)) {
+      for (const s of [0.75, 0.5, 0.25]) {
+        const cx = lerp(fromRm.center.x, tx, s), cz = lerp(fromRm.center.z, tz, s)
+        if (pointInPolygon(cx, cz, poly)) { tx = cx; tz = cz; break }
+      }
+    }
+    return new THREE.Vector3(tx, fromRm.elev + 0.14, tz)
+  }
+
+  function rebuildPortals(rm) {
+    portalLayer.replaceChildren()
+    activePortals = []
+    portalForRoomId = rm?.data?.id || null
+    if (!rm) return
+    const edgeGap = (a, b) => {
+      const gx = Math.max(0, a.bounds.x - b.bounds.maxX, b.bounds.x - a.bounds.maxX)
+      const gz = Math.max(0, a.bounds.z - b.bounds.maxZ, b.bounds.z - a.bounds.maxZ)
+      return Math.hypot(gx, gz)
+    }
+    // 1. 同楼层相邻区域（最多 5 个，优先紧邻房间）
+    const peers = rooms
+      .filter(r => r !== rm && r.level === rm.level)
+      .sort((a, b) => edgeGap(rm, a) - edgeGap(rm, b) || a.center.distanceTo(rm.center) - b.center.distanceTo(rm.center))
+      .slice(0, 5)
+    for (const peer of peers) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'walk-portal'
+      btn.dataset.portalRoom = peer.data.id
+      btn.innerHTML = `<i class="wp-ring">${footSvg}</i>`
+      const lbl = document.createElement('span')
+      lbl.textContent = peer.data.name
+      btn.append(lbl)
+      listen(btn, 'pointerdown', e => e.stopPropagation())
+      listen(btn, 'click', e => {
+        e.stopPropagation()
+        btn.blur()
+        walkIntoRoom(peer, 'walk')
+      })
+      portalLayer.append(btn)
+      activePortals.push({ el: btn, pos: computeThresholdPoint(rm, peer), kind: 'room', roomId: peer.data.id })
+    }
+    // 2. 跨楼层步进热点（上楼 / 下楼）
+    const lvIdx = allLevels.indexOf(rm.level)
+    const stairZ = rm.bounds.z + Math.min(rm.bounds.depth * 0.34, Math.max(0.55, rm.bounds.depth - 0.55))
+    const stairX = rm.center.x
+    if (lvIdx >= 0 && lvIdx + 1 < allLevels.length) {
+      const upLv = allLevels[lvIdx + 1]
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'walk-portal floor'
+      btn.dataset.portalFloor = 'up'
+      btn.innerHTML = `<i class="wp-ring">▲</i><span>上至 ${formatLvTag(upLv)}</span>`
+      listen(btn, 'pointerdown', e => e.stopPropagation())
+      listen(btn, 'click', e => { e.stopPropagation(); btn.blur(); stepFloor(1) })
+      portalLayer.append(btn)
+      activePortals.push({
+        el: btn,
+        pos: new THREE.Vector3(clamp(stairX + 0.55, rm.bounds.x + 0.4, rm.bounds.maxX - 0.4), rm.elev + 0.42, stairZ),
+        kind: 'floor-up'
+      })
+    }
+    if (lvIdx > 0) {
+      const dnLv = allLevels[lvIdx - 1]
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'walk-portal floor'
+      btn.dataset.portalFloor = 'down'
+      btn.innerHTML = `<i class="wp-ring">▼</i><span>下至 ${formatLvTag(dnLv)}</span>`
+      listen(btn, 'pointerdown', e => e.stopPropagation())
+      listen(btn, 'click', e => { e.stopPropagation(); btn.blur(); stepFloor(-1) })
+      portalLayer.append(btn)
+      activePortals.push({
+        el: btn,
+        pos: new THREE.Vector3(clamp(stairX - 0.55, rm.bounds.x + 0.4, rm.bounds.maxX - 0.4), rm.elev + 0.24, stairZ),
+        kind: 'floor-down'
+      })
+    }
+  }
+
+  function clearFloorHover() {
+    if (hoverWalk || footGroup.visible || !walkTip.hidden) {
+      hoverWalk = null
+      footGroup.visible = false
+      walkTip.hidden = true
+      if (!pointers.size && !draggingItem) canvas.style.cursor = 'grab'
+      redraw()
+    }
+  }
+
+  function raycastFloorTarget(e) {
+    if (!active || travel < 0.85 || movement || state.dragItems || state.route) return null
+    setRayFromEvent(e)
+    const hitsAll = ray.intersectObjects(buildings, true)
+    for (const hit of hitsAll) {
+      const obj = hit.object
+      if (!obj.visible || obj.userData.isGlass) continue
+      const floorRmId = obj.userData.rcFloorRoomId || hits.get(obj)
+      const rm = floorRmId ? lookup.get(floorRmId) : null
+      if (!rm) return null
+      // 命中地板或地板上厚度 <= 8cm 的地毯/薄垫，才视为可行走地面；命中墙体/沙发/桌柜则停止
+      const isWalkable = Boolean(obj.userData.rcFloorRoomId) || (hit.point.y >= rm.elev - 0.03 && hit.point.y <= rm.elev + 0.08)
+      if (!isWalkable) return null
+      const dist = Math.hypot(hit.point.x - interior.eyeX, hit.point.z - interior.eyeZ)
+      if (dist < 0.35 || dist > 24) return null
+      return { point: hit.point, room: rm, dist }
+    }
+    return null
+  }
   function highlightItem(itemId) {
     selectedItemId = itemId || null
     const entry = selectedItemId ? itemHolders.get(selectedItemId) : null
@@ -719,6 +1022,8 @@ export function createScene(host, project, {
       const base = roomBaseEye(next)
       Object.assign(interior, { yaw: 0, tilt: 0.2, zoom: 1, eyeX: base.x, eyeY: base.y, eyeZ: base.z, field: idealField(next) })
     }
+    rebuildPortals(active)
+    clearFloorHover()
     if (!next) { orbit.panX = 0; orbit.panZ = 0 }
   }
 
@@ -887,7 +1192,24 @@ export function createScene(host, project, {
       interior.eyeX = lerp(glide.fromX, glide.toX, t)
       interior.eyeY = lerp(glide.fromY, glide.toY, t)
       interior.eyeZ = lerp(glide.fromZ, glide.toZ, t)
+      if (glide.yawDelta) interior.yaw = glide.fromYaw + glide.yawDelta * t
       if (t >= 1) glide = null
+    }
+    if (rippleAnim) {
+      const rt = (now - rippleAnim.start) / rippleAnim.duration
+      if (rt >= 1) {
+        rippleAnim = null
+        rippleMesh.visible = false
+      } else {
+        rippleMesh.visible = true
+        const sc = 0.55 + rt * 1.45
+        rippleMesh.scale.set(sc, sc, 1)
+        rippleMat.opacity = (1 - rt) * 0.88
+      }
+    }
+    if (footGroup.visible && hoverWalk && !state.reduced) {
+      const pulse = 1 + 0.045 * Math.sin(now * 0.0065)
+      footGroup.scale.set(pulse, 1, pulse)
     }
     if (heldWalk.size && !movement && !glide) {
       const dt = Math.min(0.05, lastWalkTime ? Math.max(0.004, (now - lastWalkTime) / 1000) : 0.016)
@@ -907,6 +1229,7 @@ export function createScene(host, project, {
         if (crossed && crossed !== active) {
           active = target = crossed
           interior.eyeY = clamp(interior.eyeY, crossed.elev + 0.35, crossed.elev + crossed.data.height - 0.18)
+          rebuildPortals(crossed)
           onRoomCross?.(crossed.data.id, 'walk')
         }
         const minY = active.elev + 0.35
@@ -963,9 +1286,38 @@ export function createScene(host, project, {
       room.marker.hidden = hidden
       room.marker.style.display = hidden ? 'none' : ''
     }
+    const showPortals = Boolean(active && travel > 0.85 && !state.route && !state.dragItems)
+    if (showPortals && portalForRoomId !== active.data.id) rebuildPortals(active)
+    const placedPortals = []
+    for (const p of activePortals) {
+      if (!showPortals) {
+        p.el.hidden = true
+        p.el.style.display = 'none'
+        continue
+      }
+      const proj = p.pos.clone().project(camera)
+      const inFront = proj.z >= -1 && proj.z <= 1
+      const inFrame = Math.abs(proj.x) <= 0.93 && Math.abs(proj.y) <= 0.9
+      if (!inFront || !inFrame) {
+        p.el.hidden = true
+        p.el.style.display = 'none'
+        continue
+      }
+      let sx = (proj.x + 1) * width / 2
+      let sy = (1 - proj.y) * height / 2
+      for (const prev of placedPortals) {
+        if (Math.abs(sx - prev.x) < 118 && Math.abs(sy - prev.y) < 34) sy = prev.y - 36
+      }
+      sy = clamp(sy, 44, height - 34)
+      placedPortals.push({ x: sx, y: sy })
+      p.el.style.left = sx + 'px'
+      p.el.style.top = sy + 'px'
+      p.el.hidden = false
+      p.el.style.display = ''
+    }
     renderer.render(scene, camera)
     const fieldSettling = Boolean(active && travel >= 0.98 && Math.abs(interior.field - idealField(active) / interior.zoom) > 0.002)
-    if (blending || movement || relight || glide || heldWalk.size || fieldSettling) redraw()
+    if (blending || movement || relight || glide || rippleAnim || heldWalk.size || fieldSettling) redraw()
   }
 
   function tick(now) {
@@ -987,7 +1339,23 @@ export function createScene(host, project, {
   const ray = new THREE.Raycaster()
   const buildings = rooms.map(room => room.root)
   function pick(event) {
-    if (active || movement) return
+    if (movement) return
+    if (active && travel > 0.85 && !state.dragItems && !state.route) {
+      const targetHit = raycastFloorTarget(event)
+      if (targetHit) {
+        const { point, room: rm, dist } = targetHit
+        const toY = rm.elev + Math.min(1.55, rm.data.height * 0.58)
+        rippleMesh.position.set(point.x, rm.elev + 0.022, point.z)
+        rippleAnim = { start: performance.now(), duration: 420 }
+        const changed = rm !== active
+        startGlideTo(rm, point.x, toY, point.z, changed ? 'walk' : 'move', {
+          duration: clamp(dist * 105 + 160, 260, 620),
+          silent: !changed
+        })
+      }
+      return
+    }
+    if (active) return
     const b = canvas.getBoundingClientRect()
     ray.setFromCamera(new THREE.Vector2(
       2 * (event.clientX - b.left) / b.width - 1,
@@ -1079,7 +1447,34 @@ export function createScene(host, project, {
       return
     }
     const p = pointers.get(e.pointerId)
-    if (!p || movement) return
+    if (!p) {
+      // 悬停地板时投影 3D 脚印光圈与目的地提示（类似贝壳 VR / Matterport 漫游）
+      const floorHit = raycastFloorTarget(e)
+      if (floorHit) {
+        hoverWalk = floorHit
+        const { point, room: rm } = floorHit
+        footGroup.position.set(point.x, rm.elev + 0.018, point.z)
+        footGroup.rotation.y = Math.atan2(-(point.x - interior.eyeX), -(point.z - interior.eyeZ))
+        footMat.color.setHex(rm !== active ? 0xffe4ad : 0xffffff)
+        footGroup.visible = true
+        canvas.style.cursor = 'pointer'
+        const hb = host.getBoundingClientRect()
+        walkTip.innerHTML = footSvg
+        const tSpan = document.createElement('span')
+        tSpan.textContent = rm !== active ? `点击步入 · ${rm.data.name}` : '点击走到这里'
+        walkTip.append(tSpan)
+        walkTip.classList.toggle('cross', rm !== active)
+        walkTip.style.left = clamp(e.clientX - hb.left, 64, Math.max(64, width - 64)) + 'px'
+        walkTip.style.top = Math.max(24, e.clientY - hb.top - 22) + 'px'
+        walkTip.hidden = false
+        redraw()
+      } else {
+        clearFloorHover()
+      }
+      return
+    }
+    if (movement) return
+    clearFloorHover()
     const gap = pointers.size === 2 ? spacing() : 0
     const dx = e.clientX - p.x
     const dy = e.clientY - p.y
@@ -1089,6 +1484,7 @@ export function createScene(host, project, {
     if (gap > 1) zoom(spacing() / gap)
     else if (pointers.size === 1 && p.movement > 4) rotate(dx * 0.006, dy * 0.006)
   })
+  listen(canvas, 'pointerleave', clearFloorHover)
   function release(e) {
     if (draggingItem && draggingItem.pointerId === e.pointerId) {
       const { entry } = draggingItem
@@ -1189,6 +1585,10 @@ export function createScene(host, project, {
       room.shade(false)
       room.marker.remove()
     }
+    walkTip.remove()
+    portalLayer.remove()
+    footTex.dispose()
+    rippleTex.dispose()
     const geometries = new Set()
     const materials = new Set(Object.values(palette))
     const shared = new Set(rooms.flatMap(room => Object.values(room.materials)))
@@ -1264,6 +1664,8 @@ export function createScene(host, project, {
     interior.yaw = Math.atan2(-dx, -dz)
     interior.tilt = clamp(Math.atan2(-dy, Math.max(0.05, Math.hypot(dx, dz))), -0.62, 0.65)
     interior.zoom = 1
+    rebuildPortals(hostRoom)
+    clearFloorHover()
     redraw()
     return hostRoom.data.id
   }

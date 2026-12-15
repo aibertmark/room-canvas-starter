@@ -220,6 +220,17 @@ details.fold>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--t
 .walk-hud-foot small{font-size:10.5px;color:var(--muted);text-align:center;margin:0;white-space:normal;line-height:1.3}
 .walk-hud-pill{position:absolute;left:14px;bottom:14px;z-index:11;min-height:32px;padding:4px 12px;border-radius:99px;background:#fffffff2;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--rule);box-shadow:0 3px 12px #0e25151a;font-size:12.5px;font-weight:600;color:var(--green)}
 .walk-hud-pill:hover{background:var(--green);color:#fff}
+.walk-floor-tip{position:absolute;z-index:9;transform:translate(-50%,-100%);pointer-events:none;display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:99px;background:#1d2b26e0;color:#fff;font-size:12px;font-weight:600;white-space:nowrap;box-shadow:0 3px 10px #0003}
+.walk-floor-tip.cross{background:#325c50f0;box-shadow:0 3px 14px #1b433655}
+.walk-portals{position:absolute;inset:0;pointer-events:none;z-index:8;overflow:hidden}
+.walk-portal{position:absolute;transform:translate(-50%,-50%);pointer-events:auto;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:3px 11px 3px 4px;border-radius:99px;background:#ffffffeb;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1.5px solid #325c5088;box-shadow:0 4px 16px #0e251526;color:#1e302a;font-size:12px;font-weight:620;transition:transform .16s ease,background .16s ease,color .16s ease,box-shadow .16s ease}
+.walk-portal .wp-ring{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--green);color:#fff;font-style:normal;font-size:12px;box-shadow:0 0 0 3px #325c502a}
+.walk-portal:hover{background:var(--green);color:#fff;border-color:var(--green);transform:translate(-50%,-54%) scale(1.04);box-shadow:0 6px 20px #1b433644}
+.walk-portal:hover .wp-ring{background:#fff;color:var(--green);box-shadow:0 0 0 3px #ffffff44}
+.walk-portal.floor{border-color:#c15f3588}
+.walk-portal.floor .wp-ring{background:#c15f35;box-shadow:0 0 0 3px #c15f3528}
+.walk-portal.floor:hover{background:#c15f35;border-color:#c15f35;color:#fff}
+.walk-portal.floor:hover .wp-ring{background:#fff;color:#c15f35}
 @media print{
   body>*:not(#cad-dialog):not(#brief-dialog){display:none!important}
   #cad-dialog:not([open]),#brief-dialog:not([open]){display:none!important}
