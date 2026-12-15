@@ -254,16 +254,20 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       }
       const frameThick = t * 1.12
       const bar = Math.min(0.036, (end - o.offset) * 0.12, (top - sill) * 0.12)
+      // 门窗框相对洞口边缘内缩 2mm，彻底消除框体与相邻墙体/隔墙端面共面导致的深度闪烁（Z-fighting）
+      const ins = Math.min(0.002, (end - o.offset) * 0.01)
+      const f0 = o.offset + ins, f1 = end - ins
+      const fy0 = sill + (sill > 1e-4 ? 0.0015 : 0), fy1 = top - 0.0015
       if (o.kind === 'window') {
-        wallBox(palette.frame, o.offset, end, sill, sill + bar, frameThick, t / 2)
-        wallBox(palette.frame, o.offset, end, top - bar, top, frameThick, t / 2)
-        wallBox(palette.frame, o.offset, o.offset + bar, sill + bar, top - bar, frameThick, t / 2)
-        wallBox(palette.frame, end - bar, end, sill + bar, top - bar, frameThick, t / 2)
-        wallBox(palette.glass, o.offset + bar, end - bar, sill + bar, top - bar, 0.012, t / 2, true, true)
+        wallBox(palette.frame, f0, f1, fy0, fy0 + bar, frameThick, t / 2)
+        wallBox(palette.frame, f0, f1, fy1 - bar, fy1, frameThick, t / 2)
+        wallBox(palette.frame, f0, f0 + bar, fy0 + bar, fy1 - bar, frameThick, t / 2)
+        wallBox(palette.frame, f1 - bar, f1, fy0 + bar, fy1 - bar, frameThick, t / 2)
+        wallBox(palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, t / 2, true, true)
       } else if (o.kind === 'door') {
-        wallBox(palette.frame, o.offset, o.offset + bar, sill, top, frameThick, t / 2)
-        wallBox(palette.frame, end - bar, end, sill, top, frameThick, t / 2)
-        wallBox(palette.frame, o.offset + bar, end - bar, top - bar, top, frameThick, t / 2)
+        wallBox(palette.frame, f0, f0 + bar, fy0, fy1, frameThick, t / 2)
+        wallBox(palette.frame, f1 - bar, f1, fy0, fy1, frameThick, t / 2)
+        wallBox(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, t / 2)
       }
       cursor = end
     }
@@ -537,11 +541,11 @@ export function createScene(host, project, {
   }
   const surfaces = createSurfaces(project.materials, redraw, onError)
   const palette = {
-    trim: plain(0xf3eee6, { roughness: 0.68 }),
+    trim: plain(0xf3eee6, { roughness: 0.68, polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -0.5 }),
     edge: plain(0xa9a299, { roughness: 0.88 }),
     slab: plain(0xd0d5da),
     clay: plain(0xe4e7e8),
-    frame: plain(0x3a342f, { roughness: 0.38, metalness: 0.45 }),
+    frame: plain(0x3a342f, { roughness: 0.38, metalness: 0.45, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
     glass: new THREE.MeshStandardMaterial({
       color: 0xd4e6ee, roughness: 0.08, metalness: 0.15, transparent: true, opacity: 0.26, depthWrite: false
     }),
@@ -613,6 +617,10 @@ export function createScene(host, project, {
       const mDef = project.materials.find(m => m.id === w.material) || project.materials.find(m => m.surface === 'wall')
       mat = surfaces.create(mDef?.surface === 'wood' ? 'wood' : 'wall')
       if (mDef) surfaces.select(mat, mDef.id, false)
+      // 独立隔墙启用正深度偏移，避免与贴合的房间主墙或窗框共面时出现黑条闪烁（Z-fighting）
+      mat.polygonOffset = true
+      mat.polygonOffsetFactor = 1.5
+      mat.polygonOffsetUnits = 2
     }
     const meshes = []
     const sectionParts = []
@@ -655,16 +663,19 @@ export function createScene(host, project, {
       }
       const frameThick = Math.max(0.04, effThick * 1.12)
       const bar = Math.min(0.036, (end - start) * 0.12, (top - sill) * 0.12)
+      const ins = Math.min(0.002, (end - start) * 0.01)
+      const f0 = start + ins, f1 = end - ins
+      const fy0 = sill + (sill > 1e-4 ? 0.0015 : 0), fy1 = top - 0.0015
       if (o.kind === 'window') {
-        addSeg(palette.frame, start, end, sill, sill + bar, frameThick, true, false)
-        addSeg(palette.frame, start, end, top - bar, top, frameThick, true, false)
-        addSeg(palette.frame, start, start + bar, sill + bar, top - bar, frameThick, true, false)
-        addSeg(palette.frame, end - bar, end, sill + bar, top - bar, frameThick, true, false)
-        addSeg(palette.glass, start + bar, end - bar, sill + bar, top - bar, 0.012, true, true)
+        addSeg(palette.frame, f0, f1, fy0, fy0 + bar, frameThick, true, false)
+        addSeg(palette.frame, f0, f1, fy1 - bar, fy1, frameThick, true, false)
+        addSeg(palette.frame, f0, f0 + bar, fy0 + bar, fy1 - bar, frameThick, true, false)
+        addSeg(palette.frame, f1 - bar, f1, fy0 + bar, fy1 - bar, frameThick, true, false)
+        addSeg(palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, true, true)
       } else if (o.kind === 'door') {
-        addSeg(palette.frame, start, start + bar, sill, top, frameThick, true, false)
-        addSeg(palette.frame, end - bar, end, sill, top, frameThick, true, false)
-        addSeg(palette.frame, start + bar, end - bar, top - bar, top, frameThick, true, false)
+        addSeg(palette.frame, f0, f0 + bar, fy0, fy1, frameThick, true, false)
+        addSeg(palette.frame, f1 - bar, f1, fy0, fy1, frameThick, true, false)
+        addSeg(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, true, false)
       }
       cursor = end
     }
@@ -1245,7 +1256,7 @@ export function createScene(host, project, {
       camera.position.add(panTarget.clone().lerp(focus, smoothstep(travel, 0, 0.88)))
       camera.fov = THREE.MathUtils.radToDeg(angle)
       camera.aspect = aspect
-      camera.near = Math.max(0.022, range - extent * 2)
+      camera.near = Math.max(0.06, range - extent * 2)
       camera.far = range + extent * 3
     }
     camera.updateProjectionMatrix()
