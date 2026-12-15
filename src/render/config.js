@@ -8,12 +8,17 @@ const allowedFields = [
   'runpodApiKey',
   'colabGpu',
   'colabAuth',
-  'colabDrivePath'
+  'colabDrivePath',
+  'visionProvider',
+  'visionApiKey',
+  'visionModel',
+  'visionBaseUrl'
 ]
 
-const secretFields = new Set(['modalApiToken', 'runpodApiKey'])
+const secretFields = new Set(['modalApiToken', 'runpodApiKey', 'visionApiKey'])
 const allowedGpus = new Set(['T4', 'L4', 'G4', 'A100', 'H100', 'CPU'])
 const allowedAuth = new Set(['oauth2', 'adc'])
+const allowedVisionProviders = new Set(['gemini', 'openai'])
 
 async function ensureDir(dir) {
   try {
@@ -45,7 +50,12 @@ export async function loadCloudConfig({ root }) {
       ? (stored.colabGpu || process.env.COLAB_GPU) : 'T4',
     colabAuth: allowedAuth.has(stored.colabAuth || process.env.COLAB_AUTH)
       ? (stored.colabAuth || process.env.COLAB_AUTH) : 'oauth2',
-    colabDrivePath: String(stored.colabDrivePath || process.env.COLAB_DRIVE_PATH || '').trim()
+    colabDrivePath: String(stored.colabDrivePath || process.env.COLAB_DRIVE_PATH || '').trim(),
+    visionProvider: allowedVisionProviders.has(stored.visionProvider || process.env.RC_VISION_PROVIDER)
+      ? (stored.visionProvider || process.env.RC_VISION_PROVIDER) : 'gemini',
+    visionApiKey: String(stored.visionApiKey || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || '').trim(),
+    visionModel: String(stored.visionModel || process.env.RC_VISION_MODEL || '').trim(),
+    visionBaseUrl: String(stored.visionBaseUrl || process.env.RC_VISION_BASE_URL || '').trim()
   }
 }
 
@@ -59,7 +69,11 @@ export async function getPublicCloudConfig({ root }) {
     hasRunpodApiKey: Boolean(cfg.runpodApiKey),
     colabGpu: cfg.colabGpu,
     colabAuth: cfg.colabAuth,
-    colabDrivePath: cfg.colabDrivePath
+    colabDrivePath: cfg.colabDrivePath,
+    visionProvider: cfg.visionProvider,
+    hasVisionApiKey: Boolean(cfg.visionApiKey),
+    visionModel: cfg.visionModel || (cfg.visionProvider === 'openai' ? 'gpt-4o' : 'gemini-2.5-flash'),
+    visionBaseUrl: cfg.visionBaseUrl
   }
 }
 
@@ -92,6 +106,15 @@ export async function saveCloudConfig(patch, { root }) {
     }
     if (key === 'colabDrivePath' && val.includes('\0')) {
       throw Object.assign(new Error('Google Drive 目录路径不合法。'), { status: 400 })
+    }
+    if (key === 'visionProvider' && val && !allowedVisionProviders.has(val)) {
+      throw Object.assign(new Error('视觉识图接口仅支持 gemini 或 openai。'), { status: 400 })
+    }
+    if (key === 'visionBaseUrl' && val && !/^https:\/\/[^\s]+$/i.test(val)) {
+      throw Object.assign(new Error('自定义视觉接口 Base URL 须为 https:// 网址。'), { status: 400 })
+    }
+    if (key === 'visionModel' && val.length > 80) {
+      throw Object.assign(new Error('模型名称过长。'), { status: 400 })
     }
     next[key] = val
   }

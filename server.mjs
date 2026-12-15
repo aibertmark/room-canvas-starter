@@ -8,6 +8,7 @@ import { parseDxf } from './src/dxf.js'
 import { getPublicCloudConfig, saveCloudConfig } from './src/render/config.js'
 import { createRenderManager } from './src/render/manager.js'
 import { collectProjectAssets, validateProject } from './src/validate.js'
+import { analyzeFloorplanImage, auditFloorplanData } from './src/vision.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const host = '127.0.0.1'
@@ -217,6 +218,33 @@ export async function createViewer({ root = here, example = false } = {}) {
         return send(200, JSON.stringify(saved), '.json')
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '上传素材失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/floorplan/analyze') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法执行自动识图。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 256 * 1024)).toString('utf8').trim()
+        const opts = raw ? JSON.parse(raw) : {}
+        const result = await analyzeFloorplanImage({
+          root,
+          file: String(opts.file || ''),
+          materials: current.project?.materials || null
+        })
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 500, JSON.stringify({ error: err.message || '自动识图失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/floorplan/audit') {
+      try {
+        const raw = (await readBuffer(req, maxProjectBytes)).toString('utf8').trim()
+        const payload = raw ? JSON.parse(raw) : {}
+        const audited = auditFloorplanData(payload, { materials: payload.materials || current.project?.materials || null })
+        return send(200, JSON.stringify({ ok: true, ...audited }), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '尺寸核验失败。' }), '.json')
       }
     }
 

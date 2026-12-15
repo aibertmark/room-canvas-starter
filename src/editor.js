@@ -73,6 +73,17 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
   let dirty = false
   let hideRooms = false
   let previousSnapshot = null
+  let analyzing = false
+  let auditReport = null
+  let visionCfg = null
+
+  async function loadVisionConfig() {
+    try {
+      const res = await fetch('/api/render/config')
+      if (res.ok) visionCfg = (await res.json()).config || {}
+    } catch { /* ignore */ }
+  }
+  loadVisionConfig()
 
   function markDirty() {
     dirty = true
@@ -310,12 +321,83 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     ].join('\n')
   }
 
+  async function runVisionAnalyze() {
+    const project = getProject()
+    const fp = project.floorplan
+    if (!fp?.file) return notify('请先上传一张平面图。')
+    if (analyzing) return
+    analyzing = true
+    notify('正在调用多模态视觉模型自动识别尺寸、房间与门窗…', true)
+    onMutate()
+    try {
+      const res = await fetch('/api/floorplan/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file: fp.file })
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || '自动识图失败。')
+      auditReport = data
+      if (data.rooms?.length) {
+        if (project.rooms.length && !previousSnapshot) {
+          previousSnapshot = structuredClone({
+            title: project.title, rooms: project.rooms, routes: project.routes,
+            items: project.items, cameras: project.cameras
+          })
+        }
+        project.version = 2
+        project.rooms = data.rooms
+        if (data.pixelsPerMeter) fp.pixelsPerMeter = data.pixelsPerMeter
+        hideRooms = false
+        dirty = true
+        setRoom(data.rooms[0]?.id || null)
+      }
+      const warnCount = (data.summary?.errorCount || 0) + (data.summary?.warningCount || 0)
+      notify(warnCount
+        ? `已识别 ${data.rooms?.length || 0} 个房间，发现 ${warnCount} 处尺寸异常，请在右侧核对并修改！`
+        : `自动识图完成：识别 ${data.rooms?.length || 0} 个房间，尺寸核验通过。`)
+      onMutate({ rebuildScene: true })
+    } catch (err) {
+      notify(err.message || '自动识图失败。')
+    } finally {
+      analyzing = false
+      onMutate()
+    }
+  }
+
+  async function runDimensionAudit() {
+    const project = getProject()
+    if (!project.rooms.length) return notify('当前还没有房间可核验。')
+    try {
+      const res = await fetch('/api/floorplan/audit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rooms: project.rooms,
+          annotations: auditReport?.annotations || [],
+          materials: project.materials
+        })
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || '尺寸核验失败。')
+      auditReport = { ...(auditReport || {}), ...data }
+      const issues = (data.summary?.errorCount || 0) + (data.summary?.warningCount || 0)
+      notify(issues ? `尺寸核验完成：发现 ${issues} 处异常，已在图中橙色标出，请人工修改。` : '尺寸核验通过，未发现重叠或明显异常。')
+      onMutate()
+    } catch (err) {
+      notify(err.message || '尺寸核验失败。')
+    }
+  }
+
   function getPlanState() {
     return {
       mode,
       calibPoints,
       draftPoints,
       hideRooms,
+      flaggedRoomIds: (auditReport?.warnings || [])
+        .filter(w => w.roomId && (w.severity === 'error' || w.severity === 'warning'))
+        .map(w => w.roomId),
       onCalibPoint(wx, wz) {
         if (calibPoints.length >= 2) calibPoints = []
         calibPoints.push([wx, wz])
@@ -625,9 +707,89 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
       panel.append(form)
     }
 
-    // 四、AI 识图接入 & 保存
-    panel.append(el('h3', 'AI 识图与保存'))
-    const copyAi = btn('复制 AI 识图任务指令', async () => {
+    // 四、AI 识图接入、尺寸异常核验与保存
+    panel.append(el('h3', 'AI 自动识图与尺寸核验'))
+    if (fp && /\.(?:png|jpe?g|webp)$/i.test(fp.file)) {
+      const aiBtn = btn(analyzing ? 'AI 正在识别尺寸与户型…' : 'AI 自动识别平面图并标尺寸', runVisionAnalyze, 'primary')
+      aiBtn.disabled = analyzing
+      panel.append(aiBtn)
+    }
+    if (project.rooms.length) {
+      panel.append(btn('核验当前全部尺寸与重叠异常', runDimensionAudit, 'muted full'))
+    }
+
+    if (auditReport) {
+      const box = el('section', '', 'detail')
+      const s = auditReport.summary || {}
+      box.append(el('strong', `核验结果：${s.roomCount || 0} 房间 · ${s.errorCount || 0} 错误 · ${s.warningCount || 0} 警告`))
+      if (auditReport.annotations?.length) {
+        const annLine = auditReport.annotations.slice(0, 8)
+          .map(a => `${a.label || a.rawText} ${a.valueMeters}m`).join(' · ')
+        box.append(el('p', '识别标注：' + annLine))
+      }
+      for (const w of auditReport.warnings || []) {
+        const row = el('div', '', 'audit-item ' + w.severity)
+        const tag = w.severity === 'error' ? '需修正' : w.severity === 'warning' ? '请核对' : '提示'
+        row.append(el('span', tag, 'badge ' + (w.severity === 'error' ? 'err' : w.severity === 'warning' ? 'warn' : '')), el('p', w.message))
+        if (w.roomId) {
+          row.append(btn('定位修改', () => {
+            hideRooms = false
+            mode = 'select'
+            setRoom(w.roomId)
+            onMutate()
+          }, 'mini'))
+        }
+        box.append(row)
+      }
+      if (!(auditReport.warnings || []).length) {
+        box.append(el('p', '所有房间尺寸、面积与门窗开口均已通过一致性校验。'))
+      }
+      panel.append(box)
+    }
+
+    const cfgDetails = el('details', '', 'vision-cfg')
+    cfgDetails.append(el('summary', '配置自动识图 API Key（Gemini / OpenAI）' + (visionCfg?.hasVisionApiKey ? ' · 已配置' : '')))
+    const cfgBox = el('div', '', 'edit-form')
+    const provSel = el('select')
+    provSel.add(new Option('Gemini Vision API（推荐）', 'gemini'))
+    provSel.add(new Option('OpenAI 兼容 Vision API', 'openai'))
+    provSel.value = visionCfg?.visionProvider || 'gemini'
+    const keyIn = el('input')
+    keyIn.type = 'password'
+    keyIn.placeholder = visionCfg?.hasVisionApiKey ? '已保存 API Key（留空保持不变）' : '填写 GEMINI_API_KEY 或 OpenAI Key'
+    const modelIn = el('input')
+    modelIn.placeholder = provSel.value === 'openai' ? 'gpt-4o' : 'gemini-2.5-flash'
+    modelIn.value = visionCfg?.visionModel || ''
+    provSel.onchange = () => { modelIn.placeholder = provSel.value === 'openai' ? 'gpt-4o' : 'gemini-2.5-flash' }
+    cfgBox.append(
+      el('small', '视觉模型接口'), provSel,
+      el('small', 'API Key（仅存本地 private/cloud-config.json）'), keyIn,
+      el('small', '模型名（可选）'), modelIn,
+      btn('保存识图配置', async () => {
+        try {
+          const res = await fetch('/api/render/config', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              visionProvider: provSel.value,
+              visionApiKey: keyIn.value,
+              visionModel: modelIn.value
+            })
+          })
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok) throw new Error(data.error || '保存失败。')
+          visionCfg = data.config
+          notify('识图 API 配置已保存，点击上方「AI 自动识别平面图并标尺寸」即可使用。')
+          onMutate()
+        } catch (err) {
+          notify(err.message || '保存配置失败。')
+        }
+      }, 'muted full')
+    )
+    cfgDetails.append(cfgBox)
+    panel.append(cfgDetails)
+
+    const copyAi = btn('复制 AI 识图任务指令（免 Key 给对话助手）', async () => {
       const prompt = buildAiPrompt()
       try {
         await navigator.clipboard.writeText(prompt)

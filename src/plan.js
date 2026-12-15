@@ -52,6 +52,29 @@ function pointsAttr(contour, originX, originY, left, top, scale) {
   return contour.map(([px, pz]) => `${originX + (px - left) * scale},${originY + (pz - top) * scale}`).join(' ')
 }
 
+function drawWallDimensions(layer, room, originX, originY, left, top, scale, flagged) {
+  const walls = roomWalls(room)
+  for (const wall of walls) {
+    const pxLen = wall.length * scale
+    if (pxLen < 46) continue
+    const [ux, uz] = wall.dir
+    const [nx, nz] = wall.inward
+    const mx = originX + ((wall.a[0] + wall.b[0]) / 2 - left) * scale + nx * 12
+    const my = originY + ((wall.a[1] + wall.b[1]) / 2 - top) * scale + nz * 12
+    let deg = Math.atan2(uz, ux) * 180 / Math.PI
+    if (deg > 90) deg -= 180
+    if (deg < -90) deg += 180
+    add(layer, 'text', {
+      x: mx, y: my,
+      transform: `rotate(${deg.toFixed(1)} ${mx.toFixed(1)} ${my.toFixed(1)})`,
+      fill: flagged ? highlight : muted,
+      'font-size': 10.5,
+      'font-weight': flagged ? 650 : 500,
+      opacity: 0.9
+    }, wall.length.toFixed(2) + ' m')
+  }
+}
+
 function drawOpenings(layer, room, originX, originY, left, top, scale, size) {
   const openings = room.openings
   if (!openings?.length) return
@@ -189,14 +212,18 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const guides = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const walls = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none', fill: 'none', stroke: ink, 'stroke-linejoin': 'miter' })
   const roomsLayer = add(svg, 'g')
+  const dimsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const openingsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const overlayLayer = add(svg, 'g')
   const hoverLayer = add(svg, 'g', { 'pointer-events': 'none' })
 
   const interactiveSelect = !edit || edit.mode === 'select'
 
+  const flaggedIds = new Set(edit?.flaggedRoomIds || [])
+
   const plots = rooms.map((room, idx) => {
     const active = selected === room.id
+    const flagged = flaggedIds.has(room.id)
     const contour = roomContour(room)
     const box = boxes[idx]
     const centroid = roomCentroid(room)
@@ -207,25 +234,25 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
       'aria-pressed': active, 'aria-label': room.name, 'aria-description': area,
       cursor: interactiveSelect ? 'pointer' : 'crosshair'
     })
-    add(group, 'title', {}, room.name + ' · ' + area)
+    add(group, 'title', {}, room.name + ' · ' + area + (flagged ? '（存在尺寸异常提示）' : ''))
     const base = add(group, 'polygon', {
-      fill: fp ? '#fdfdfa' : '#fdfdfa',
+      fill: '#fdfdfa',
       'fill-opacity': fp && edit ? 0.52 : 1,
-      stroke: ink, 'stroke-width': 1.6, 'stroke-linejoin': 'round'
+      stroke: flagged ? highlight : ink, 'stroke-width': flagged ? 2.4 : 1.6, 'stroke-linejoin': 'round'
     })
     const tint = add(group, 'polygon', { 'pointer-events': 'none' })
-    const outline = add(group, 'polygon', { fill: 'none', stroke: accent, 'pointer-events': 'none', 'stroke-linejoin': 'round' })
+    const outline = add(group, 'polygon', { fill: 'none', stroke: flagged ? highlight : accent, 'pointer-events': 'none', 'stroke-linejoin': 'round' })
     const title = add(group, 'text', { 'font-weight': 600, 'pointer-events': 'none' })
-    const note = add(group, 'text', { fill: active ? accent : muted, 'pointer-events': 'none' }, area)
+    const note = add(group, 'text', { fill: flagged ? highlight : active ? accent : muted, 'pointer-events': 'none' }, area)
     let hover = false, focus = false
     function highlightRoom() {
       const emphasized = interactiveSelect && (hover || focus)
       attrs(tint, {
-        fill: active || emphasized ? accent : colors.get(room.finishes.floor),
-        opacity: active ? 0.17 : emphasized ? 0.09 : 0.14
+        fill: flagged ? highlight : active || emphasized ? accent : colors.get(room.finishes.floor),
+        opacity: active ? 0.17 : flagged ? 0.12 : emphasized ? 0.09 : 0.14
       })
-      attrs(outline, { 'stroke-width': focus ? 3 : active ? 2 : 1, opacity: active || emphasized ? 1 : 0 })
-      title.setAttribute('fill', active || emphasized ? accent : ink)
+      attrs(outline, { 'stroke-width': focus ? 3 : active || flagged ? 2 : 1, opacity: active || flagged || emphasized ? 1 : 0 })
+      title.setAttribute('fill', flagged ? highlight : active || emphasized ? accent : ink)
     }
     highlightRoom()
     if (interactiveSelect) {
@@ -431,6 +458,8 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     dimension(guides, width * scale, wide, size, `translate(${x} ${y})`)
     dimension(guides, depth * scale, deep, size, `translate(${x} ${y + depth * scale}) rotate(-90)`)
     rooms.forEach((room, i) => plots[i](x, y, scale, size))
+    dimsLayer.replaceChildren()
+    for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id))
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
     renderOverlay()

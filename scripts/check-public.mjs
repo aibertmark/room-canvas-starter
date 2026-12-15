@@ -43,10 +43,12 @@ const allowed = new Set([
   'src/style.css',
   'src/surfaces.js',
   'src/validate.js',
+  'src/vision.js',
   'tests/dxf.test.mjs',
   'tests/render.test.mjs',
   'tests/server.test.mjs',
-  'tests/validate.test.mjs'
+  'tests/validate.test.mjs',
+  'tests/vision.test.mjs'
 ])
 const exampleHash = '4733fd8bacf2364595f96a6d9ea9fcab4ac152776c4a7f62df75555be420bfd4'
 const git = (...args) => execFileSync('git', args, { maxBuffer: 1024 * 1024 * 4 })
