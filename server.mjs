@@ -5,6 +5,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from './src/blender.js'
 import { parseDxf } from './src/dxf.js'
+import {
+  importBlenderKitModel, importPolyHavenHdri, importPolyHavenModel,
+  importPolyHavenTexture, searchBlenderKit, searchPolyHaven
+} from './src/library.js'
 import { getPublicCloudConfig, saveCloudConfig } from './src/render/config.js'
 import { enhanceRenderWithAI } from './src/render/enhance.js'
 import { createRenderManager } from './src/render/manager.js'
@@ -17,7 +21,7 @@ const maxProjectBytes = 4 * 1024 * 1024
 const maxAssetBytes = 32 * 1024 * 1024
 const maxModelBytes = 64 * 1024 * 1024
 const maxBackups = 20
-const safeAssetName = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp|pdf|dxf|glb|gltf)$/i
+const safeAssetName = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp|pdf|dxf|glb|gltf|hdr|exr)$/i
 const reservedAssetName = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\./i
 
 const mime = {
@@ -25,7 +29,8 @@ const mime = {
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.webp': 'image/webp', '.pdf': 'application/pdf',
-  '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.dxf': 'application/dxf'
+  '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.dxf': 'application/dxf',
+  '.hdr': 'image/vnd.radiance', '.exr': 'image/x-exr'
 }
 
 async function ordinary(file, dir = false, size = 0) {
@@ -196,7 +201,7 @@ export async function createViewer({ root = here, example = false } = {}) {
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'sha256-" + hash +
-      "'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+      "'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.polyhaven.com https://public.blenderkit.com; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     const send = (status, data, ext = '') => {
       res.writeHead(status, { 'Content-Type': mime[ext] || 'text/plain; charset=utf-8' })
       res.end(data)
@@ -246,6 +251,84 @@ export async function createViewer({ root = here, example = false } = {}) {
         return send(200, JSON.stringify({ ok: true, ...audited }), '.json')
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '尺寸核验失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'GET' && url === '/api/library/polyhaven') {
+      try {
+        const qs = new URL(req.url, 'http://127.0.0.1').searchParams
+        const result = await searchPolyHaven({
+          type: qs.get('type') || 'textures',
+          query: qs.get('q') || '',
+          limit: Number(qs.get('limit') || 18)
+        })
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 502, JSON.stringify({ error: err.message || 'Poly Haven 查询失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/library/polyhaven/apply') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法下载在线素材。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 64 * 1024)).toString('utf8').trim()
+        const opts = raw ? JSON.parse(raw) : {}
+        const type = String(opts.type || 'textures')
+        let result
+        if (type === 'textures') {
+          result = await importPolyHavenTexture({
+            root,
+            assetId: opts.assetId,
+            surface: opts.surface || 'wall',
+            name: opts.name || ''
+          })
+          if (result.maps?.diffuse) uploaded.add(result.maps.diffuse)
+        } else if (type === 'hdris') {
+          result = await importPolyHavenHdri({ root, assetId: opts.assetId, resolution: opts.resolution || '2k' })
+          if (result.file) uploaded.add(result.file)
+        } else if (type === 'models') {
+          result = await importPolyHavenModel({ root, assetId: opts.assetId, name: opts.name || '' })
+          if (result.file) uploaded.add(result.file)
+        } else {
+          return send(400, JSON.stringify({ error: '不支持的 Poly Haven 素材类型。' }), '.json')
+        }
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 500, JSON.stringify({ error: err.message || '下载 Poly Haven 素材失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'GET' && url === '/api/library/blenderkit') {
+      try {
+        const qs = new URL(req.url, 'http://127.0.0.1').searchParams
+        const result = await searchBlenderKit({
+          query: qs.get('q') || 'sofa',
+          assetType: qs.get('type') || 'model',
+          freeOnly: qs.get('free') !== 'false',
+          limit: Number(qs.get('limit') || 16)
+        })
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 502, JSON.stringify({ error: err.message || 'BlenderKit 查询失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/library/blenderkit/import') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法下载 BlenderKit 模型。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 64 * 1024)).toString('utf8').trim()
+        const opts = raw ? JSON.parse(raw) : {}
+        const result = await importBlenderKitModel({
+          root,
+          assetId: opts.assetId,
+          downloadUrl: opts.downloadUrl,
+          name: opts.name || '',
+          dimensions: opts.dimensions
+        })
+        if (result.file) uploaded.add(result.file)
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 500, JSON.stringify({ error: err.message || '导入 BlenderKit 模型失败。' }), '.json')
       }
     }
 

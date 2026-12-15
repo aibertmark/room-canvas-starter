@@ -279,11 +279,45 @@ def build_materials(project: dict, assets_dir: str):
         if tex_path and os.path.isfile(tex_path):
             nt = mat.node_tree
             bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            tc = nt.nodes.new("ShaderNodeTexCoord")
+            mapping = nt.nodes.new("ShaderNodeMapping")
+            mapping.inputs["Scale"].default_value = (0.75, 0.75, 0.75)
+            nt.links.new(tc.outputs["UV"], mapping.inputs["Vector"])
+
             img = bpy.data.images.load(tex_path, check_existing=True)
             tex_node = nt.nodes.new("ShaderNodeTexImage")
             tex_node.image = img
+            nt.links.new(mapping.outputs["Vector"], tex_node.inputs["Vector"])
             nt.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
-            set_bsdf_input(bsdf, "Roughness", 0.42 if item.get("surface") == "floor" else 0.72)
+
+            # 自动挂载 Poly Haven 同名 PBR Roughness / Normal 通道贴图（*_diff.jpg -> *_rough.jpg / *_nor.jpg）
+            stem = tex_name.rsplit("_diff.", 1)[0] if "_diff." in tex_name else None
+            rough_found = False
+            if stem:
+                for ext in (".jpg", ".png"):
+                    rp = os.path.join(assets_dir, f"{stem}_rough{ext}")
+                    if os.path.isfile(rp):
+                        r_node = nt.nodes.new("ShaderNodeTexImage")
+                        r_node.image = bpy.data.images.load(rp, check_existing=True)
+                        r_node.image.colorspace_settings.name = "Non-Color"
+                        nt.links.new(mapping.outputs["Vector"], r_node.inputs["Vector"])
+                        nt.links.new(r_node.outputs["Color"], bsdf.inputs["Roughness"])
+                        rough_found = True
+                        break
+                for ext in (".jpg", ".png"):
+                    np_path = os.path.join(assets_dir, f"{stem}_nor{ext}")
+                    if os.path.isfile(np_path):
+                        n_node = nt.nodes.new("ShaderNodeTexImage")
+                        n_node.image = bpy.data.images.load(np_path, check_existing=True)
+                        n_node.image.colorspace_settings.name = "Non-Color"
+                        nt.links.new(mapping.outputs["Vector"], n_node.inputs["Vector"])
+                        nmap = nt.nodes.new("ShaderNodeNormalMap")
+                        nmap.inputs["Strength"].default_value = 0.75
+                        nt.links.new(n_node.outputs["Color"], nmap.inputs["Color"])
+                        nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+                        break
+            if not rough_found:
+                set_bsdf_input(bsdf, "Roughness", 0.42 if item.get("surface") == "floor" else 0.72)
         else:
             build_procedural_pbr(mat, item["color"], item.get("surface", "wall"), item.get("pattern", "plain"))
         mats[item["id"]] = mat
@@ -1010,7 +1044,7 @@ def build_items(project, assets_dir, mats, palette, col_furniture):
     return imported, slots, furnished
 
 
-def setup_world_and_lights(project, col_lights):
+def setup_world_and_lights(project, col_lights, assets_dir=""):
     scene = bpy.context.scene
     world = bpy.data.worlds.new("RC_World")
     scene.world = world
@@ -1020,19 +1054,28 @@ def setup_world_and_lights(project, col_lights):
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputWorld")
     bg = nt.nodes.new("ShaderNodeBackground")
-    bg.inputs["Strength"].default_value = 0.72
-    sky = nt.nodes.new("ShaderNodeTexSky")
-    for st in ("NISHITA", "PREETHAM"):
-        try:
-            sky.sky_type = st
-            break
-        except Exception:
-            pass
-    if hasattr(sky, "sun_elevation"):
-        sky.sun_elevation = math.radians(24.0)
-    if hasattr(sky, "sun_rotation"):
-        sky.sun_rotation = math.radians(42.0)
-    nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
+    render_cfg = project.get("render") or {}
+    hdri_file = render_cfg.get("hdri") or ""
+    hdri_path = os.path.join(assets_dir, hdri_file) if (assets_dir and hdri_file) else ""
+    if hdri_path and os.path.isfile(hdri_path):
+        bg.inputs["Strength"].default_value = float(render_cfg.get("hdriStrength", 1.0))
+        env = nt.nodes.new("ShaderNodeTexEnvironment")
+        env.image = bpy.data.images.load(hdri_path, check_existing=True)
+        nt.links.new(env.outputs["Color"], bg.inputs["Color"])
+    else:
+        bg.inputs["Strength"].default_value = 0.72
+        sky = nt.nodes.new("ShaderNodeTexSky")
+        for st in ("NISHITA", "PREETHAM"):
+            try:
+                sky.sky_type = st
+                break
+            except Exception:
+                pass
+        if hasattr(sky, "sun_elevation"):
+            sky.sun_elevation = math.radians(24.0)
+        if hasattr(sky, "sun_rotation"):
+            sky.sun_rotation = math.radians(42.0)
+        nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
 
     # 黄金时刻暖色低角度日光，拉出高级建筑光影层次
@@ -1173,7 +1216,7 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
         total_openings += oc
 
     imported_items, slot_items, furnished_rooms = build_items(project, assets_dir, mats, palette, col_furniture)
-    setup_world_and_lights(project, col_lights)
+    setup_world_and_lights(project, col_lights, assets_dir)
     cam_count = setup_cameras(project, col_cameras)
     configure_render(project)
 

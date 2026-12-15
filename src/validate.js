@@ -11,6 +11,7 @@ const imageFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp)$/i
 const drawingFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp|pdf)$/i
 const floorplanFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp|pdf|dxf)$/i
 const modelFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:glb|gltf)$/i
+const hdriFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:hdr|exr)$/i
 const renderBackends = ['local-metal', 'modal', 'runpod', 'colab-cli', 'colab-drive']
 
 // 只在错误中使用协议规定的字段名和数组下标，不回显输入内容。
@@ -70,11 +71,13 @@ function identifier(value, path) {
 }
 
 function file(value, path, kind) {
-  const regex = kind === 'model' ? modelFile : kind === 'floorplan' ? floorplanFile : kind === 'drawing' ? drawingFile : imageFile
+  const regex = kind === 'model' ? modelFile : kind === 'floorplan' ? floorplanFile : kind === 'drawing' ? drawingFile : kind === 'hdri' ? hdriFile : imageFile
   if (typeof value !== 'string' || !regex.test(value) || reservedFiles.test(value)) {
     const formats = kind === 'model'
       ? 'GLB、GLTF'
-      : 'PNG、JPG、JPEG、WebP' + (kind === 'drawing' ? '、PDF' : kind === 'floorplan' ? '、PDF、DXF' : '')
+      : kind === 'hdri'
+        ? 'HDR、EXR'
+        : 'PNG、JPG、JPEG、WebP' + (kind === 'drawing' ? '、PDF' : kind === 'floorplan' ? '、PDF、DXF' : '')
     fail(path, '应使用本地文件名，主名为 1 至 96 个英数字、短横线或下划线，以英数字开头，支持 ' + formats)
   }
 }
@@ -145,6 +148,7 @@ export function collectProjectAssets(project) {
   for (const r of project.rooms || []) if (r.drawing) names.add(r.drawing)
   for (const item of project.items || []) if (item.asset) names.add(item.asset)
   if (project.floorplan?.file) names.add(project.floorplan.file)
+  if (project.render?.hdri) names.add(project.render.hdri)
   return names
 }
 
@@ -310,7 +314,7 @@ export function validateProject(value) {
 
   if (v2 && Object.hasOwn(value, 'render')) {
     const cfg = value.render
-    fields(cfg, 'render', [], ['backend', 'engine', 'samples', 'resolution', 'denoise', 'colabDriveDir', 'layout'])
+    fields(cfg, 'render', [], ['backend', 'engine', 'samples', 'resolution', 'denoise', 'colabDriveDir', 'layout', 'hdri', 'hdriStrength'])
     if (Object.hasOwn(cfg, 'backend')) choice(cfg.backend, 'render.backend', renderBackends)
     if (Object.hasOwn(cfg, 'engine')) choice(cfg.engine, 'render.engine', ['cycles', 'eevee'])
     if (Object.hasOwn(cfg, 'samples')) integer(cfg.samples, 'render.samples', 1, 4096)
@@ -322,6 +326,8 @@ export function validateProject(value) {
     if (Object.hasOwn(cfg, 'denoise') && typeof cfg.denoise !== 'boolean') {
       fail('render.denoise', '应为布尔值')
     }
+    if (Object.hasOwn(cfg, 'hdri')) file(cfg.hdri, 'render.hdri', 'hdri')
+    if (Object.hasOwn(cfg, 'hdriStrength')) range(cfg.hdriStrength, 'render.hdriStrength', 0.05, 10, '')
     if (Object.hasOwn(cfg, 'colabDriveDir')) {
       text(cfg.colabDriveDir, 'render.colabDriveDir', 120)
       if (/^[/\\]|\.\.|[<>:"|?*]/.test(cfg.colabDriveDir)) {

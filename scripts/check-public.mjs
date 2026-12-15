@@ -30,6 +30,7 @@ const allowed = new Set([
   'src/editor.js',
   'src/furnish.js',
   'src/geometry.js',
+  'src/library.js',
   'src/main.js',
   'src/plan.js',
   'src/render/colab-cli.js',

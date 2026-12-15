@@ -84,6 +84,18 @@ function start({ project, source }) {
     referenceAssetFile: '',
     customPrompt: ''
   }
+  const libState = {
+    phTexQuery: 'marble',
+    phTexItems: [],
+    phTexBusy: false,
+    phHdriQuery: 'interior',
+    phHdriItems: [],
+    phHdriBusy: false,
+    modelSource: 'blenderkit',
+    modelQuery: 'sofa',
+    modelItems: [],
+    modelBusy: false
+  }
   const renderOpts = {
     backend: project.render?.backend || 'local-metal',
     camera: project.cameras?.[0]?.id || '',
@@ -749,12 +761,86 @@ function start({ project, source }) {
       saveAndBuildBtn
     )
 
+    // Poly Haven CC0 免费 2K HDRI 环境光库
+    const hdriBox = el('section', '', 'detail edit-form')
+    const curHdri = project.render?.hdri || ''
+    const hdriStrength = Number(project.render?.hdriStrength ?? 1.0)
+    hdriBox.append(el('small', curHdri ? `当前 HDRI 环境光：${curHdri}` : '当前未绑定 HDRI（默认使用程序化日光）'))
+    if (curHdri) {
+      const strRow = el('div', '', 'edit-row')
+      const strLbl = el('small', `光照强度：${hdriStrength}`)
+      const strRange = el('input')
+      strRange.type = 'range'; strRange.min = '0.1'; strRange.max = '4'; strRange.step = '0.1'; strRange.value = String(hdriStrength)
+      strRange.oninput = () => {
+        if (!project.render) project.render = {}
+        project.render.hdriStrength = Number(strRange.value)
+        strLbl.textContent = `光照强度：${strRange.value}`
+      }
+      hdriBox.append(strLbl, strRange, button('清除 HDRI 恢复默认日光', async () => {
+        if (project.render) { delete project.render.hdri; delete project.render.hdriStrength }
+        await persistProject({ ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) })
+        render()
+      }, 'muted'))
+    }
+    const hdriBar = el('div', '', 'lib-bar')
+    const hdriIn = el('input')
+    hdriIn.placeholder = '搜免费 HDRI：室内 / 黄昏 / 棚拍 / sunset'
+    hdriIn.value = libState.phHdriQuery
+    hdriIn.oninput = () => { libState.phHdriQuery = hdriIn.value }
+    const searchHdri = async () => {
+      libState.phHdriBusy = true; render()
+      try {
+        const res = await fetch('/api/library/polyhaven?type=hdris&limit=10&q=' + encodeURIComponent(libState.phHdriQuery))
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || '查询 Poly Haven HDRI 失败。')
+        libState.phHdriItems = data.items || []
+      } catch (err) {
+        notify(err.message || '查询 HDRI 失败。')
+      } finally {
+        libState.phHdriBusy = false; render()
+      }
+    }
+    hdriBar.append(hdriIn, button(libState.phHdriBusy ? '搜索中…' : '搜索', searchHdri, 'muted'))
+    hdriBox.append(hdriBar)
+    if (libState.phHdriItems.length) {
+      const hGrid = el('div', '', 'lib-grid')
+      for (const item of libState.phHdriItems) {
+        const c = el('div', '', 'lib-card')
+        const img = el('img'); img.src = item.thumb; img.alt = item.name; img.loading = 'lazy'
+        c.append(img, el('strong', item.name), button('下载 2K 并设为环境光', async () => {
+          notify(`正在从 Poly Haven 下载 2K HDRI「${item.name}」…`, true)
+          try {
+            const res = await fetch('/api/library/polyhaven/apply', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: 'hdris', assetId: item.id, resolution: '2k' })
+            })
+            const data = await res.json().catch(() => ({}))
+            if (!res.ok) throw new Error(data.error || '下载 HDRI 失败。')
+            project.version = 2
+            if (!project.render) project.render = {}
+            project.render.hdri = data.file
+            project.render.hdriStrength = Number(project.render.hdriStrength || 1.0)
+            await persistProject({ ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) })
+            notify(`已绑定免费 CC0 HDRI「${item.name}」，点下方重建 Blender 场景即可应用真实环境反射！`)
+            render()
+          } catch (err) {
+            notify(err.message || '应用 HDRI 失败。', true)
+          }
+        }, 'primary'))
+        hGrid.append(c)
+      }
+      hdriBox.append(hGrid)
+    }
+
     panel.append(
       el('h3', '底图构图与楼梯/电梯微调'),
       compBox,
+      el('h3', 'Poly Haven 免费 CC0 HDRI 环境光库'),
+      hdriBox,
       el('h3', '建模与 MCP 联动'),
       buildBtn, openBtn, exportBtn, copyMcp,
-      el('p', '提示：先调好上方底图构图或在「渲染」里保存当前 3D 视角，再出 Blender 底图与 AI 写实精修，成图会严格锁定您指定的空间构图。')
+      el('p', '提示：先调好上方底图构图或绑定 Poly Haven 2K HDRI，再点重建场景与渲染，金属与大理石反射真实感会大幅提升。')
     )
   }
 
@@ -877,6 +963,61 @@ function start({ project, source }) {
     }, 'muted full')
     customBox.append(el('small', '新增自定义颜色或贴图：'), newName, newRow, texInput, texBtn, addMatBtn)
 
+    // Poly Haven CC0 免费 PBR 材质库（自动下载 Diffuse + Roughness + Normal 三通道贴图）
+    const phMatBox = el('section', '', 'detail edit-form')
+    const phBar = el('div', '', 'lib-bar')
+    const phIn = el('input')
+    phIn.placeholder = '搜 CC0 PBR：大理石 / 胡桃木 / 洞石 / 橡木 / 微水泥'
+    phIn.value = libState.phTexQuery
+    phIn.oninput = () => { libState.phTexQuery = phIn.value }
+    const searchPhTex = async () => {
+      libState.phTexBusy = true; render()
+      try {
+        const res = await fetch('/api/library/polyhaven?type=textures&limit=12&q=' + encodeURIComponent(libState.phTexQuery))
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || '查询 Poly Haven 材质失败。')
+        libState.phTexItems = data.items || []
+      } catch (err) {
+        notify(err.message || '查询 Poly Haven 失败。')
+      } finally {
+        libState.phTexBusy = false; render()
+      }
+    }
+    phBar.append(phIn, button(libState.phTexBusy ? '搜索中…' : '搜索', searchPhTex, 'muted'))
+    phMatBox.append(el('small', 'Poly Haven 免费 CC0 PBR 材质库（自动下三通道贴图，网页与 Blender 同步）：'), phBar)
+    if (libState.phTexItems.length) {
+      const mGrid = el('div', '', 'lib-grid')
+      for (const item of libState.phTexItems) {
+        const c = el('div', '', 'lib-card')
+        const img = el('img'); img.src = item.thumb; img.alt = item.name; img.loading = 'lazy'
+        c.append(img, el('strong', item.name), button('下载 PBR 并应用到' + surfaces[surface], async () => {
+          notify(`正在下载 Poly Haven 三通道 PBR 贴图「${item.name}」…`, true)
+          try {
+            const res = await fetch('/api/library/polyhaven/apply', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: 'textures', assetId: item.id, surface, name: item.name })
+            })
+            const data = await res.json().catch(() => ({}))
+            if (!res.ok) throw new Error(data.error || '下载 PBR 材质失败。')
+            const mat = data.material
+            project.version = 2
+            const idx = project.materials.findIndex(x => x.id === mat.id)
+            if (idx >= 0) project.materials[idx] = mat
+            else project.materials.push(mat)
+            scene?.registerMaterial(mat)
+            for (const r of selected) plans[scheme][r.id][surface] = mat.id
+            notify(`已加载 Poly Haven PBR 材质「${mat.name}」并应用到${scopeLabel}（含 Roughness/Normal 供 Blender 使用）！`)
+            render()
+          } catch (err) {
+            notify(err.message || '应用 Poly Haven 材质失败。', true)
+          }
+        }, 'primary'))
+        mGrid.append(c)
+      }
+      phMatBox.append(mGrid)
+    }
+
     const exportBtn = button('导出方案 ' + scheme + ' JSON', () => {
       download({ ...project, rooms: rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] })) })
     }, 'muted full')
@@ -887,7 +1028,7 @@ function start({ project, source }) {
         for (const r of rooms) r.finishes = structuredClone(plans[scheme][r.id])
       }
     }, 'primary')
-    panel.append(target, tabs, grid, customBox,
+    panel.append(target, tabs, grid, phMatBox, customBox,
       button('恢复所选范围的' + surfaces[surface], () => {
         for (const r of selected) plans[scheme][r.id][surface] = base[r.id][surface]
         render()
@@ -936,7 +1077,7 @@ function start({ project, source }) {
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
         size: preset.size || [1.0, 0.9, 1.0],
-        source: assetFile ? 'local-glb' : 'preset'
+        source: assetFile ? 'local' : 'procedural'
       }
       if (assetFile) item.asset = assetFile
       project.items.push(item)
@@ -976,6 +1117,79 @@ function start({ project, source }) {
       glbInput.value = ''
     }
     panel.append(glbInput, button('上传自定义 3D 家具模型 (.glb / .gltf)', () => glbInput.click(), 'muted full'))
+
+    // 在线 3D 家具与灯具库（BlenderKit + Poly Haven CC0，一键下载真实 .glb 放入当前房间）
+    panel.append(el('h3', '在线 3D 家具与灯具库（BlenderKit / Poly Haven）'))
+    const libBox = el('section', '', 'detail edit-form')
+    const srcTabs = el('div', '', 'tabs categories')
+    for (const [sid, slabel] of [['blenderkit', 'BlenderKit 家具/灯具'], ['polyhaven', 'Poly Haven CC0 模型']]) {
+      const sb = button(slabel, () => { libState.modelSource = sid; libState.modelItems = []; render() })
+      pressed(sb, libState.modelSource === sid)
+      srcTabs.append(sb)
+    }
+    const mBar = el('div', '', 'lib-bar')
+    const mIn = el('input')
+    mIn.placeholder = '支持中文搜：沙发 / 吊灯 / 落地灯 / 餐桌 / 茶几 / 绿植'
+    mIn.value = libState.modelQuery
+    mIn.oninput = () => { libState.modelQuery = mIn.value }
+    const searchOnlineModels = async () => {
+      libState.modelBusy = true; render()
+      try {
+        const endpoint = libState.modelSource === 'blenderkit'
+          ? '/api/library/blenderkit?type=model&free=true&limit=12&q=' + encodeURIComponent(libState.modelQuery)
+          : '/api/library/polyhaven?type=models&limit=12&q=' + encodeURIComponent(libState.modelQuery)
+        const res = await fetch(endpoint)
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || '查询在线 3D 模型库失败。')
+        libState.modelItems = data.items || []
+        if (!libState.modelItems.length) notify('未找到匹配模型，请换个关键词（如 沙发 / 吊灯 / 椅子 / 桌子）。')
+      } catch (err) {
+        notify(err.message || '在线查询失败。')
+      } finally {
+        libState.modelBusy = false; render()
+      }
+    }
+    mBar.append(mIn, button(libState.modelBusy ? '搜索中…' : '搜索', searchOnlineModels, 'muted'))
+    libBox.append(srcTabs, mBar)
+    if (libState.modelItems.length) {
+      const oGrid = el('div', '', 'lib-grid')
+      for (const m of libState.modelItems) {
+        const c = el('div', '', 'lib-card')
+        if (m.thumb) {
+          const img = el('img'); img.src = m.thumb; img.alt = m.name; img.loading = 'lazy'
+          c.append(img)
+        }
+        const metaTxt = m.dimensions ? `${m.dimensions[0]}×${m.dimensions[2]}×${m.dimensions[1]}m` : 'CC0 3D 模型'
+        c.append(el('strong', m.name), el('small', metaTxt), button('下载放入房间', async () => {
+          notify(`正在下载「${m.name}」的 .glb 模型到本机素材库…`, true)
+          try {
+            const url = libState.modelSource === 'blenderkit' ? '/api/library/blenderkit/import' : '/api/library/polyhaven/apply'
+            const payload = libState.modelSource === 'blenderkit'
+              ? { assetId: m.id, downloadUrl: m.downloadUrl, name: m.name, dimensions: m.dimensions }
+              : { type: 'models', assetId: m.id, name: m.name }
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            })
+            const data = await res.json().catch(() => ({}))
+            if (!res.ok) throw new Error(data.error || '下载模型失败。')
+            addItemToRoom({ key: libState.modelSource, name: data.name || m.name, size: data.dimensions || [1.2, 0.9, 1.0] }, data.file)
+            const added = project.items[project.items.length - 1]
+            if (added) {
+              added.source = data.source || libState.modelSource
+              added.sourceId = data.sourceId || m.id
+            }
+            notify(`已导入「${data.name}」（${(data.size / 1024).toFixed(0)} KB）到当前房间，可直接拖移与缩放！`)
+          } catch (err) {
+            notify(err.message || '导入在线模型失败。', true)
+          }
+        }, 'primary'))
+        oGrid.append(c)
+      }
+      libBox.append(oGrid)
+    }
+    panel.append(libBox)
 
     const roomItems = project.items.filter(it => it.room === targetRoom.id)
     panel.append(el('h3', `当前房间已添家具（${roomItems.length}）`))
