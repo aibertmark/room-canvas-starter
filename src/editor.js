@@ -981,6 +981,44 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
       }
     }
 
+    // D. 本层独立隔墙列表（即使隔墙与主墙/门窗完全重合，也可直接从列表选中、编辑或删除）
+    const activeLv = getLevel()
+    const levelWalls = (project.walls || []).filter(w => activeLv == null || (Number.isInteger(w.level) ? w.level : 1) === activeLv)
+    if (levelWalls.length) {
+      const lvLabel = activeLv == null ? '全屋' : (activeLv < 0 ? `B${Math.abs(activeLv)}` : `${activeLv}F`)
+      panel.append(el('h3', `${lvLabel} 独立隔墙（${levelWalls.length} 道）`))
+      const wListBox = el('section', '', 'detail edit-openings')
+      for (const cw of levelWalls) {
+        const len = Math.hypot(cw.b[0] - cw.a[0], cw.b[1] - cw.a[1])
+        const opCount = cw.openings?.length || 0
+        const isSel = selectedCustomWallId === cw.id
+        const row = el('div', '', 'edit-opening-row')
+        const pickBtn = btn(
+          `${cw.name} · ${len.toFixed(2)}×${(cw.height || 2.8).toFixed(1)}m${opCount ? `（${opCount}门窗）` : ''}`,
+          () => {
+            selectedCustomWallId = cw.id
+            selectedRoomWall = null
+            selectedOpening = null
+            setMode('select')
+            notify(`已选中「${cw.name}」，可拖端点改长短或在上方精确改尺寸/删除。`)
+          },
+          isSel ? 'primary' : 'muted'
+        )
+        pickBtn.setAttribute('aria-pressed', String(isSel))
+        const delBtn = btn('删除', () => {
+          project.walls = (project.walls || []).filter(w => w.id !== cw.id)
+          if (selectedCustomWallId === cw.id) selectedCustomWallId = null
+          if (selectedOpening?.wallId === cw.id) selectedOpening = null
+          dirty = true
+          notify(`已删除「${cw.name}」。`)
+          onMutate({ rebuildScene: true })
+        }, 'muted')
+        row.append(pickBtn, delBtn)
+        wListBox.append(row)
+      }
+      panel.append(wListBox)
+    }
+
     // 二、底图导入与比例尺校准
     panel.append(el('h3', '平面底图与比例尺'))
     const fileInput = el('input')
