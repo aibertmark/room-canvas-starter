@@ -20,6 +20,9 @@
 !/docs/*.md
 !/blender/
 !/blender/*.py
+!/cloud/
+!/cloud/*.py
+!/cloud/Dockerfile.runpod
 !/example/
 !/example/project.json
 

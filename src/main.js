@@ -50,6 +50,7 @@ function start({ project, source }) {
   let blenderBusy = false
   let renderBackends = []
   let renderJobs = []
+  let cloudConfig = null
   let renderPollTimer = 0
   const renderOpts = {
     backend: project.render?.backend || 'local-metal',
@@ -167,9 +168,14 @@ function start({ project, source }) {
   async function refreshRenderState() {
     clearTimeout(renderPollTimer)
     try {
-      const [bRes, jRes] = await Promise.all([fetch('/api/render/backends'), fetch('/api/render/jobs')])
+      const [bRes, jRes, cRes] = await Promise.all([
+        fetch('/api/render/backends'),
+        fetch('/api/render/jobs'),
+        fetch('/api/render/config')
+      ])
       if (bRes.ok) renderBackends = (await bRes.json()).backends || []
       if (jRes.ok) renderJobs = (await jRes.json()).jobs || []
+      if (cRes.ok) cloudConfig = (await cRes.json()).config || {}
       if (tool === 'render') {
         render()
         if (renderJobs.some(j => j.status === 'queued' || j.status === 'running')) {
@@ -177,6 +183,101 @@ function start({ project, source }) {
         }
       }
     } catch { /* ignore */ }
+  }
+
+  function buildColabAgentPrompt() {
+    const [w, h] = renderOpts.resolution.split('x')
+    const gpu = cloudConfig?.colabGpu || 'T4'
+    const auth = cloudConfig?.colabAuth || 'oauth2'
+    return [
+      '请使用官方 google-colab-cli（colab）在 Google Colab GPU 上渲染当前 Room Canvas 场景（详见 docs/CLOUD_RENDER.md）：',
+      `1. 检查本机 private/scene.blend（若过期可先运行 Blender build_scene.py 重建）。`,
+      `2. 执行 colab --auth=${auth} new -s rc_render --gpu ${gpu}（若高配 GPU 报 400 配额不足，自动降级为 --gpu T4）。`,
+      '3. 上传文件：colab upload -s rc_render private/scene.blend /content/scene.blend 与 blender/render_scene.py /content/render_scene.py。',
+      `4. 远程渲染：colab exec -s rc_render --env RC_ENGINE=${renderOpts.engine} --env RC_SAMPLES=${renderOpts.samples} --env RC_WIDTH=${w} --env RC_HEIGHT=${h} --env RC_DENOISE=${renderOpts.denoise} --env RC_CAMERA=${renderOpts.camera || ''} -f cloud/colab_render_worker.py。`,
+      '5. 下载成图到 private/renders/ 并务必执行 colab stop -s rc_render 释放 GPU，防止空转消耗算力。'
+    ].join('\n')
+  }
+
+  function renderCloudConfigSection(parent) {
+    const cfg = cloudConfig || {}
+    const id = renderOpts.backend
+    if (id === 'local-metal') return
+
+    const box = el('section', '', 'detail edit-form')
+    const saveCfg = async patch => {
+      try {
+        const res = await fetch('/api/render/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch)
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || '保存云端配置失败。')
+        cloudConfig = data.config
+        renderBackends = data.backends || renderBackends
+        notify('云端配置已加密保存至 private/cloud-config.json（不会纳入 Git）。')
+        render()
+      } catch (err) {
+        notify(err.message || '保存配置失败。')
+      }
+    }
+
+    if (id === 'modal') {
+      const urlIn = el('input')
+      urlIn.placeholder = 'https://your-app--render.modal.run'
+      urlIn.value = cfg.modalEndpointUrl || ''
+      const tokIn = el('input')
+      tokIn.type = 'password'
+      tokIn.placeholder = cfg.hasModalApiToken ? '已保存 Token（留空保持不变）' : '可选 Bearer Token'
+      box.append(
+        el('small', 'Modal Endpoint URL（部署 cloud/modal_blender.py）'), urlIn,
+        el('small', 'Modal Bearer Token'), tokIn,
+        button('保存 Modal 配置', () => saveCfg({ modalEndpointUrl: urlIn.value, modalApiToken: tokIn.value }), 'muted full')
+      )
+    } else if (id === 'runpod') {
+      const epIn = el('input')
+      epIn.placeholder = '例如 x8a9b2c3d4e5'
+      epIn.value = cfg.runpodEndpointId || ''
+      const keyIn = el('input')
+      keyIn.type = 'password'
+      keyIn.placeholder = cfg.hasRunpodApiKey ? '已保存 API Key（留空保持不变）' : 'RunPod API Key'
+      box.append(
+        el('small', 'RunPod Endpoint ID（部署 cloud/Dockerfile.runpod）'), epIn,
+        el('small', 'RunPod API Key'), keyIn,
+        button('保存 RunPod 配置', () => saveCfg({ runpodEndpointId: epIn.value, runpodApiKey: keyIn.value }), 'muted full')
+      )
+    } else if (id === 'colab-cli') {
+      const gpuSel = el('select')
+      for (const g of ['T4', 'L4', 'A100', 'H100', 'G4', 'CPU']) gpuSel.add(new Option(g, g))
+      gpuSel.value = cfg.colabGpu || 'T4'
+      const authSel = el('select')
+      authSel.add(new Option('oauth2（默认浏览器授权）', 'oauth2'))
+      authSel.add(new Option('adc（gcloud 凭据，适合无头 Agent）', 'adc'))
+      authSel.value = cfg.colabAuth || 'oauth2'
+      box.append(
+        el('small', 'Colab 目标 GPU（高配不足自动降级 T4）'), gpuSel,
+        el('small', 'google-colab-cli 认证方式'), authSel,
+        button('保存 Colab CLI 配置', () => saveCfg({ colabGpu: gpuSel.value, colabAuth: authSel.value }), 'muted full'),
+        button('复制大模型 Colab CLI 调度指令', async () => {
+          try {
+            await navigator.clipboard.writeText(buildColabAgentPrompt())
+            notify('已复制官方 colab CLI 调度指令，可直接交给 Antigravity / Codex / Claude 执行。')
+          } catch {
+            notify('无法访问剪贴板，请直接查看 docs/CLOUD_RENDER.md。')
+          }
+        }, 'muted full')
+      )
+    } else if (id === 'colab-drive') {
+      const dirIn = el('input')
+      dirIn.placeholder = '本地 Google Drive 同步文件夹绝对路径'
+      dirIn.value = cfg.colabDrivePath || ''
+      box.append(
+        el('small', '本地 Google Drive 队列目录（配合 cloud/colab_drive_runner.py）'), dirIn,
+        button('保存 Drive 队列路径', () => saveCfg({ colabDrivePath: dirIn.value }), 'muted full')
+      )
+    }
+    parent.append(box)
   }
 
   function renderPanel() {
@@ -265,6 +366,7 @@ function start({ project, source }) {
       submitBtn
     )
     panel.append(form)
+    renderCloudConfigSection(panel)
 
     panel.append(el('h3', '任务队列与效果图画廊（' + renderJobs.length + '）'))
     if (!renderJobs.length) {

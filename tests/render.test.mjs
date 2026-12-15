@@ -64,3 +64,68 @@ test('RenderManager 可执行自定义后端任务、持久化记录并拦截非
   assert.equal(history[0].id, job.id)
   assert.equal(history[0].status, 'completed')
 })
+
+
+import { getPublicCloudConfig, loadCloudConfig, saveCloudConfig } from '../src/render/config.js'
+import { colabDriveBackend } from '../src/render/colab-drive.js'
+
+test('cloud-config 安全存储云端凭据且对外脱敏，留空保留原密钥', async t => {
+  const root = await tempRoot(t)
+  const saved = await saveCloudConfig({
+    modalEndpointUrl: 'https://demo--render.modal.run',
+    modalApiToken: 'secret-token-123',
+    runpodEndpointId: 'ep_abc12345',
+    runpodApiKey: 'rp_secret_456',
+    colabGpu: 'L4',
+    colabAuth: 'adc'
+  }, { root })
+
+  assert.equal(saved.modalEndpointUrl, 'https://demo--render.modal.run')
+  assert.equal(saved.hasModalApiToken, true)
+  assert.equal(saved.hasRunpodApiKey, true)
+  assert.equal('modalApiToken' in saved, false)
+  assert.equal('runpodApiKey' in saved, false)
+
+  // 更新其他字段时留空密钥不覆盖
+  await saveCloudConfig({ colabGpu: 'A100', modalApiToken: '' }, { root })
+  const full = await loadCloudConfig({ root })
+  assert.equal(full.modalApiToken, 'secret-token-123')
+  assert.equal(full.colabGpu, 'A100')
+
+  await assert.rejects(() => saveCloudConfig({ modalEndpointUrl: 'http://insecure.local' }, { root }), /https/)
+  await assert.rejects(() => saveCloudConfig({ colabGpu: 'RTX9999' }, { root }), /Colab GPU/)
+  const pub = await getPublicCloudConfig({ root })
+  assert.equal(pub.colabGpu, 'A100')
+})
+
+test('colab-drive 后端可将任务入队并在检测回传 PNG 后完成渲染', async t => {
+  const root = await tempRoot(t)
+  const driveDir = join(root, 'fake-drive')
+  await mkdir(driveDir, { recursive: true })
+  await mkdir(join(root, 'private'), { recursive: true })
+  await writeFile(join(root, 'private', 'scene.blend'), Buffer.from('BLENDER'))
+  await saveCloudConfig({ colabDrivePath: driveDir }, { root })
+
+  const det = await colabDriveBackend.detect({ root })
+  assert.equal(det.available, true)
+
+  const mgr = createRenderManager({ root, backends: [colabDriveBackend] })
+  const job = await mgr.submitJob({ backend: 'colab-drive', engine: 'cycles', samples: 32, width: 640, height: 360 })
+
+  // 模拟 Colab Runner 处理完并写回 done/
+  await new Promise(r => setTimeout(r, 80))
+  await mkdir(join(driveDir, 'done'), { recursive: true })
+  await writeFile(join(driveDir, 'done', `render_${job.id}.png`), pixel)
+  await writeFile(join(driveDir, 'done', `${job.id}.json`), JSON.stringify({
+    id: job.id,
+    device: 'CUDA:Tesla T4',
+    elapsedSec: 6.5
+  }))
+
+  for (let i = 0; i < 40 && (job.status === 'queued' || job.status === 'running'); i++) {
+    await new Promise(r => setTimeout(r, 150))
+  }
+  assert.equal(job.status, 'completed')
+  assert.equal(job.device, 'CUDA:Tesla T4')
+  assert.ok(await mgr.resolveRenderFile(job.outputFile))
+})

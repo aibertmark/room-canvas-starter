@@ -1,0 +1,58 @@
+"""
+在 Google Colab VM 内执行的 Blender 渲染脚本（由 `colab exec -s <name> -f cloud/colab_render_worker.py` 远程执行）。
+
+依赖上传到 VM 的两个文件：
+  - /content/scene.blend
+  - /content/render_scene.py
+参数通过 `colab exec --env RC_*=...` 安全注入。
+"""
+
+import os
+import subprocess
+import sys
+import urllib.request
+
+BLENDER_VERSION = os.environ.get("RC_BLENDER_VERSION", "5.2.1")
+BLENDER_MINOR = ".".join(BLENDER_VERSION.split(".")[:2])
+BLENDER_DIR = f"/content/blender-{BLENDER_VERSION}"
+BLENDER_BIN = os.path.join(BLENDER_DIR, "blender")
+BLENDER_URL = f"https://download.blender.org/release/Blender{BLENDER_MINOR}/blender-{BLENDER_VERSION}-linux-x64.tar.xz"
+
+
+def ensure_blender():
+    if os.path.isfile(BLENDER_BIN):
+        return BLENDER_BIN
+    tar_path = "/tmp/blender.tar.xz"
+    print(f"[RoomCanvas] Downloading Blender {BLENDER_VERSION}...", flush=True)
+    urllib.request.urlretrieve(BLENDER_URL, tar_path)
+    os.makedirs(BLENDER_DIR, exist_ok=True)
+    subprocess.run(["tar", "-xf", tar_path, "-C", BLENDER_DIR, "--strip-components=1"], check=True)
+    os.remove(tar_path)
+    return BLENDER_BIN
+
+
+def main():
+    blender = ensure_blender()
+    cmd = [
+        blender, "-b", "/content/scene.blend",
+        "--python-exit-code", "1",
+        "--python", "/content/render_scene.py", "--",
+        "--output", "/content/render_out.png",
+        "--engine", os.environ.get("RC_ENGINE", "cycles"),
+        "--samples", os.environ.get("RC_SAMPLES", "128"),
+        "--width", os.environ.get("RC_WIDTH", "1920"),
+        "--height", os.environ.get("RC_HEIGHT", "1080"),
+        "--denoise", os.environ.get("RC_DENOISE", "true"),
+        "--device", "auto",
+    ]
+    cam = os.environ.get("RC_CAMERA", "").strip()
+    if cam:
+        cmd.extend(["--camera", cam])
+
+    proc = subprocess.run(cmd, check=False)
+    if proc.returncode != 0:
+        sys.exit(proc.returncode)
+
+
+if __name__ == "__main__":
+    main()

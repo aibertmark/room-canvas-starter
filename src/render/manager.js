@@ -1,25 +1,14 @@
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { buildBlenderScene } from '../blender.js'
+import { colabCliBackend } from './colab-cli.js'
+import { colabDriveBackend } from './colab-drive.js'
 import { localMetalBackend } from './local-metal.js'
+import { modalBackend } from './modal.js'
+import { runpodBackend } from './runpod.js'
 
 const safeRenderPng = /^[a-z0-9][a-z0-9_-]{0,95}\.png$/i
 const maxJobs = 50
-
-function makeStubBackend(id, name, description) {
-  return {
-    id,
-    name,
-    kind: 'cloud',
-    description,
-    async detect() {
-      return { available: false, reason: '预留云端插槽（模块 5 接入配置与执行驱动）' }
-    },
-    async run() {
-      throw Object.assign(new Error(`渲染后端 ${name} 将在模块 5 接入，当前可先使用「本机 Metal GPU」。`), { status: 501 })
-    }
-  }
-}
 
 async function ensureOrdinaryDir(dir) {
   try {
@@ -44,10 +33,10 @@ export function createRenderManager({ root, backends = null } = {}) {
   const registry = new Map()
   const defaults = backends || [
     localMetalBackend,
-    makeStubBackend('modal', 'Modal Serverless GPU API', '按秒计费全自动云端 Blender Cycles GPU 渲染（L4/A10G/A100）。'),
-    makeStubBackend('runpod', 'RunPod Serverless GPU API', '按秒计费 RunPod 无服务器 GPU 渲染集群。'),
-    makeStubBackend('colab-cli', 'Colab (google-colab-cli / 大模型调度)', '通过官方 colab CLI 或交由 Antigravity / Codex / Claude 调度 Colab GPU 渲染。'),
-    makeStubBackend('colab-drive', 'Colab + Google Drive 队列', '打包任务写入 Google Drive 队列，由 Colab Notebook 批量渲染回传。')
+    modalBackend,
+    runpodBackend,
+    colabCliBackend,
+    colabDriveBackend
   ]
   for (const b of defaults) registry.set(b.id, b)
 

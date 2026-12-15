@@ -23,11 +23,14 @@ npm start
 
 | 想做什么 | 操作 |
 | --- | --- |
-| 查尺寸或图纸 | 切到平面，点房名。可查看宽、深、面积、层高和已关联的图纸 |
+| 查尺寸或图纸 | 切到平面，点房名。可查看宽、深、面积、层高、门窗开口与关联图纸 |
+| 导入平面图与编辑 | 点编辑，上传 PNG/JPG/PDF/DXF，两点校准比例尺、画多边形房间、拖角点或点墙加门窗 |
 | 进入房间 | 在 3D 灰模或实景点房间。拖动旋转，滚轮缩放，Esc 返回全屋实景 |
-| 比选材料 | 进入房间，点换材，选地面、墙面或木饰面。用底栏切换 A、B 和昼夜 |
+| 比选材料 | 进入房间，点换材，选地面、墙面或木饰面。用底栏切换 A、B 和昼夜，可保存到本地项目 |
 | 看管线 | 点水电，选择一条线路。查看全屋走向及各点的三维坐标 |
-| 保存结果 | 取景可下载当前视角 PNG。换材面板可导出当前方案 JSON |
+| Blender 建模与 MCP | 点 Blender，一键生成 `private/scene.blend` 与 GLB，在 Blender 5.2 中打开或交由大模型 MCP 搭配 BlenderKit / Poly Haven 软装 |
+| 本机 / 云端光追渲染 | 点渲染，自由切换本机 Metal GPU、Modal、RunPod、官方 `colab` CLI（支持大模型调度）或 Colab + Google Drive 队列，成图进入画廊对比 |
+| 保存结果 | 取景可下载当前视角 PNG。编辑与换材面板可直接写入 `private/project.json`（自动备份）或导出 JSON |
 
 试配保留在页面内存中，刷新会重置。A、B 初始相同，各自独立。导出的 JSON 只引用素材文件名，保管时请一并留存对应文件。
 
@@ -43,4 +46,4 @@ npm start
 
 这是可运行的架构参考。首版支持轴对齐矩形空间、程序化家具、表面试配、折线路径和浏览器快照。CAD、PDF 或照片需要先整理成结构化数据。渲染使用示意光照，快照取自当前实时画面。没有自动测绘、工程核验、离线光追或设备控制。实物颜色请结合现场样板判断。
 
-[查看模块划分与扩展建议](docs/ARCHITECTURE.md) · [查看虚构示例](example/project.json) · [查看 Codex 工作约定](AGENTS.md)
+[查看模块划分与扩展建议](docs/ARCHITECTURE.md) · [查看数据协议 v1/v2](docs/DATA.md) · [查看 Blender MCP 指南](docs/BLENDER_MCP.md) · [查看多算力云端渲染指南](docs/CLOUD_RENDER.md) · [查看虚构示例](example/project.json) · [查看 Codex 工作约定](AGENTS.md)

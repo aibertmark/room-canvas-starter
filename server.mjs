@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from './src/blender.js'
 import { parseDxf } from './src/dxf.js'
+import { getPublicCloudConfig, saveCloudConfig } from './src/render/config.js'
 import { createRenderManager } from './src/render/manager.js'
 import { collectProjectAssets, validateProject } from './src/validate.js'
 
@@ -263,6 +264,28 @@ export async function createViewer({ root = here, example = false } = {}) {
     if (req.method === 'GET' && url === '/api/render/backends') {
       const backends = await renderManager.listBackends()
       return send(200, JSON.stringify({ backends }), '.json')
+    }
+
+    if (req.method === 'GET' && url === '/api/render/config') {
+      if (example) return send(200, JSON.stringify({ config: {} }), '.json')
+      const config = await getPublicCloudConfig({ root })
+      return send(200, JSON.stringify({ config }), '.json')
+    }
+
+    if (req.method === 'PUT' && url === '/api/render/config') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法保存云端配置。' }), '.json')
+      if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+        return send(415, JSON.stringify({ error: '仅接收 application/json 内容。' }), '.json')
+      }
+      try {
+        const raw = (await readBuffer(req, 64 * 1024)).toString('utf8')
+        const patch = JSON.parse(raw)
+        const config = await saveCloudConfig(patch, { root })
+        const backends = await renderManager.listBackends()
+        return send(200, JSON.stringify({ ok: true, config, backends }), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '保存云端配置失败。' }), '.json')
+      }
     }
 
     if (req.method === 'GET' && url === '/api/render/jobs') {
