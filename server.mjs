@@ -538,7 +538,16 @@ export async function createViewer({ root = here, example = false } = {}) {
         const paperScale = Number(query.get('scale') || 50)
         const wallThicknessMm = Number(query.get('wall') || 180)
         const theme = query.get('theme') === 'blueprint' ? 'blueprint' : 'light'
-        const opts = { sheet, level, paperScale, wallThicknessMm, theme }
+        const elevationRoomId = query.get('room') || null
+        let baseline = null
+        if (!example) {
+          try {
+            const bp = path.join(root, 'private', 'baseline.json')
+            await ordinary(bp, false, maxProjectBytes)
+            baseline = JSON.parse(await readFile(bp, 'utf8'))
+          } catch { /* no baseline yet */ }
+        }
+        const opts = { sheet, level, paperScale, wallThicknessMm, theme, elevationRoomId, baseline }
         const tag = `${sheet}${level == null ? '_all' : '_L' + level}`
         if (format === 'svg') {
           const svg = generateCadSvg(current.project, opts)
@@ -555,6 +564,115 @@ export async function createViewer({ root = here, example = false } = {}) {
         return send(200, dxf, '.dxf')
       } catch (err) {
         return send(400, JSON.stringify({ error: err.message || '生成 CAD 施工图失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'GET' && url === '/api/baseline') {
+      if (example) return send(200, JSON.stringify({ exists: false, baseline: null }), '.json')
+      try {
+        const bp = path.join(root, 'private', 'baseline.json')
+        await ordinary(bp, false, maxProjectBytes)
+        const baseline = JSON.parse(await readFile(bp, 'utf8'))
+        return send(200, JSON.stringify({ exists: true, baseline }), '.json')
+      } catch {
+        return send(200, JSON.stringify({ exists: false, baseline: null }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/baseline') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法锁定原始结构基准。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, maxProjectBytes)).toString('utf8').trim()
+        const payload = raw ? JSON.parse(raw) : current.project
+        const valid = validateProject(payload)
+        const privateDir = path.join(root, 'private')
+        await ensureDir(privateDir)
+        const bp = path.join(privateDir, 'baseline.json')
+        const tmp = path.join(privateDir, '.baseline-' + process.pid + '-' + Date.now() + '.json')
+        await writeFile(tmp, JSON.stringify(valid, null, 2) + '\n', 'utf8')
+        await rename(tmp, bp)
+        return send(200, JSON.stringify({ ok: true, roomCount: valid.rooms.length }), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '锁定原始结构失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'GET' && url === '/api/projects') {
+      if (example) return send(200, JSON.stringify({ projects: [] }), '.json')
+      try {
+        const dir = path.join(root, 'private', 'projects')
+        const names = await readdir(dir).catch(() => [])
+        const projects = []
+        for (const n of names.filter(f => /^[a-z0-9][a-z0-9_-]{0,47}\.json$/i.test(f)).sort()) {
+          const fp = path.join(dir, n)
+          const st = await lstat(fp).catch(() => null)
+          if (!st || !st.isFile() || st.size > maxProjectBytes) continue
+          let title = n.replace(/\.json$/i, ''), roomCount = 0
+          try {
+            const p = JSON.parse(await readFile(fp, 'utf8'))
+            title = String(p.title || title)
+            roomCount = Array.isArray(p.rooms) ? p.rooms.length : 0
+          } catch { /* ignore */ }
+          projects.push({ slug: n.replace(/\.json$/i, ''), file: n, title, roomCount, size: st.size, mtime: st.mtime.toISOString() })
+        }
+        return send(200, JSON.stringify({ projects }), '.json')
+      } catch (err) {
+        return send(500, JSON.stringify({ error: err.message || '读取方案库失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/projects/save-as') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法另存方案。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, maxProjectBytes)).toString('utf8').trim()
+        const body = raw ? JSON.parse(raw) : {}
+        const title = String(body.title || current.project?.title || '未命名方案').trim().slice(0, 80)
+        const rawSlug = String(body.slug || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_')
+        const slug = (/^[a-z0-9][a-z0-9_-]{0,47}$/.test(rawSlug) ? rawSlug : 'plan_' + Date.now().toString(36))
+        const proj = validateProject({ ...(body.project || current.project), title })
+        const dir = path.join(root, 'private', 'projects')
+        await ensureDir(path.join(root, 'private'))
+        await ensureDir(dir)
+        const target = path.join(dir, slug + '.json')
+        const tmp = path.join(dir, '.save-' + process.pid + '-' + Date.now() + '.json')
+        await writeFile(tmp, JSON.stringify(proj, null, 2) + '\n', 'utf8')
+        await rename(tmp, target)
+        return send(200, JSON.stringify({ ok: true, slug, title, roomCount: proj.rooms.length }), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '另存方案失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/projects/switch') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法切换方案。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 16 * 1024)).toString('utf8').trim()
+        const body = raw ? JSON.parse(raw) : {}
+        const slug = String(body.slug || '')
+        if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(slug)) return send(400, JSON.stringify({ error: '方案标识不合法。' }), '.json')
+        const fp = path.join(root, 'private', 'projects', slug + '.json')
+        await ordinary(fp, false, maxProjectBytes)
+        const parsed = JSON.parse(await readFile(fp, 'utf8'))
+        current = await savePrivateProject(parsed, { root })
+        return send(200, JSON.stringify({ ok: true, project: current.project, slug }), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '切换方案失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/projects/delete') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 16 * 1024)).toString('utf8').trim()
+        const body = raw ? JSON.parse(raw) : {}
+        const slug = String(body.slug || '')
+        if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(slug)) return send(400, JSON.stringify({ error: '方案标识不合法。' }), '.json')
+        const fp = path.join(root, 'private', 'projects', slug + '.json')
+        await ordinary(fp, false, maxProjectBytes)
+        await rm(fp)
+        return send(200, JSON.stringify({ ok: true, deleted: slug }), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '删除方案失败。' }), '.json')
       }
     }
 

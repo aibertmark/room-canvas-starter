@@ -63,7 +63,8 @@
         <div id="save-bar" class="save-bar">
           <span id="dirty-dot" class="dirty-dot" hidden>● 有未保存修改</span>
           <div class="save-bar-acts">
-            <button id="history-btn" class="mini" title="查看并一键恢复历史备份">历史备份</button>
+            <button id="projects-btn" class="mini" title="多项目与多方案管理">方案库</button>
+            <button id="history-btn" class="mini" title="查看并一键恢复历史备份">历史</button>
             <button id="save-global" class="mini save-now" title="保存当前项目 (Ctrl/Cmd+S)">保存项目</button>
           </div>
         </div>
@@ -109,6 +110,13 @@
       <button id="history-close">关闭</button>
     </div>
     <div id="history-list" class="history-list"></div>
+  </dialog>
+  <dialog id="projects-dialog" class="history-dialog" aria-label="多项目与多方案库管理">
+    <div class="cad-bar">
+      <strong>多项目 / 多方案管理中心</strong>
+      <button id="projects-close">关闭</button>
+    </div>
+    <div id="projects-body" class="history-list"></div>
   </dialog>
   <noscript>需要在浏览器中启用 JavaScript。</noscript>
 </body>

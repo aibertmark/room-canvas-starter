@@ -12,14 +12,15 @@ const encodeDxfText = s => Array.from(String(s ?? '').replace(/[\r\n]+/g, ' ')).
 }).join('')
 
 const SHEET_LABELS = {
-  all: '全套六专业施工图合集（建施+布置+吊顶+灯控+水电+立面）',
+  all: '全套专业施工图合集（建施+布置+吊顶+灯控+水电排水+立面）',
+  demolition: '00 墙体拆改图（红虚线拆除 / 黄双线新砌）',
   arch: '01 建筑平面尺寸与墙体定位图',
   furn: '02 平面家具布置图',
   ceiling: '03 天花吊顶布置图（含灯槽与风口）',
   switch: '04 开关灯具控制虚线图',
-  mep: '05 给排水与强弱电综合水电施工图',
+  mep: '05 给排水与强弱电综合水电施工图（含排水坡度与地漏）',
   elevation: '06 室内主要墙面展开立面图',
-  combined: '建筑+家具+水电综合总图'
+  combined: '建筑+家具+水电排水综合总图'
 }
 
 const MEP_META = {
@@ -32,6 +33,8 @@ const MEP_META = {
 const DXF_LAYERS = [
   ['A-WALL', 7, 'CONTINUOUS'],
   ['A-WALL-IN', 8, 'CONTINUOUS'],
+  ['A-DEMO', 1, 'DASHED'],
+  ['A-NEW-WALL', 2, 'CONTINUOUS'],
   ['A-DOOR', 3, 'CONTINUOUS'],
   ['A-WIND', 4, 'CONTINUOUS'],
   ['A-FURN', 8, 'CONTINUOUS'],
@@ -42,6 +45,7 @@ const DXF_LAYERS = [
   ['A-DIMS', 2, 'CONTINUOUS'],
   ['A-ANNO-TEXT', 7, 'CONTINUOUS'],
   ['M-WATER', 5, 'DASHED'],
+  ['M-DRAIN', 6, 'DASHED'],
   ['E-POWER', 30, 'CONTINUOUS'],
   ['E-LIGHT', 2, 'DASHED'],
   ['E-SW-LINK', 1, 'DASHED'],
@@ -178,6 +182,7 @@ function makeControlArc(layer, x1, y1, x2, y2, bulge = 0.24) {
 /** 构造单张图纸所需的建筑、门窗、轴网、尺寸、家具、天花吊顶、开关灯控与水电图元（坐标单位：毫米）。 */
 function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options = {}) {
   if (sheetKind === 'elevation') return buildElevationSheet(project, floorRooms, options)
+  if (sheetKind === 'demolition') return buildDemolitionSheet(project, floorRooms, options)
   const wallT = Math.max(80, Math.min(360, Number(options.wallThicknessMm || 180)))
   const showArch = true
   const showDims = sheetKind === 'arch' || sheetKind === 'combined' || sheetKind === 'ceiling'
@@ -559,6 +564,47 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
       }
       if (hit) mepUsed.push(rt)
     }
+
+    // 4.5 排水系统（DN110 排污立管 + 马桶坑距 305mm + DN50 防臭地漏 DL + 台盆/厨房排水支管与 i=1.5% 坡度）
+    for (const room of floorRooms) {
+      const isBath = room.kind === 'bath'
+      const isKit = room.kind === 'kitchen' || room.kind === 'open_hall'
+      const isUtil = /家政|洗衣/.test(room.name)
+      if (!isBath && !isKit && !isUtil) continue
+      const b = roomBounds(room)
+      if (isBath) {
+        const [sx, sy] = toCad(b.x + 0.16, b.z + 0.22) // DN110 排污立管
+        const [tx, ty] = toCad(b.x + 0.31, b.z + b.depth * 0.52) // 马桶坑距 305mm
+        const [dx, dy] = toCad(b.maxX - 0.35, b.maxZ - 0.35) // 淋浴防臭地漏 DL
+        const [vx, vy] = toCad(b.x + 0.25, b.z + Math.min(0.65, b.depth * 0.25)) // 台盆排水
+        circles.push({ layer: 'M-DRAIN', cx: sx, cy: sy, r: 165 })
+        circles.push({ layer: 'M-DRAIN', cx: sx, cy: sy, r: 95 })
+        texts.push({ layer: 'M-DRAIN', x: sx + 220, y: sy, h: 100, text: 'DN110污立管', align: 'left' })
+        // 马桶坑距与排污支管
+        circles.push({ layer: 'M-DRAIN', cx: tx, cy: ty, r: 110 })
+        addLine('M-DRAIN', tx, ty, sx, ty, true)
+        addLine('M-DRAIN', sx, ty, sx, sy, true)
+        texts.push({ layer: 'M-DRAIN', x: tx + 160, y: ty, h: 95, text: '坑距305', align: 'left' })
+        // 防臭地漏 + 1.5% 坡度线
+        circles.push({ layer: 'M-DRAIN', cx: dx, cy: dy, r: 85 })
+        addLine('M-DRAIN', dx - 60, dy - 60, dx + 60, dy + 60)
+        addLine('M-DRAIN', dx - 60, dy + 60, dx + 60, dy - 60)
+        addLine('M-DRAIN', dx, dy, sx, dy, true)
+        addLine('M-DRAIN', sx, dy, sx, sy, true)
+        texts.push({ layer: 'M-DRAIN', x: dx, y: dy - 140, h: 95, text: 'DL地漏 i=1.5%', align: 'center' })
+        addLine('M-DRAIN', vx, vy, sx, sy, true)
+      } else if (isKit) {
+        const [kx, ky] = toCad(b.x + Math.min(1.15, b.width * 0.32), b.z + 0.22)
+        const [rx, ry] = toCad(b.x + 0.16, b.z + 0.22)
+        circles.push({ layer: 'M-DRAIN', cx: rx, cy: ry, r: 130 })
+        addLine('M-DRAIN', kx, ky, rx, ry, true)
+        texts.push({ layer: 'M-DRAIN', x: kx, y: ky - 150, h: 95, text: 'DN50厨房排水 i=1.5%', align: 'center' })
+      } else {
+        const [ux, uy] = toCad(b.x + 0.22, b.z + b.depth * 0.5)
+        circles.push({ layer: 'M-DRAIN', cx: ux, cy: uy, r: 85 })
+        texts.push({ layer: 'M-DRAIN', x: ux + 130, y: uy, h: 95, text: '洗衣机地漏', align: 'left' })
+      }
+    }
   }
 
   // 5. 工程图框、指北针、图例与图签
@@ -588,8 +634,8 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
   if (showMep) {
     const lx = modelW + 1700
     const lyTop = frameY + frameH - 1800
-    addRect('A-TITLE', lx, lyTop - 3600, 3600, 3600)
-    texts.push({ layer: 'A-TITLE', x: lx + 1800, y: lyTop - 260, h: 220, text: '水电施工图例与回路', align: 'center' })
+    addRect('A-TITLE', lx, lyTop - 4050, 3600, 4050)
+    texts.push({ layer: 'A-TITLE', x: lx + 1800, y: lyTop - 260, h: 220, text: '给排水与强弱电图例', align: 'center' })
     addLine('A-TITLE', lx, lyTop - 480, lx + 3600, lyTop - 480)
     const legendOrder = ['water', 'power', 'light', 'network']
     legendOrder.forEach((k, idx) => {
@@ -599,10 +645,13 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
       circles.push({ layer: m.layer, cx: lx + 570, cy: y, r: 75 })
       texts.push({ layer: 'A-TITLE', x: lx + 1100, y, h: 155, text: m.label, align: 'left' })
     })
-    addLine('A-TITLE', lx, lyTop - 2460, lx + 3600, lyTop - 2460)
-    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 2740, h: 135, text: '双圈=跨层立管  ⊗=照明点  ○=插座', align: 'left' })
-    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3040, h: 135, text: '实线=走地/下返  虚线=顶棚暗敷', align: 'left' })
-    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3340, h: 135, text: `本层回路数：${mepUsed.length} 路（强弱电错槽≥480mm）`, align: 'left' })
+    addLine('M-DRAIN', lx + 220, lyTop - 2500, lx + 920, lyTop - 2500, true)
+    circles.push({ layer: 'M-DRAIN', cx: lx + 570, cy: lyTop - 2500, r: 85 })
+    texts.push({ layer: 'A-TITLE', x: lx + 1100, y: lyTop - 2500, h: 155, text: '排污/地漏(DN110/50 · i=1.5%)', align: 'left' })
+    addLine('A-TITLE', lx, lyTop - 2840, lx + 3600, lyTop - 2840)
+    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3140, h: 135, text: '双圈=跨层立管  ⊗=照明/地漏  ○=插座', align: 'left' })
+    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3440, h: 135, text: '实线=走地/下返  虚线=走顶/排水坡管', align: 'left' })
+    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3740, h: 135, text: `本层回路数：${mepUsed.length} 路（强弱电错槽≥480mm）`, align: 'left' })
   } else if (showCeiling || showSwitch) {
     const lx = modelW + 1700
     const lyTop = frameY + frameH - 1800
@@ -665,10 +714,111 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
   }
 }
 
-/** 生成室内主要墙面真实毫米比例展开立面图（含门窗高度、护墙/背景墙造型与水电点位高度标尺）。 */
+/** 生成墙体拆改图（对比原始结构快照 baseline vs 当前设计，红虚线=拆除墙体，黄双线=新砌墙体）。 */
+function buildDemolitionSheet(project, floorRooms, options = {}) {
+  const lv = roomLevel(floorRooms[0])
+  const baseRooms = (options.baseline?.rooms || []).filter(r => roomLevel(r) === lv)
+  const allBoxes = [...floorRooms, ...baseRooms].map(roomBounds)
+  const minX = Math.min(...allBoxes.map(b => b.x))
+  const maxX = Math.max(...allBoxes.map(b => b.maxX))
+  const minZ = Math.min(...allBoxes.map(b => b.z))
+  const maxZ = Math.max(...allBoxes.map(b => b.maxZ))
+  const toCad = (wx, wz) => [mm(wx - minX), mm(maxZ - wz)]
+  const modelW = mm(maxX - minX)
+  const modelH = mm(maxZ - minZ)
+  const lines = [], arcs = [], circles = [], texts = []
+  const addLine = (layer, x1, y1, x2, y2, dash = false) => lines.push({ layer, x1, y1, x2, y2, dash })
+  const addRect = (layer, x, y, w, h, dash = false) => {
+    addLine(layer, x, y, x + w, y, dash); addLine(layer, x + w, y, x + w, y + h, dash)
+    addLine(layer, x + w, y + h, x, y + h, dash); addLine(layer, x, y + h, x, y, dash)
+  }
+
+  const wallMatches = (wA, listB) => {
+    const midA = [(wA.a[0] + wA.b[0]) / 2, (wA.a[1] + wA.b[1]) / 2]
+    return listB.some(wB => {
+      const sameDir = Math.abs(wA.dir[0] * wB.dir[0] + wA.dir[1] * wB.dir[1]) > 0.96
+      if (!sameDir) return false
+      const dx = midA[0] - wB.a[0], dz = midA[1] - wB.a[1]
+      const perp = Math.abs(dx * (-wB.dir[1]) + dz * wB.dir[0])
+      const proj = dx * wB.dir[0] + dz * wB.dir[1]
+      return perp < 0.08 && proj >= -0.08 && proj <= wB.length + 0.08
+    })
+  }
+
+  const curWalls = floorRooms.flatMap(r => roomWalls(r).map(w => ({ ...w, h: r.height })))
+  const oldWalls = baseRooms.flatMap(r => roomWalls(r).map(w => ({ ...w, h: r.height })))
+  let demoLen = 0, demoArea = 0, newLen = 0, newArea = 0
+
+  if (oldWalls.length) {
+    // 1. 拆除墙体（存在于原始基准但不在当前设计中 -> 红虚线 + 斜线剖面）
+    for (const w of oldWalls) {
+      if (wallMatches(w, curWalls)) continue
+      const [ax, ay] = toCad(w.a[0], w.a[1])
+      const [bx, by] = toCad(w.b[0], w.b[1])
+      const nx = w.inward[0] * 90, ny = -w.inward[1] * 90
+      addLine('A-DEMO', ax, ay, bx, by, true)
+      addLine('A-DEMO', ax + nx, ay + ny, bx + nx, by + ny, true)
+      texts.push({ layer: 'A-DEMO', x: (ax + bx) / 2, y: (ay + by) / 2 + 120, h: 120, text: `拆除 ${Math.round(w.length * 1000)}`, align: 'center' })
+      demoLen += w.length; demoArea += w.length * w.h
+    }
+    // 2. 新砌墙体与保留墙体
+    for (const w of curWalls) {
+      const [ax, ay] = toCad(w.a[0], w.a[1])
+      const [bx, by] = toCad(w.b[0], w.b[1])
+      const nx = w.inward[0] * 90, ny = -w.inward[1] * 90
+      const isNew = !wallMatches(w, oldWalls)
+      const layer = isNew ? 'A-NEW-WALL' : 'A-WALL'
+      addLine(layer, ax, ay, bx, by)
+      addLine(isNew ? 'A-NEW-WALL' : 'A-WALL-IN', ax + nx, ay + ny, bx + nx, by + ny)
+      if (isNew) {
+        texts.push({ layer: 'A-NEW-WALL', x: (ax + bx) / 2, y: (ay + by) / 2 - 120, h: 120, text: `新砌 ${Math.round(w.length * 1000)}`, align: 'center' })
+        newLen += w.length; newArea += w.length * w.h
+      }
+    }
+  } else {
+    for (const w of curWalls) {
+      const [ax, ay] = toCad(w.a[0], w.a[1])
+      const [bx, by] = toCad(w.b[0], w.b[1])
+      addLine('A-WALL', ax, ay, bx, by)
+    }
+  }
+
+  for (const r of floorRooms) {
+    const [rcx, rcz] = roomCentroid(r)
+    const [tx, ty] = toCad(rcx, rcz)
+    texts.push({ layer: 'A-ANNO-TEXT', x: tx, y: ty, h: 185, text: r.name, align: 'center' })
+  }
+
+  const padL = 1800, padR = 5400, padB = 2200, padT = 1800
+  const frameX = -padL, frameY = -padB, frameW = modelW + padL + padR, frameH = modelH + padB + padT
+  addRect('A-TITLE', frameX, frameY, frameW, frameH)
+  addRect('A-TITLE', frameX + 180, frameY + 180, frameW - 360, frameH - 360)
+
+  const lx = modelW + 1200, lyTop = frameY + frameH - 1600
+  addRect('A-TITLE', lx, lyTop - 3200, 3600, 3200)
+  texts.push({ layer: 'A-TITLE', x: lx + 1800, y: lyTop - 260, h: 210, text: '墙体拆改图例与工程量', align: 'center' })
+  addLine('A-TITLE', lx, lyTop - 480, lx + 3600, lyTop - 480)
+  addLine('A-WALL', lx + 220, lyTop - 860, lx + 880, lyTop - 860)
+  texts.push({ layer: 'A-TITLE', x: lx + 1040, y: lyTop - 860, h: 150, text: '原有保留结构墙体', align: 'left' })
+  addLine('A-DEMO', lx + 220, lyTop - 1340, lx + 880, lyTop - 1340, true)
+  texts.push({ layer: 'A-DEMO', x: lx + 1040, y: lyTop - 1340, h: 150, text: `拆除墙体：${demoLen.toFixed(2)}m（约 ${demoArea.toFixed(1)}m²）`, align: 'left' })
+  addLine('A-NEW-WALL', lx + 220, lyTop - 1820, lx + 880, lyTop - 1820)
+  texts.push({ layer: 'A-NEW-WALL', x: lx + 1040, y: lyTop - 1820, h: 150, text: `新砌隔墙：${newLen.toFixed(2)}m（约 ${newArea.toFixed(1)}m²）`, align: 'left' })
+  texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 2460, h: 130, text: oldWalls.length ? '已对比原始结构基准（严禁拆除承重墙与剪力墙）' : '提示：点“锁定原始结构基准”后修改墙体即自动算量', align: 'left' })
+
+  const tbW = Math.min(frameW - 500, 7000), tbH = 1100
+  const tbX = frameX + frameW - 180 - tbW, tbY = frameY + 180
+  addRect('A-TITLE', tbX, tbY, tbW, tbH)
+  texts.push({ layer: 'A-TITLE', x: tbX + 180, y: tbY + 680, h: 200, text: `项目：${project.title || 'Room Canvas'}`, align: 'left' })
+  texts.push({ layer: 'A-TITLE', x: tbX + 180, y: tbY + 260, h: 190, text: `图名：${formatLevel(lv)} ${SHEET_LABELS.demolition}`, align: 'left' })
+  return { title: `${formatLevel(lv)} 墙体拆改图`, level: lv, sheetKind: 'demolition', bounds: { x: frameX, y: frameY, w: frameW, h: frameH }, lines, arcs, circles, texts }
+}
+
+/** 生成室内主要墙面真实毫米比例展开立面图（支持指定任意房间输出完整 A/B/C/D 四面立面）。 */
 function buildElevationSheet(project, floorRooms, options = {}) {
+  const focusRoom = options.elevationRoomId ? (project.rooms || []).find(r => r.id === options.elevationRoomId) : null
   const indoor = floorRooms.filter(r => !['courtyard', 'terrace'].includes(r.kind))
-  const list = (indoor.length ? indoor : floorRooms).slice(0, 4)
+  const list = focusRoom ? [focusRoom] : (indoor.length ? indoor : floorRooms).slice(0, 4)
   const lines = []
   const arcs = []
   const circles = []
@@ -681,7 +831,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
     addLine(layer, x, y + h, x, y, dash)
   }
 
-  // 每个空间挑 2 面代表性墙（优先有窗墙 + 最长实墙），按两列网格排布
+  // 若指定了单房间则输出该房间完整 A/B/C/D 全墙面立面；否则每间挑 2 面代表墙
   const panels = []
   const dirLabel = wall => {
     const [nx, nz] = wall.inward
@@ -698,11 +848,22 @@ function buildElevationSheet(project, floorRooms, options = {}) {
       if (!byOpening.has(o.wall)) byOpening.set(o.wall, [])
       byOpening.get(o.wall).push(o)
     }
-    const sorted = [...walls].sort((a, b) => b.length - a.length)
-    const featureWall = sorted.find(w => !(byOpening.get(w.index)?.length)) || sorted[0]
-    const secondWall = sorted.find(w => w.index !== featureWall.index && byOpening.get(w.index)?.length) || sorted.find(w => w.index !== featureWall.index)
-    panels.push({ room, wall: featureWall, openings: byOpening.get(featureWall.index) || [], isFeature: true })
-    if (secondWall) panels.push({ room, wall: secondWall, openings: byOpening.get(secondWall.index) || [], isFeature: false })
+    if (focusRoom) {
+      const sorted = [...walls].sort((a, b) => a.index - b.index).slice(0, 6)
+      let markedFeature = false
+      for (const w of sorted) {
+        const ops = byOpening.get(w.index) || []
+        const isFeat = !markedFeature && ops.length === 0
+        if (isFeat) markedFeature = true
+        panels.push({ room, wall: w, openings: ops, isFeature: isFeat })
+      }
+    } else {
+      const sorted = [...walls].sort((a, b) => b.length - a.length)
+      const featureWall = sorted.find(w => !(byOpening.get(w.index)?.length)) || sorted[0]
+      const secondWall = sorted.find(w => w.index !== featureWall.index && byOpening.get(w.index)?.length) || sorted.find(w => w.index !== featureWall.index)
+      panels.push({ room, wall: featureWall, openings: byOpening.get(featureWall.index) || [], isFeature: true })
+      if (secondWall) panels.push({ room, wall: secondWall, openings: byOpening.get(secondWall.index) || [], isFeature: false })
+    }
   }
 
   const colGap = 2400
@@ -1056,17 +1217,19 @@ export function generateCadSvg(project, options = {}) {
 
   const colors = blueprint
     ? {
-        bg: '#0d2847', 'A-WALL': '#ffffff', 'A-WALL-IN': '#b9d6f2', 'A-DOOR': '#7be3a6', 'A-WIND': '#74d7f7',
+        bg: '#0d2847', 'A-WALL': '#ffffff', 'A-WALL-IN': '#b9d6f2', 'A-DEMO': '#ff6b6b', 'A-NEW-WALL': '#ffd166',
+        'A-DOOR': '#7be3a6', 'A-WIND': '#74d7f7',
         'A-FURN': '#8fb3d4', 'A-CEIL': '#d0a8ff', 'A-CEIL-COVE': '#6be6ff', 'A-ELEV': '#ffffff',
         'A-GRID': '#5d84ab', 'A-DIMS': '#ffe07d', 'A-ANNO-TEXT': '#f4f8fc', 'A-TITLE': '#d7e8f7',
-        'M-WATER': MEP_META.water.colorBlue, 'E-POWER': MEP_META.power.colorBlue,
+        'M-WATER': MEP_META.water.colorBlue, 'M-DRAIN': '#4fd1c5', 'E-POWER': MEP_META.power.colorBlue,
         'E-LIGHT': MEP_META.light.colorBlue, 'E-SW-LINK': '#ff7d70', 'E-NET': MEP_META.network.colorBlue
       }
     : {
-        bg: '#ffffff', 'A-WALL': '#18221e', 'A-WALL-IN': '#586660', 'A-DOOR': '#1f7a52', 'A-WIND': '#247199',
+        bg: '#ffffff', 'A-WALL': '#18221e', 'A-WALL-IN': '#586660', 'A-DEMO': '#d63031', 'A-NEW-WALL': '#d97706',
+        'A-DOOR': '#1f7a52', 'A-WIND': '#247199',
         'A-FURN': '#8a6b48', 'A-CEIL': '#6b4fa3', 'A-CEIL-COVE': '#0b84a5', 'A-ELEV': '#18221e',
         'A-GRID': '#94a3b8', 'A-DIMS': '#8a5a10', 'A-ANNO-TEXT': '#1e293b', 'A-TITLE': '#1e293b',
-        'M-WATER': MEP_META.water.colorLight, 'E-POWER': MEP_META.power.colorLight,
+        'M-WATER': MEP_META.water.colorLight, 'M-DRAIN': '#00897b', 'E-POWER': MEP_META.power.colorLight,
         'E-LIGHT': MEP_META.light.colorLight, 'E-SW-LINK': '#d9483b', 'E-NET': MEP_META.network.colorLight
       }
 

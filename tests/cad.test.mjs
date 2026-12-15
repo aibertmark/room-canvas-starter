@@ -35,7 +35,7 @@ test('generateCadSvg 与 collectCadSchedules 生成完整矢量施工蓝图、�
 
   const svgLight = generateCadSvg(proj, { sheet: 'mep', theme: 'light' })
   assert.ok(svgLight.startsWith('<svg '))
-  assert.ok(svgLight.includes('水电施工图例与回路'))
+  assert.ok(svgLight.includes('给排水与强弱电图例'))
   assert.ok(svgLight.includes('</svg>'))
 
   const svgBlue = generateCadSvg(proj, { sheet: 'all', theme: 'blueprint' })
@@ -57,4 +57,19 @@ test('generateCadSvg 与 collectCadSchedules 生成完整矢量施工蓝图、�
   const boq = generateBoqCsv(proj)
   assert.ok(boq.startsWith('\uFEFF'), 'BOQ CSV 应带 UTF-8 BOM 以防 Excel 乱码')
   assert.ok(boq.includes('地面净面积') && boq.includes('配电箱总计'))
+
+  // P2: 验证拆改图（红拆/黄砌）、指定单房间四面立面图与排水地漏图层
+  const modified = structuredClone(proj)
+  modified.rooms[0].width = 4.2
+  modified.rooms[1].x = 4.2
+  modified.rooms[1].width = 4.0
+  const demoSvg = generateCadSvg(modified, { sheet: 'demolition', baseline: proj })
+  assert.ok(demoSvg.includes('拆除墙体') && demoSvg.includes('新砌隔墙'))
+  assert.ok(demoSvg.includes('#d63031') && demoSvg.includes('#d97706'))
+  const elev4 = generateCadSvg(proj, { sheet: 'elevation', elevationRoomId: proj.rooms[0].id })
+  assert.ok(elev4.includes('立面 A-A') && elev4.includes('立面 D-D'), '指定单房间应输出完整 A-D 四面立面')
+  const bathProj = structuredClone(proj)
+  bathProj.rooms[0].kind = 'bath'
+  const drainSvg = generateCadSvg(bathProj, { sheet: 'mep' })
+  assert.ok(drainSvg.includes('DN110污立管') && drainSvg.includes('坑距305') && drainSvg.includes('DL地漏'))
 })

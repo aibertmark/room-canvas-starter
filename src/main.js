@@ -123,10 +123,16 @@ function start({ project, source }) {
   const cadOpts = {
     sheet: 'all',
     level: '',
+    elevationRoomId: '',
     paperScale: 50,
     wallThicknessMm: 180,
-    theme: 'light'
+    theme: 'light',
+    baseline: null,
+    hasBaseline: false
   }
+  fetch('/api/baseline').then(r => r.ok ? r.json() : null).then(d => {
+    if (d?.exists) { cadOpts.hasBaseline = true; cadOpts.baseline = d.baseline }
+  }).catch(() => {})
   const aiPlanState = {
     mepBrief: '',
     mepBusy: false,
@@ -246,6 +252,85 @@ function start({ project, source }) {
     const next = { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
     for (const r of project.rooms) r.finishes = structuredClone(plans[scheme][r.id] || r.finishes)
     return persistProject(next)
+  }
+
+  async function openProjectsDialog() {
+    const dlg = $('#projects-dialog')
+    const body = $('#projects-body')
+    const refresh = async () => {
+      body.replaceChildren(el('p', '正在加载本地多方案库…'))
+      try {
+        const res = await fetch('/api/projects')
+        const data = await res.json().catch(() => ({}))
+        const list = data.projects || []
+        body.replaceChildren()
+        const saveWrap = el('section', '', 'detail edit-form')
+        const nameIn = el('input')
+        nameIn.placeholder = '输入新方案名称，如：四层别墅-极简暖白版'
+        nameIn.value = project.title || ''
+        saveWrap.append(
+          el('small', '将当前项目另存到方案库（可随时多方案独立切换对比）：'),
+          nameIn,
+          button('另存当前为独立方案', async () => {
+            const title = nameIn.value.trim() || project.title || '新方案'
+            const payload = { ...project, title, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
+            const r = await fetch('/api/projects/save-as', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ title, project: payload })
+            })
+            const d = await r.json().catch(() => ({}))
+            if (!r.ok) return notify(d.error || '另存失败。', true)
+            notify(`已另存方案「${d.title}」到本地方案库！`)
+            refresh()
+          }, 'primary')
+        )
+        body.append(saveWrap)
+        if (!list.length) {
+          body.append(el('p', '方案库暂无已保存的独立方案，可在上方输入名称另存当前项目。'))
+          return
+        }
+        for (const p of list) {
+          const row = el('div', '', 'history-row')
+          const left = el('div')
+          const dt = new Date(p.mtime).toLocaleString('zh-CN', { hour12: false })
+          left.append(el('strong', p.title), el('small', `${dt} · ${p.roomCount} 个空间 · ${(p.size / 1024).toFixed(1)} KB`))
+          const acts = el('div', '', 'save-bar-acts')
+          acts.append(
+            button('切换加载', async () => {
+              const r = await fetch('/api/projects/switch', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ slug: p.slug })
+              })
+              const d = await r.json().catch(() => ({}))
+              if (!r.ok) return notify(d.error || '切换方案失败。', true)
+              historyStack.restoring = true
+              project = d.project
+              base = Object.fromEntries(project.rooms.map(rm => [rm.id, structuredClone(rm.finishes)]))
+              plans.A = structuredClone(base); plans.B = structuredClone(base)
+              historyStack.lastJson = captureSnapshot(); historyStack.dirty = false; historyStack.restoring = false
+              syncRoomCatalog()
+              dlg.close()
+              notify(`已切换至方案「${p.title}」（原项目已自动留存备份）。`)
+              rebuildSceneNow()
+            }, 'mini'),
+            button('删除', async () => {
+              await fetch('/api/projects/delete', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ slug: p.slug })
+              })
+              notify(`已删除方案「${p.title}」。`)
+              refresh()
+            }, 'mini')
+          )
+          row.append(left, acts)
+          body.append(row)
+        }
+      } catch {
+        body.replaceChildren(el('p', '加载方案库失败。'))
+      }
+    }
+    dlg.showModal()
+    refresh()
   }
 
   async function openHistoryDialog() {
@@ -2091,9 +2176,11 @@ function start({ project, source }) {
     return {
       sheet: cadOpts.sheet,
       level: cadOpts.level === '' ? null : Number(cadOpts.level),
+      elevationRoomId: cadOpts.elevationRoomId || null,
       paperScale: Number(cadOpts.paperScale || 50),
       wallThicknessMm: Number(cadOpts.wallThicknessMm || 180),
-      theme: cadOpts.theme
+      theme: cadOpts.theme,
+      baseline: cadOpts.baseline
     }
   }
 
@@ -2137,14 +2224,15 @@ function start({ project, source }) {
     const form = el('section', '', 'detail edit-form')
     const sheetSel = el('select')
     for (const [k, label] of [
-      ['all', '全套六专业施工图合集（建施+布置+吊顶+灯控+水电+立面+总表）'],
+      ['all', '全套六专业施工图合集（建施+布置+吊顶+灯控+水电排水+立面+总表）'],
+      ['demolition', '00 墙体拆改图（红虚线拆除 / 黄双线新砌 + 算量）'],
       ['arch', '01 建筑平面尺寸与墙体定位图（轴网+双道毫米尺寸链）'],
       ['furn', '02 平面家具布置图（独立家具+朝向轮廓）'],
       ['ceiling', '03 天花吊顶布置图（二级吊顶+反光灯槽+空调风口+筒灯）'],
       ['switch', '04 开关灯具控制虚线图（单/双控开关+弧形控制虚线）'],
-      ['mep', '05 给排水与强弱电综合水电图（含配电箱系统总表）'],
-      ['elevation', '06 室内主要墙面展开立面图（A/B/C/D向+门窗/造型/插座标高）'],
-      ['combined', '单图综合总图（墙体+尺寸+家具+水电叠加）']
+      ['mep', '05 给排水与强弱电综合水电图（含排污/地漏/配电箱表）'],
+      ['elevation', '06 室内主要墙面展开立面图（支持选任意房间四面立面）'],
+      ['combined', '单图综合总图（墙体+尺寸+家具+水电排水叠加）']
     ]) sheetSel.add(new Option(label, k))
     sheetSel.value = cadOpts.sheet
     sheetSel.onchange = () => { cadOpts.sheet = sheetSel.value; render() }
@@ -2154,6 +2242,25 @@ function start({ project, source }) {
     for (const lv of distinctLevels()) lvSel.add(new Option(`仅导出 ${formatLevel(lv)}`, String(lv)))
     lvSel.value = cadOpts.level
     lvSel.onchange = () => { cadOpts.level = lvSel.value; render() }
+
+    const elevRoomSel = el('select')
+    elevRoomSel.add(new Option('自动选取本层代表空间（每间 2 面立面）', ''))
+    for (const r of project.rooms) elevRoomSel.add(new Option(`完整四面立面：[${formatLevel(roomLevel(r))}] ${r.name}`, r.id))
+    elevRoomSel.value = cadOpts.elevationRoomId
+    elevRoomSel.onchange = () => { cadOpts.elevationRoomId = elevRoomSel.value }
+
+    const lockBaseBtn = button(cadOpts.hasBaseline ? '重新锁定当前户型为原始结构基准（已锁定 ✓）' : '锁定当前户型为原始结构基准（用于拆改图对比）', async () => {
+      const res = await fetch('/api/baseline', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(project)
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) return notify(d.error || '锁定基准失败。', true)
+      cadOpts.hasBaseline = true
+      cadOpts.baseline = structuredClone(project)
+      notify(`已锁定当前 ${d.roomCount} 个房间为原始结构基准！后续修改墙体后在「00 墙体拆改图」即可自动标红拆/黄砌。`)
+      render()
+    }, 'muted full')
 
     const scaleSel = el('select')
     scaleSel.add(new Option('1:50（家装精装施工图推荐）', '50'))
@@ -2175,6 +2282,8 @@ function start({ project, source }) {
     form.append(
       el('small', '施工图专业与图集'), sheetSel,
       el('small', '导出楼层范围'), lvSel,
+      ...(cadOpts.sheet === 'elevation' ? [el('small', '立面图目标空间（选单间即出完整 A/B/C/D 四面立面）'), elevRoomSel] : []),
+      ...(cadOpts.sheet === 'demolition' ? [lockBaseBtn] : []),
       el('small', '图签标注比例与双线墙厚'), scaleSel, wallSel,
       el('small', '预览与打印配色风格'), themeSel
     )
@@ -2269,7 +2378,21 @@ function start({ project, source }) {
       ? {
           kind: mepKind,
           roomId: mepRoomId || null,
-          routeId: (route && route !== '__all__' && !route.startsWith('__kind__:')) ? route : null
+          routeId: (route && route !== '__all__' && !route.startsWith('__kind__:')) ? route : null,
+          onMovePoint: (rtId, ptIdx, nx, nz) => {
+            const rt = (project.routes || []).find(x => x.id === rtId)
+            if (!rt || !rt.points?.[ptIdx]) return
+            const oldX = rt.points[ptIdx][0], oldZ = rt.points[ptIdx][2]
+            // 同步移动末端立管上下两点（保持垂直上下返与正交对齐）
+            for (const idx of [ptIdx - 1, ptIdx, ptIdx + 1]) {
+              if (rt.points[idx] && Math.abs(rt.points[idx][0] - oldX) < 0.03 && Math.abs(rt.points[idx][2] - oldZ) < 0.03) {
+                rt.points[idx][0] = nx
+                rt.points[idx][2] = nz
+              }
+            }
+            notify(`已在 2D 平面微调「${rt.name}」末端点位至 X=${nx}m, Z=${nz}m（支持 Ctrl+Z 撤销）。`)
+            rebuildSceneNow()
+          }
         }
       : null
     const furnitureOverlay = {
@@ -2415,6 +2538,8 @@ function start({ project, source }) {
   $('#undo-btn').onclick = undoAction
   $('#redo-btn').onclick = redoAction
   $('#save-global').onclick = saveGlobalProject
+  $('#projects-btn').onclick = openProjectsDialog
+  $('#projects-close').onclick = () => $('#projects-dialog').close()
   $('#history-btn').onclick = openHistoryDialog
   $('#history-close').onclick = () => $('#history-dialog').close()
   for (const b of all('[data-guide]')) b.onclick = () => show(b.dataset.guide)
@@ -2456,7 +2581,7 @@ function start({ project, source }) {
       redoAction()
       return
     }
-    if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open || $('#cad-dialog')?.open || $('#history-dialog')?.open) return
+    if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open || $('#cad-dialog')?.open || $('#history-dialog')?.open || $('#projects-dialog')?.open) return
     if (tool === 'edit' && editor.isBusy()) return editor.cancelActive()
     if (room && tool !== 'edit') home()
     else if (tool) show('')

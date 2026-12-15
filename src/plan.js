@@ -186,9 +186,11 @@ function routeTouchesRoom2d(route, room) {
   )
 }
 
-function drawMep2d(layer, guides, routes, rooms, x0, y0, left, top, scale, mepView) {
+function drawMep2d(layer, guides, routes, rooms, x0, y0, left, top, scale, toWorld, mepView) {
   layer.replaceChildren()
   if (!mepView || !routes?.length || !rooms.length) return
+  const draggable = typeof mepView.onMovePoint === 'function'
+  layer.setAttribute('pointer-events', draggable ? 'auto' : 'none')
   const elevMin = Math.min(...rooms.map(roomElevation)) - 0.2
   const elevMax = Math.max(...rooms.map(r => roomElevation(r) + r.height)) + 0.2
   const filterRoom = mepView.roomId ? rooms.find(r => r.id === mepView.roomId) : null
@@ -227,17 +229,51 @@ function drawMep2d(layer, guides, routes, rooms, x0, y0, left, top, scale, mepVi
         add(layer, 'circle', { cx: ax, cy: ay, r: 6.5, fill: 'white', stroke: color, 'stroke-width': 2 })
         add(layer, 'circle', { cx: ax, cy: ay, r: 3.0, fill: color })
       } else if (vDist > 0.15) {
-        // 墙面末端上下返点位（插座/开关/角阀/AP）
-        add(layer, 'circle', { cx: bx, cy: by, r: 3.8, fill: color, stroke: 'white', 'stroke-width': 1.4 })
+        // 墙面末端上下返点位（插座/开关/角阀/AP；2D 水电模式支持直接拖拽微调点位）
+        const dot = add(layer, 'circle', {
+          cx: bx, cy: by, r: draggable ? 5.2 : 3.8,
+          fill: color, stroke: 'white', 'stroke-width': 1.6,
+          cursor: draggable ? 'grab' : 'default',
+          'pointer-events': draggable ? 'auto' : 'none'
+        })
+        if (draggable) {
+          add(dot, 'title', {}, `${r.name} 点位 #${i + 1}（按住拖动微调 2D 位置）`)
+          let dragPt = false, nx = b[0], nz = b[2]
+          dot.addEventListener('pointerdown', e => {
+            if (e.button !== 0) return
+            e.stopPropagation(); dragPt = true
+            dot.setPointerCapture(e.pointerId)
+            dot.setAttribute('cursor', 'grabbing')
+          })
+          dot.addEventListener('pointermove', e => {
+            if (!dragPt) return
+            e.stopPropagation()
+            const [wx, wz] = toWorld(e.clientX, e.clientY)
+            nx = Number((Math.round(wx * 20) / 20).toFixed(2))
+            nz = Number((Math.round(wz * 20) / 20).toFixed(2))
+            dot.setAttribute('cx', x0 + (nx - left) * scale)
+            dot.setAttribute('cy', y0 + (nz - top) * scale)
+          })
+          const done = e => {
+            if (!dragPt) return
+            e.stopPropagation(); dragPt = false
+            dot.setAttribute('cursor', 'grab')
+            if (e.type === 'pointerup' && (nx !== b[0] || nz !== b[2])) {
+              mepView.onMovePoint(r.id, i + 1, nx, nz)
+            }
+          }
+          dot.addEventListener('pointerup', done)
+          dot.addEventListener('pointercancel', done)
+        }
       }
     }
     if (hitFloor) drawn++
   }
 
-  const badge = add(layer, 'g', { transform: 'translate(10 8)' })
-  add(badge, 'rect', { x: 0, y: 0, width: 356, height: 24, rx: 12, fill: '#ffffffeb', stroke: '#cbd5e1', 'stroke-width': 1 })
-  add(badge, 'text', { x: 178, y: 12, fill: '#334155', 'font-size': 10.5, 'font-weight': 600 },
-    `水电平面(${drawn}路)：蓝给水·橙强电·黄照明·绿弱电·虚线走顶·双圈立管`)
+  const badge = add(layer, 'g', { transform: 'translate(10 8)', 'pointer-events': 'none' })
+  add(badge, 'rect', { x: 0, y: 0, width: 396, height: 24, rx: 12, fill: '#ffffffeb', stroke: '#cbd5e1', 'stroke-width': 1 })
+  add(badge, 'text', { x: 198, y: 12, fill: '#334155', 'font-size': 10.5, 'font-weight': 600 },
+    `水电平面(${drawn}路)：蓝给水·橙强电·黄照明·绿弱电·按住圆点可微调末端位置`)
 }
 
 function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld, furnitureView) {
@@ -742,7 +778,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
     drawFurniture2d(furnitureLayer, project.items || [], rooms, x, y, left, top, scale, toWorld, furnitureView)
-    drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, mepView)
+    drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, toWorld, mepView)
     if (rooms.some(r => flaggedIds.has(r.id))) {
       const badge = add(guides, 'g', { transform: 'translate(16 18)' })
       add(badge, 'rect', { x: 0, y: 0, width: 248, height: 26, rx: 13, fill: '#fff4e5', stroke: highlight, 'stroke-width': 1 })
