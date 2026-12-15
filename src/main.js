@@ -1563,6 +1563,70 @@ function start({ project, source }) {
       panel.append(convBox)
     }
 
+    // 弧形楼梯与居中观光电梯造型定制（实时同步 3D 视口与 Blender 渲染）
+    const isStairRoom = targetRoom.kind === 'open_hall' || targetRoom.kind === 'stair' || /梯|stair/i.test(targetRoom.name || '')
+    const stairFold = el('details', '', 'fold')
+    if (isStairRoom) stairFold.open = true
+    stairFold.append(el('summary', '🌀 弧形楼梯与电梯造型定制'))
+    const stairBox = el('div', '', 'edit-form')
+    const ensureLayout = () => {
+      project.version = 2
+      if (!project.render) project.render = {}
+      if (!project.render.layout) project.render.layout = {}
+      return project.render.layout
+    }
+    const curLay = project.render?.layout || {}
+    const makeSel = (labelText, key, options, defVal) => {
+      const wrap = el('div')
+      wrap.append(el('small', labelText))
+      const sel = el('select')
+      for (const [val, txt] of options) sel.add(new Option(txt, val))
+      sel.value = curLay[key] || defVal
+      sel.onchange = () => {
+        ensureLayout()[key] = sel.value
+        notify('已实时更新全屋楼梯与电梯造型（点「保存项目」可永久保存，Blender 出图同步生效）。')
+        rebuildSceneNow()
+      }
+      wrap.append(sel)
+      return wrap
+    }
+    stairBox.append(
+      el('small', '支持随时切换平滑弧底旋转楼梯、悬浮踏步梯、折跑梯，以及居中嵌套的弧形观光电梯款式，跨楼层同步生效：'),
+      makeSel('楼梯结构样式', 'stairStyle', [
+        ['curved_smooth', '平滑弧底旋转楼梯（无 T 形锯齿）'],
+        ['floating_cantilever', '极简悬浮悬挑踏步梯'],
+        ['straight_l', '现代平滑底 L 型折跑梯']
+      ], 'curved_smooth'),
+      makeSel('居中观光电梯款式', 'elevatorStyle', [
+        ['bronze-cylinder', '拉丝古铜弧形观光电梯（居中嵌套）'],
+        ['black-cylinder', '极窄黑框弧形观光电梯'],
+        ['square-glass', '方形全景玻璃电梯'],
+        ['none', '不放电梯（纯旋转楼梯中庭）']
+      ], 'bronze-cylinder'),
+      makeSel('楼梯外侧护栏样式', 'railStyle', [
+        ['glass_bronze', '超白弧形玻璃 + 古铜扶手'],
+        ['solid_plaster', '雕塑微水泥实体弧形护板'],
+        ['minimal_metal', '极简细金属栏杆']
+      ], 'glass_bronze'),
+      makeSel('弧形楼梯盘旋方向', 'stairDirection', [
+        ['north-up', '顺时针盘旋上楼'],
+        ['south-up', '逆时针盘旋上楼']
+      ], 'north-up')
+    )
+    const ledLabel = el('label', '', 'render-check')
+    const ledCb = el('input')
+    ledCb.type = 'checkbox'
+    ledCb.checked = curLay.ledTreads !== false
+    ledCb.onchange = () => {
+      ensureLayout().ledTreads = ledCb.checked
+      notify(ledCb.checked ? '已开启踏步底 3000K 暖光灯带。' : '已关闭踏步底灯带。')
+      rebuildSceneNow()
+    }
+    ledLabel.append(ledCb, el('span', '踏步底部 3000K 暗藏暖光灯带'))
+    stairBox.append(ledLabel)
+    stairFold.append(stairBox)
+    panel.append(stairFold)
+
     // AI 需求规划软装布局（自然语言输入 -> AI/规则生成不挡门窗、防重叠的独立家具并支持 3D/2D 微调）
     const aiFurnBox = el('section', '', 'detail edit-form')
     const fTa = el('textarea')

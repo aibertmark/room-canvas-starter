@@ -8,7 +8,7 @@ const envelopes = FURNITURE_ENVELOPES
  * Add a freestanding furniture arrangement in the room's local coordinate space.
  * Keep the supplied wood material live so finish changes affect every timber part.
  */
-export function furnish(group, room, wood) {
+export function furnish(group, room, wood, layoutOpts = {}) {
   if (!Object.hasOwn(envelopes, room.kind)) return
   const env = envelopes[room.kind]
   const placement = chooseFurniturePlacement(room, env)
@@ -298,14 +298,255 @@ export function furnish(group, room, wood) {
     round(brass, 0.82, 0.42, 1.35, 0.02, 0.02, 0.84)
   }
 
+  // 雕塑级平滑弧底旋转楼梯 + 居中弧形观光电梯生成器（支持多种楼梯/电梯/护栏/盘旋方向定制）
+  function buildSculpturalStairElevator(parent, cx, cz, riseH, rOut = 1.24, opts = {}) {
+    const stairStyle = opts.stairStyle || 'curved_smooth'
+    const elevatorStyle = opts.elevatorStyle || 'bronze-cylinder'
+    const railStyle = opts.railStyle || 'glass_bronze'
+    const dirSign = opts.stairDirection === 'south-up' ? -1 : 1
+    const ledTreads = opts.ledTreads !== false
+    const stairGroup = new THREE.Group()
+    stairGroup.position.set(cx, 0, cz)
+    parent.add(stairGroup)
+
+    const bronzeMat = new THREE.MeshStandardMaterial({ color: 0xa28150, roughness: 0.28, metalness: 0.78 })
+    const blackSteel = new THREE.MeshStandardMaterial({ color: 0x242220, roughness: 0.34, metalness: 0.65 })
+    const plasterMat = new THREE.MeshStandardMaterial({ color: 0xf1ece4, roughness: 0.84, metalness: 0.02, side: THREE.DoubleSide })
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0xe2d9cc, roughness: 0.06, metalness: 0.14, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide
+    })
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: 0xfff0d4, emissive: 0xffc67c, emissiveIntensity: 1.25, roughness: 0.25
+    })
+    const frameMat = elevatorStyle === 'black-cylinder' ? blackSteel : bronzeMat
+
+    const addPart = (geo, mat, px = 0, py = 0, pz = 0, rx = 0, ry = 0, rz = 0, isGlass = false) => {
+      const m = new THREE.Mesh(geo, mat)
+      m.position.set(px, py, pz)
+      m.rotation.set(rx, ry, rz)
+      if (isGlass) m.userData.isGlass = true
+      m.castShadow = !isGlass
+      m.receiveShadow = !isGlass
+      stairGroup.add(m)
+      return m
+    }
+
+    const rElev = Math.min(0.49, rOut * 0.40)
+    const rIn = rElev + 0.07
+
+    // 1. 弧形楼梯正中心：观光电梯井道（居中嵌套，严丝合缝）
+    if (elevatorStyle !== 'none') {
+      const shaftH = Math.max(1.8, riseH)
+      if (elevatorStyle === 'square-glass') {
+        const sq = rElev * 1.48
+        addPart(new THREE.BoxGeometry(sq + 0.06, 0.10, sq + 0.06), frameMat, 0, 0.05, 0)
+        addPart(new THREE.BoxGeometry(sq + 0.06, 0.14, sq + 0.06), frameMat, 0, shaftH - 0.07, 0)
+        addPart(new THREE.BoxGeometry(sq - 0.02, shaftH - 0.18, sq - 0.02), glassMat, 0, shaftH / 2, 0, 0, 0, 0, true)
+        for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+          addPart(new THREE.BoxGeometry(0.045, shaftH, 0.045), frameMat, sx * sq / 2, shaftH / 2, sz * sq / 2)
+        }
+        addPart(new THREE.BoxGeometry(sq - 0.12, 0.03, sq - 0.12), ledMat, 0, shaftH - 0.16, 0)
+      } else {
+        // 弧形观光电梯：上下拉丝金属圆冠 + 全景弧形玻璃筒 + 4根纤细竖框 + 弧形轿厢扶手 + 暖光顶灯
+        addPart(new THREE.CylinderGeometry(rElev + 0.045, rElev + 0.055, 0.11, 36), frameMat, 0, 0.055, 0)
+        addPart(new THREE.CylinderGeometry(rElev + 0.055, rElev + 0.045, 0.16, 36), frameMat, 0, shaftH - 0.08, 0)
+        addPart(new THREE.CylinderGeometry(rElev, rElev, shaftH - 0.22, 36, 1, true), glassMat, 0, shaftH / 2, 0, 0, 0, 0, true)
+        for (let k = 0; k < 4; k++) {
+          const a = (k * Math.PI) / 2 + Math.PI / 4
+          addPart(new THREE.CylinderGeometry(0.020, 0.020, shaftH - 0.10, 12), frameMat, Math.cos(a) * (rElev + 0.012), shaftH / 2, Math.sin(a) * (rElev + 0.012))
+        }
+        // 轿厢内弧形扶手
+        const bar = new THREE.Mesh(new THREE.TorusGeometry(rElev - 0.05, 0.014, 10, 28, Math.PI * 1.35), frameMat)
+        bar.rotation.x = Math.PI / 2
+        bar.rotation.z = -Math.PI * 0.18
+        bar.position.y = 1.02
+        stairGroup.add(bar)
+        // 轿厢顶暖白柔光环与底板
+        addPart(new THREE.CylinderGeometry(rElev - 0.05, rElev - 0.05, 0.03, 28), ledMat, 0, shaftH - 0.18, 0)
+        addPart(new THREE.CylinderGeometry(rElev - 0.03, rElev - 0.03, 0.04, 28), glaze, 0, 0.12, 0)
+      }
+    }
+
+    // 2. 楼梯主体：平滑弧底旋转楼梯 / 悬浮悬挑梯 / 现代折跑梯
+    const sweep = Math.PI * 1.18 // ~212° 优美弧度，入口朝南偏东，上至北/西侧
+    const startAngle = dirSign > 0 ? Math.PI * 0.22 : -Math.PI * 0.22
+    const stairH = Math.max(1.8, riseH - 0.08)
+
+    if (stairStyle === 'straight_l') {
+      // 现代平滑底面 L 型折跑梯（紧邻电梯西侧与北侧）
+      const segs = 12
+      const half = 6
+      const wT = 0.72
+      const addFlight = (x0, z0, x1, z1, y0, y1, count) => {
+        const dx = x1 - x0, dz = z1 - z0
+        const len = Math.hypot(dx, dz)
+        const yaw = Math.atan2(dx, dz)
+        const pitch = Math.atan2(y1 - y0, len)
+        const soffitLen = Math.hypot(len, y1 - y0)
+        const sMesh = new THREE.Mesh(new THREE.BoxGeometry(wT, 0.18, soffitLen), plasterMat)
+        sMesh.position.set((x0 + x1) / 2, (y0 + y1) / 2 - 0.10, (z0 + z1) / 2)
+        sMesh.rotation.order = 'YXZ'
+        sMesh.rotation.set(-pitch, yaw, 0)
+        sMesh.castShadow = true; sMesh.receiveShadow = true
+        stairGroup.add(sMesh)
+        for (let i = 0; i < count; i++) {
+          const t = (i + 0.5) / count
+          const tx = x0 + dx * t, tz = z0 + dz * t, ty = y0 + (y1 - y0) * ((i + 1) / count)
+          addPart(new THREE.BoxGeometry(wT + 0.02, 0.045, len / count + 0.04), wood, tx, ty, tz, 0, yaw, 0)
+          if (ledTreads) addPart(new THREE.BoxGeometry(wT - 0.06, 0.012, 0.018), ledMat, tx, ty - 0.028, tz, 0, yaw, 0)
+        }
+      }
+      addFlight(-rIn - 0.36, 0.95, -rIn - 0.36, -0.75, 0, stairH * 0.52, half)
+      addPart(new THREE.BoxGeometry(wT + 0.04, 0.18, wT + 0.04), plasterMat, -rIn - 0.36, stairH * 0.52 - 0.09, -0.98)
+      addPart(new THREE.BoxGeometry(wT + 0.04, 0.045, wT + 0.04), wood, -rIn - 0.36, stairH * 0.52, -0.98)
+      addFlight(-rIn, -0.98, rOut - 0.1, -0.98, stairH * 0.52, stairH, segs - half)
+      return
+    }
+
+    // 弧形旋转梯：构建连续光滑螺旋曲面底板（彻底消除 T 形锯齿底部！）
+    if (stairStyle === 'curved_smooth') {
+      const seg = 48
+      const soffitThick = 0.22
+      const posArr = []
+      const pushQuad = (a, b, c, d) => {
+        posArr.push(...a, ...b, ...c, ...a, ...c, ...d)
+      }
+      const pt = (t, r, yOff) => {
+        const a = startAngle + dirSign * sweep * t
+        const y = Math.max(0.012, t * stairH + yOff)
+        return [Math.cos(a) * r, y, Math.sin(a) * r]
+      }
+      for (let i = 0; i < seg; i++) {
+        const t0 = i / seg, t1 = (i + 1) / seg
+        const it0 = pt(t0, rIn, -0.02), ot0 = pt(t0, rOut, -0.02)
+        const it1 = pt(t1, rIn, -0.02), ot1 = pt(t1, rOut, -0.02)
+        const ib0 = pt(t0, rIn, -soffitThick), ob0 = pt(t0, rOut, -soffitThick)
+        const ib1 = pt(t1, rIn, -soffitThick), ob1 = pt(t1, rOut, -soffitThick)
+        // 平滑曲面底面（从下方看完全连续光滑，无任何 T 形凸起）
+        pushQuad(ib0, ob0, ob1, ib1)
+        // 顶部结构承托面
+        pushQuad(it0, ot0, ot1, it1)
+        // 内侧贴合弧形电梯的光滑弧形侧板
+        pushQuad(ib0, it0, it1, ib1)
+        // 外侧光滑弧形梯梁
+        pushQuad(ob0, ot0, ot1, ob1)
+      }
+      const ribbonGeo = new THREE.BufferGeometry()
+      ribbonGeo.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3))
+      ribbonGeo.computeVertexNormals()
+      const ribbonMesh = new THREE.Mesh(ribbonGeo, plasterMat)
+      ribbonMesh.castShadow = true
+      ribbonMesh.receiveShadow = true
+      stairGroup.add(ribbonMesh)
+    }
+
+    // 15 级扇形温润胡桃木踏步 + 暗藏暖光灯带
+    const steps = 15
+    const stepSweep = (sweep / steps) * 1.08
+    for (let i = 0; i < steps; i++) {
+      const t = (i + 1) / steps
+      const a0 = startAngle + dirSign * (sweep * (i / steps))
+      const a1 = a0 + dirSign * stepSweep
+      const y = t * stairH
+      const treadShape = new THREE.Shape()
+      const minA = Math.min(a0, a1), maxA = Math.max(a0, a1)
+      // Shape 在 XY 平面绘制，绕 X 旋转 +90° 后 (x, y) 映射到 (x, 0, y)
+      treadShape.absarc(0, 0, rOut + 0.01, minA, maxA, false)
+      treadShape.absarc(0, 0, rIn - 0.005, maxA, minA, true)
+      treadShape.closePath()
+      const tGeo = new THREE.ExtrudeGeometry(treadShape, { depth: 0.044, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.005, bevelSegments: 1, curveSegments: 6 })
+      tGeo.rotateX(Math.PI / 2)
+      addPart(tGeo, wood, 0, y + 0.022, 0)
+
+      if (ledTreads) {
+        const ledX0 = Math.cos(a0) * (rIn + 0.04), ledZ0 = Math.sin(a0) * (rIn + 0.04)
+        const ledX1 = Math.cos(a0) * (rOut - 0.04), ledZ1 = Math.sin(a0) * (rOut - 0.04)
+        const ledLen = Math.hypot(ledX1 - ledX0, ledZ1 - ledZ0)
+        const ledYaw = Math.atan2(-(ledZ1 - ledZ0), ledX1 - ledX0)
+        addPart(new THREE.BoxGeometry(ledLen, 0.012, 0.018), ledMat, (ledX0 + ledX1) / 2, y - 0.026, (ledZ0 + ledZ1) / 2, 0, ledYaw, 0)
+      }
+    }
+
+    // 3. 外侧弧形护栏与扶手（弧形超白玻璃+古铜扶手 / 微水泥实心弧墙 / 极简金属栏杆）
+    const railPts = []
+    const railSeg = 44
+    const rRail = rOut - 0.015
+    for (let i = 0; i <= railSeg; i++) {
+      const t = i / railSeg
+      const a = startAngle + dirSign * sweep * t
+      railPts.push(new THREE.Vector3(Math.cos(a) * rRail, t * stairH + 0.95, Math.sin(a) * rRail))
+    }
+    const railCurve = new THREE.CatmullRomCurve3(railPts)
+    if (railStyle === 'solid_plaster') {
+      const wallArr = []
+      const pushQ = (a, b, c, d) => wallArr.push(...a, ...b, ...c, ...a, ...c, ...d)
+      for (let i = 0; i < railSeg; i++) {
+        const t0 = i / railSeg, t1 = (i + 1) / railSeg
+        const a0 = startAngle + dirSign * sweep * t0, a1 = startAngle + dirSign * sweep * t1
+        const yb0 = t0 * stairH - 0.08, yt0 = t0 * stairH + 0.96
+        const yb1 = t1 * stairH - 0.08, yt1 = t1 * stairH + 0.96
+        const rA = rOut - 0.055, rB = rOut + 0.02
+        const i0 = [Math.cos(a0) * rA, yb0, Math.sin(a0) * rA], i1 = [Math.cos(a1) * rA, yb1, Math.sin(a1) * rA]
+        const i2 = [Math.cos(a1) * rA, yt1, Math.sin(a1) * rA], i3 = [Math.cos(a0) * rA, yt0, Math.sin(a0) * rA]
+        const o0 = [Math.cos(a0) * rB, yb0, Math.sin(a0) * rB], o1 = [Math.cos(a1) * rB, yb1, Math.sin(a1) * rB]
+        const o2 = [Math.cos(a1) * rB, yt1, Math.sin(a1) * rB], o3 = [Math.cos(a0) * rB, yt0, Math.sin(a0) * rB]
+        pushQ(i0, i1, i2, i3); pushQ(o0, o1, o2, o3); pushQ(i3, i2, o2, o3)
+      }
+      const wGeo = new THREE.BufferGeometry()
+      wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallArr, 3))
+      wGeo.computeVertexNormals()
+      const wm = new THREE.Mesh(wGeo, plasterMat)
+      wm.castShadow = true; wm.receiveShadow = true
+      stairGroup.add(wm)
+    } else if (railStyle === 'minimal_metal') {
+      for (let i = 0; i <= 16; i++) {
+        const t = i / 16
+        const a = startAngle + dirSign * sweep * t
+        addPart(new THREE.CylinderGeometry(0.011, 0.011, 0.95, 8), frameMat, Math.cos(a) * rRail, t * stairH + 0.475, Math.sin(a) * rRail)
+      }
+      addPart(new THREE.TubeGeometry(railCurve, 44, 0.022, 10, false), frameMat)
+    } else {
+      // 默认意式轻奢：连续曲面超白玻璃栏板 + 古铜圆管扶手 + 起始球头铜立柱
+      const gArr = []
+      const pushQ = (a, b, c, d) => gArr.push(...a, ...b, ...c, ...a, ...c, ...d)
+      for (let i = 0; i < railSeg; i++) {
+        const t0 = i / railSeg, t1 = (i + 1) / railSeg
+        const a0 = startAngle + dirSign * sweep * t0, a1 = startAngle + dirSign * sweep * t1
+        const p0 = [Math.cos(a0) * rRail, t0 * stairH + 0.02, Math.sin(a0) * rRail]
+        const p1 = [Math.cos(a1) * rRail, t1 * stairH + 0.02, Math.sin(a1) * rRail]
+        const p2 = [Math.cos(a1) * rRail, t1 * stairH + 0.93, Math.sin(a1) * rRail]
+        const p3 = [Math.cos(a0) * rRail, t0 * stairH + 0.93, Math.sin(a0) * rRail]
+        pushQ(p0, p1, p2, p3)
+      }
+      const gGeo = new THREE.BufferGeometry()
+      gGeo.setAttribute('position', new THREE.Float32BufferAttribute(gArr, 3))
+      gGeo.computeVertexNormals()
+      addPart(gGeo, glassMat, 0, 0, 0, 0, 0, 0, true)
+      addPart(new THREE.TubeGeometry(railCurve, 44, 0.024, 10, false), bronzeMat)
+      // 底部意式古铜柱头（呼应参考图球头护栏柱）
+      const pStart = railPts[0]
+      addPart(new THREE.CylinderGeometry(0.032, 0.040, 0.96, 16), bronzeMat, pStart.x, 0.48, pStart.z)
+      addPart(new THREE.SphereGeometry(0.055, 16, 12), bronzeMat, pStart.x, 1.00, pStart.z)
+    }
+  }
+
   if (room.kind === 'stair') {
-    // 雕塑弧梯 + 极窄黑金框玻璃观光电梯井（严格收敛在 2.5×2.1×2.7m 包络内，绝不穿墙/穿顶）
-    box(iron, 0.52, 1.32, 1.05, 0.92, 2.64, 0.92, 0.02)
-    box(brass, 0.52, 1.32, 1.52, 0.78, 2.50, 0.02)
-    for (let i = 0; i < 12; i++) {
-      const a = -0.35 + i * 0.26
-      const r = 0.54
-      box(wood, -0.36 + Math.cos(a) * r, 0.14 + i * 0.21, 1.05 + Math.sin(a) * r, 0.62, 0.05, 0.26, 0.01, [0, -a, 0])
+    // 2F 弧梯与家庭厅廊：居中圆弧电梯 + 平滑弧底旋转楼梯（与 1F 垂直对齐）
+    const rect = largestInscribedRect(room)
+    const cx = Math.min(rect.x + 1.45, rect.maxX - 1.25) - bounds.x
+    const cz = Math.min(rect.z + 1.45, rect.maxZ - 1.25) - bounds.z
+    const rOut = Math.min(1.22, (rect.width - 0.35) / 2, (rect.depth - 0.35) / 2)
+    buildSculpturalStairElevator(group, cx, cz, Math.min(room.height - 0.06, 2.95), rOut, layoutOpts)
+  }
+
+  if (room.kind === 'work' && /梯|stair/i.test(room.name || '')) {
+    // 3F 书房休闲厅（含弧梯）：西侧放置与 1F/2F 垂直对齐的平滑弧底旋转楼梯+弧形观光电梯，东墙已由 layout 自动布置书房
+    const rect = largestInscribedRect(room)
+    if (rect.width >= 3.8) {
+      const cx = rect.x + 1.42 - bounds.x
+      const cz = rect.z + rect.depth * 0.50 - bounds.z
+      const rOut = Math.min(1.22, (rect.depth - 0.36) / 2, 1.28)
+      buildSculpturalStairElevator(group, cx, cz, Math.min(room.height - 0.06, 3.0), rOut, layoutOpts)
     }
   }
 
@@ -329,14 +570,8 @@ export function furnish(group, room, wood) {
     })
     box(wood, 2.52, 0.52, 1.4, 0.48, 0.95, 1.65, 0.01)
     box(glaze, 2.52, 1.01, 1.4, 0.5, 0.04, 1.68, 0.01)
-    // 3. 西中雕塑弧形旋转楼梯 + 观光电梯（踏步全程距西墙 >= 45cm，绝不穿墙）
-    box(iron, -0.82, 1.46, 6.05, 0.94, 2.90, 0.94, 0.02)
-    box(brass, -0.82, 1.46, 6.53, 0.80, 2.76, 0.02)
-    for (let i = 0; i < 13; i++) {
-      const a = -0.45 + i * 0.26
-      const r = 0.60
-      box(wood, -1.56 + Math.cos(a) * r, 0.14 + i * 0.21, 6.05 + Math.sin(a) * r, 0.66, 0.05, 0.27, 0.01, [0, -a, 0])
-    }
+    // 3. 西中雕塑平滑弧底旋转楼梯 + 居中弧形观光电梯（全程距西墙 >= 24cm，与 2F/3F 垂直贯通）
+    buildSculpturalStairElevator(group, 1.50, 6.35, Math.min(room.height - 0.06, 3.22), 1.24, layoutOpts)
     // 4. 南侧意式轻奢大客厅（贴东墙电视格栅地台 + 西侧羊羔绒模块化沙发 + 双拼圆茶几）
     box(wood, 2.48, 0.32, 9.65, 0.44, 0.28, 2.65, 0.015)
     box(glaze, 2.48, 0.48, 9.65, 0.46, 0.035, 2.68, 0.01)

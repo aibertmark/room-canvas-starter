@@ -355,11 +355,17 @@ export function validateProject(value) {
     }
     if (Object.hasOwn(cfg, 'layout')) {
       const lay = cfg.layout
-      fields(lay, 'render.layout', [], ['elevatorX', 'elevatorZ', 'stairDirection', 'elevatorStyle', 'diningAxis', 'tvWallSide'])
+      fields(lay, 'render.layout', [], [
+        'elevatorX', 'elevatorZ', 'stairDirection', 'elevatorStyle', 'stairStyle',
+        'railStyle', 'ledTreads', 'diningAxis', 'tvWallSide'
+      ])
       if (Object.hasOwn(lay, 'elevatorX')) range(lay.elevatorX, 'render.layout.elevatorX', -100, 100, '，单位为米')
       if (Object.hasOwn(lay, 'elevatorZ')) range(lay.elevatorZ, 'render.layout.elevatorZ', -100, 100, '，单位为米')
       if (Object.hasOwn(lay, 'stairDirection')) choice(lay.stairDirection, 'render.layout.stairDirection', ['north-up', 'south-up'])
-      if (Object.hasOwn(lay, 'elevatorStyle')) choice(lay.elevatorStyle, 'render.layout.elevatorStyle', ['bronze-cylinder', 'square-glass'])
+      if (Object.hasOwn(lay, 'elevatorStyle')) choice(lay.elevatorStyle, 'render.layout.elevatorStyle', ['bronze-cylinder', 'black-cylinder', 'square-glass', 'none'])
+      if (Object.hasOwn(lay, 'stairStyle')) choice(lay.stairStyle, 'render.layout.stairStyle', ['curved_smooth', 'floating_cantilever', 'straight_l'])
+      if (Object.hasOwn(lay, 'railStyle')) choice(lay.railStyle, 'render.layout.railStyle', ['glass_bronze', 'solid_plaster', 'minimal_metal'])
+      if (Object.hasOwn(lay, 'ledTreads') && typeof lay.ledTreads !== 'boolean') fail('render.layout.ledTreads', '应为布尔值')
       if (Object.hasOwn(lay, 'diningAxis')) choice(lay.diningAxis, 'render.layout.diningAxis', ['west-facing', 'north-facing'])
       if (Object.hasOwn(lay, 'tvWallSide')) choice(lay.tvWallSide, 'render.layout.tvWallSide', ['west', 'east'])
     }

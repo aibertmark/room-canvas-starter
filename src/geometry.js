@@ -487,7 +487,9 @@ export function chooseFurniturePlacement(room, env = FURNITURE_ENVELOPES[room?.k
       }
 
       const solidBonus = backWallSolidBonus(cfg.side, spanMin, spanMax)
-      const kindBonus = room.kind === 'stair' && cfg.side === 'W' ? 40 : 0
+      const hasWestStair = room.kind === 'work' && /梯|stair/i.test(room.name || '')
+      const kindBonus = room.kind === 'stair' && cfg.side === 'W' ? 40 :
+        hasWestStair ? (cfg.side === 'E' ? 300 : cfg.side === 'W' ? -2500 : -200) : 0
       const centerBonus = Math.abs(shift) < 0.02 ? 8 : 0
       const score = scale * 60 + solidBonus + kindBonus + centerBonus - doorPenalty - winPenalty
 

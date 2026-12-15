@@ -697,7 +697,10 @@ def furnish_luxury_room(room, mats, palette, col_furniture, layout_cfg=None):
         # 电梯背后连续胡桃木护墙背板
         create_box(f"RC_Lux_StairWalnutN_{rid}", ex - 0.22, ey + 1.32, elev + h * 0.5, 0.04, 0.90, h - 0.06, 0.0, wood_mat, col_furniture)
         create_box(f"RC_Lux_StairWalnutS_{rid}", ex - 0.22, ey - 1.38, elev + h * 0.5, 0.04, 1.45, h - 0.06, 0.0, wood_mat, col_furniture)
-        if elev_style == "square-glass":
+        elev_frame_mat = palette["frame"] if elev_style == "black-cylinder" else palette["brass"]
+        if elev_style == "none":
+            pass
+        elif elev_style == "square-glass":
             create_box(f"RC_Lux_ElevGlass_{rid}", ex, ey, elev + h * 0.5, 1.06, 1.06, h - 0.14, 0.0, palette["glass"], col_furniture)
             for px_s in (-0.53, 0.53):
                 for py_s in (-0.53, 0.53):
@@ -705,12 +708,13 @@ def furnish_luxury_room(room, mats, palette, col_furniture, layout_cfg=None):
             create_box(f"RC_Lux_ElevCrown_{rid}", ex, ey, elev + h - 0.12, 1.10, 1.10, 0.16, 0.0, palette["brass"], col_furniture)
         else:
             create_cylinder(f"RC_Lux_ElevGlass_{rid}", ex, ey, elev + h * 0.5, 0.56, h - 0.14, palette["glass"], col_furniture, segments=36)
-            create_cylinder(f"RC_Lux_ElevCrown_{rid}", ex, ey, elev + h - 0.14, 0.59, 0.24, palette["brass"], col_furniture, segments=36)
-            create_cylinder(f"RC_Lux_ElevBase_{rid}", ex, ey, elev + 0.04, 0.59, 0.08, palette["brass"], col_furniture, segments=36)
+            create_cylinder(f"RC_Lux_ElevCrown_{rid}", ex, ey, elev + h - 0.14, 0.59, 0.24, elev_frame_mat, col_furniture, segments=36)
+            create_cylinder(f"RC_Lux_ElevBase_{rid}", ex, ey, elev + 0.04, 0.59, 0.08, elev_frame_mat, col_furniture, segments=36)
             create_cylinder(f"RC_Lux_ElevGlow_{rid}", ex, ey, elev + h - 0.30, 0.32, 0.02, palette["cove_led"], col_furniture, segments=24)
             for a_p in (-0.42, 0.42, 2.55, -2.55):
-                create_cylinder(f"RC_Lux_ElevPost_{rid}_{a_p:.2f}", ex + math.cos(a_p) * 0.57, ey + math.sin(a_p) * 0.57, elev + h * 0.5, 0.024, h - 0.14, palette["brass"], col_furniture, segments=14)
-        # 上二楼弧形实木踏步 + 每级踏步暗藏 2700K 暖光灯带
+                create_cylinder(f"RC_Lux_ElevPost_{rid}_{a_p:.2f}", ex + math.cos(a_p) * 0.57, ey + math.sin(a_p) * 0.57, elev + h * 0.5, 0.024, h - 0.14, elev_frame_mat, col_furniture, segments=14)
+        # 上二楼弧形实木踏步 + 平滑底面承托 + 每级踏步暗藏 2700K 暖光灯带
+        led_treads = lay.get("ledTreads", True)
         for i in range(13):
             frac = i / 12.0
             ang_s = up_sign * (0.22 + frac * 1.45)
@@ -719,7 +723,10 @@ def furnish_luxury_room(room, mats, palette, col_furniture, layout_cfg=None):
             sy_s = ey + up_sign * 0.18 + math.sin(ang_s) * rad_s
             sz_s = elev + 0.16 + i * 0.215
             create_box(f"RC_Lux_StepUp_{rid}_{i}", sx_s, sy_s, sz_s, 0.78, 0.28, 0.052, ang_s, wood_mat, col_furniture, bevel=0.008)
-            create_box(f"RC_Lux_StepUpLED_{rid}_{i}", sx_s, sy_s, sz_s - 0.032, 0.72, 0.024, 0.012, ang_s, palette["cove_led"], col_furniture)
+            if lay.get("stairStyle", "curved_smooth") == "curved_smooth":
+                create_box(f"RC_Lux_StepSoffit_{rid}_{i}", sx_s, sy_s, sz_s - 0.11, 0.78, 0.36, 0.18, ang_s, palette["trim"], col_furniture, bevel=0.012, smooth=True)
+            if led_treads:
+                create_box(f"RC_Lux_StepUpLED_{rid}_{i}", sx_s, sy_s, sz_s - 0.032, 0.72, 0.024, 0.012, ang_s, palette["cove_led"], col_furniture)
         # 下地库护栏 + 古铜球顶立柱 + 玻璃栏板与扶手暗藏灯带
         for idx_p, (px_p, py_p) in enumerate(((ex + 0.56, ey - up_sign * 0.58), (ex + 0.56, ey - up_sign * 1.55), (ex + 0.56, ey + up_sign * 0.58))):
             create_cylinder(f"RC_Lux_Newel_{rid}_{idx_p}", px_p, py_p, elev + 0.50, 0.042, 0.98, palette["brass"], col_furniture, segments=20)

@@ -124,7 +124,7 @@ function buildProceduralItem(item, palette, wood) {
   return grp
 }
 
-function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh, redraw, itemHolders) {
+function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh, redraw, itemHolders, layoutOpts = {}) {
   const contour = roomContour(data)
   const bounds = roomBounds(data)
   const centroid = roomCentroid(data)
@@ -290,7 +290,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   // 1. 房间基础意式轻奢布局（当房间开启 customFurnished 时交由独立 project.items 完全接管）
   //    由 furnish() 内部按最大内接矩形 + 门洞净空避让 + 1:1 真实人体尺度自动摆放，严禁穿墙与堵门
   if (data.kind !== 'empty' && !data.customFurnished) {
-    furnish(furniture, data, materials.wood)
+    furnish(furniture, data, materials.wood, layoutOpts)
   }
 
   // 2. 用户自定义摆放的家具与 .glb/.gltf 3D 资产（叠加显示，支持 3D 鼠标直接拖拽与滑块实时缩放）
@@ -575,9 +575,10 @@ export function createScene(host, project, {
   const { center, size, minY, extent } = fit(project.rooms)
   const hits = new Map()
   const itemHolders = new Map()
+  const layoutOpts = project.render?.layout || {}
   const rooms = project.rooms.map(room => buildRoom(
     room, surfaces, palette, itemsByRoom.get(room.id) || [], loadModel,
-    (mesh, roomId) => hits.set(mesh, roomId), redraw, itemHolders
+    (mesh, roomId) => hits.set(mesh, roomId), redraw, itemHolders, layoutOpts
   ))
   const lookup = new Map(rooms.map(room => [room.data.id, room]))
   for (const room of rooms) {
