@@ -233,10 +233,10 @@ function drawMep2d(layer, guides, routes, rooms, x0, y0, left, top, scale, mepVi
     if (hitFloor) drawn++
   }
 
-  const badge = add(guides, 'g', { transform: 'translate(16 18)' })
-  add(badge, 'rect', { x: 0, y: 0, width: 326, height: 26, rx: 13, fill: '#f6f8fb', stroke: '#cbd5e1', 'stroke-width': 1 })
-  add(badge, 'text', { x: 163, y: 13, fill: '#334155', 'font-size': 11, 'font-weight': 600 },
-    `水电平面图(${drawn}路)：蓝给水 · 橙强电 · 黄照明 · 绿弱电 · 虚线走顶 · 双圈立管`)
+  const badge = add(layer, 'g', { transform: 'translate(10 8)' })
+  add(badge, 'rect', { x: 0, y: 0, width: 356, height: 24, rx: 12, fill: '#ffffffeb', stroke: '#cbd5e1', 'stroke-width': 1 })
+  add(badge, 'text', { x: 178, y: 12, fill: '#334155', 'font-size': 10.5, 'font-weight': 600 },
+    `水电平面(${drawn}路)：蓝给水·橙强电·黄照明·绿弱电·虚线走顶·双圈立管`)
 }
 
 /** 世界坐标按同一比例映射到平面，x 向右、z 向下。selected 为当前房间 ID，edit 为可选编辑状态，level 为可选楼层过滤。 */
