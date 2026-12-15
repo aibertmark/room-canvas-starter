@@ -16,6 +16,8 @@
 !/scripts/check-public.mjs
 !/docs/
 !/docs/*.md
+!/blender/
+!/blender/*.py
 !/example/
 !/example/project.json
 

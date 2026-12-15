@@ -265,3 +265,33 @@ test('POST /api/assets 支持安全上传平面图与 DXF 自动解析，示例�
   const denied = await upload(readOnly.port, 'floorplan_02.png', pixel)
   assert.equal(denied.status, 405)
 })
+
+
+test('GET /api/blender/status 返回本机状态，示例模式拒绝 POST /api/blender/*', async t => {
+  const root = await workspace(t)
+  await writeProject(root, 'example')
+  const readOnly = await serve(t, root, true)
+  const statusRes = await readOnly.read('/api/blender/status')
+  assert.equal(statusRes.status, 200)
+  const status = JSON.parse(statusRes.body.toString('utf8'))
+  assert.equal(typeof status.available, 'boolean')
+  assert.equal(status.hasBlend, false)
+
+  function post(port, path) {
+    return new Promise((resolve, reject) => {
+      const req = request({
+        hostname: '127.0.0.1', port, path, method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, agent: false
+      }, res => {
+        const chunks = []
+        res.on('data', c => chunks.push(c))
+        res.on('end', () => resolve({ status: res.statusCode }))
+      })
+      req.on('error', reject)
+      req.end('{}')
+    })
+  }
+  for (const ep of ['/api/blender/build', '/api/blender/export-glb', '/api/blender/open']) {
+    assert.equal((await post(readOnly.port, ep)).status, 405, ep)
+  }
+})

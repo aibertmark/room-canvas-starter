@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from './src/blender.js'
 import { parseDxf } from './src/dxf.js'
 import { collectProjectAssets, validateProject } from './src/validate.js'
 
@@ -213,6 +214,47 @@ export async function createViewer({ root = here, example = false } = {}) {
         return send(200, JSON.stringify(saved), '.json')
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '上传素材失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'GET' && url === '/api/blender/status') {
+      const status = await getBlenderStatus({ root })
+      return send(200, JSON.stringify(status), '.json')
+    }
+
+    if (req.method === 'POST' && url === '/api/blender/build') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，请先保存为个人项目再调用 Blender。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 64 * 1024)).toString('utf8').trim()
+        const opts = raw ? JSON.parse(raw) : {}
+        const result = await buildBlenderScene({ root, exportGlb: Boolean(opts.exportGlb) })
+        if (result.glbFile) uploaded.add(result.glbFile)
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 500, JSON.stringify({ error: err.message || 'Blender 建模失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/blender/export-glb') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 64 * 1024)).toString('utf8').trim()
+        const opts = raw ? JSON.parse(raw) : {}
+        const result = await exportBlenderGlb({ root, collection: String(opts.collection || '') })
+        if (result.file) uploaded.add(result.file)
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 500, JSON.stringify({ error: err.message || '导出 GLB 失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/blender/open') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读。' }), '.json')
+      try {
+        const result = await openInBlender({ root })
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 500, JSON.stringify({ error: err.message || '打开 Blender 失败。' }), '.json')
       }
     }
 

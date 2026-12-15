@@ -46,6 +46,8 @@ function start({ project, source }) {
   let mode = 'real', room = null, route = null, tool = '', scheme = 'A'
   let lighting = 'day', surface = 'wood', scope = '', reduced = false
   let scene, canRender = true
+  let blenderState = null
+  let blenderBusy = false
 
   function syncRoomCatalog() {
     const sel = $('#rooms')
@@ -142,8 +144,105 @@ function start({ project, source }) {
       room = null
     } else if (tool === 'edit') {
       mode = 'plan'
+    } else if (tool === 'blender') {
+      refreshBlenderStatus()
     } else if (mode === 'plan') room = null
     render()
+  }
+
+  async function refreshBlenderStatus() {
+    try {
+      const res = await fetch('/api/blender/status')
+      if (res.ok) {
+        blenderState = await res.json()
+        if (tool === 'blender') render()
+      }
+    } catch { /* ignore */ }
+  }
+
+  function buildBlenderMcpPrompt() {
+    return [
+      '请通过 Blender MCP 操作当前项目场景 private/scene.blend（工作流详见 docs/BLENDER_MCP.md）：',
+      '1. 先检查场景结构（get_objects_summary）并确认 RC_Architecture、RC_Openings 与 RC_Furniture 中的 RC_Slot_* 占位盒。',
+      '2. 导入 blender/assets_helper.py：可用 check_blenderkit() 确认 BlenderKit 状态，用 search_polyhaven() / apply_polyhaven_hdri() / apply_polyhaven_material() 获取 CC0 免费环境光与 PBR 材质，用 BlenderKit 下载所需家具。',
+      '3. 每放置一件家具后调用 replace_slot_with_object() 或 normalize_object() 对齐地面和米制尺寸，避免悬空或比例异常。',
+      '4. 调用 render_viewport_to_path 截取多角度视口图自检是否有穿模、朝向错误或过曝；确认无误后保存 private/scene.blend，并用 export_object_glb() 导出轻量 GLB 到 private/assets/ 更新 private/project.json。'
+    ].join('\n')
+  }
+
+  function blenderPanel() {
+    const st = blenderState
+    const card = el('section', '', 'detail')
+    if (!st) {
+      card.append(el('p', '正在检测本机 Blender 环境…'))
+    } else if (!st.available) {
+      card.append(el('strong', '未检测到本机 Blender'), el('p', '请安装 Blender 5.x 或设置环境变量 BLENDER_BIN。'))
+    } else {
+      card.append(
+        el('strong', st.version || 'Blender 已就绪'),
+        el('p', st.hasBlend
+          ? '已生成 private/scene.blend（' + (st.blendSize / 1024).toFixed(1) + ' KB）'
+          : '尚未生成 private/scene.blend')
+      )
+    }
+    panel.append(el('h3', '本机建模环境'), card)
+
+    const runAction = async (endpoint, payload, workingMsg, doneText) => {
+      if (blenderBusy) return
+      blenderBusy = true
+      notify(workingMsg, true)
+      render()
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload || {})
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || '操作失败。')
+        await refreshBlenderStatus()
+        notify(typeof doneText === 'function' ? doneText(data) : doneText)
+      } catch (err) {
+        notify(err.message || '执行失败。')
+      } finally {
+        blenderBusy = false
+        render()
+      }
+    }
+
+    const buildBtn = button(blenderBusy ? 'Blender 处理中…' : '从当前户型生成 .blend 场景', () =>
+      runAction('/api/blender/build', { exportGlb: true }, '正在调用 Blender 5.2 生成三维硬装与预览 GLB…', data => {
+        const s = data.summary
+        return s
+          ? `建模完成（${(data.durationMs / 1000).toFixed(1)}s）：${s.rooms} 房间 · ${s.walls} 墙段 · ${s.openings} 门窗 · ${s.cameras} 机位。`
+          : 'Blender 场景已生成。'
+      }), 'primary')
+    buildBtn.disabled = blenderBusy || !st?.available
+
+    const openBtn = button('在 Blender 应用中打开场景', () =>
+      runAction('/api/blender/open', {}, '正在启动 Blender…', '已在 Blender 中打开 private/scene.blend。'), 'muted full')
+    openBtn.disabled = blenderBusy || !st?.available || !st?.hasBlend
+
+    const exportBtn = button('导出场景 GLB 到素材目录', () =>
+      runAction('/api/blender/export-glb', {}, '正在导出 GLB 预览模型…', data =>
+        '已导出 private/assets/' + data.file + '（' + (data.size / 1024).toFixed(1) + ' KB）。'
+      ), 'muted full')
+    exportBtn.disabled = blenderBusy || !st?.available || !st?.hasBlend
+
+    const copyMcp = button('复制 Blender MCP 软装指令', async () => {
+      try {
+        await navigator.clipboard.writeText(buildBlenderMcpPrompt())
+        notify('已复制 Blender MCP 软装指令，可粘贴给大模型自动摆家具和调灯光。')
+      } catch {
+        notify('无法访问剪贴板，请直接查看 docs/BLENDER_MCP.md。')
+      }
+    }, 'muted full')
+
+    panel.append(
+      el('h3', '建模与 MCP 联动'),
+      buildBtn, openBtn, exportBtn, copyMcp,
+      el('p', '硬装墙体、门窗洞、踢脚线、吊顶与相机会按米制坐标自动生成；随后可交给大模型通过 Blender MCP 接入 BlenderKit / Poly Haven 软装并自检穿模。')
+    )
   }
 
   function finishes() {
@@ -279,6 +378,7 @@ function start({ project, source }) {
     pressed($('#edit'), tool === 'edit')
     pressed($('#materials'), tool === 'finish')
     pressed($('#lines'), tool === 'lines')
+    pressed($('#blender'), tool === 'blender')
     for (const b of all('[data-mode]')) pressed(b, b.dataset.mode === mode)
     for (const b of all('[data-light]')) pressed(b, b.dataset.light === lighting)
     for (const b of all('[data-scheme]')) pressed(b, b.dataset.scheme === scheme)
@@ -288,9 +388,11 @@ function start({ project, source }) {
       planar ? '点房间查看尺寸和图纸' : room ? '拖动环视 · 滚轮变焦 · Esc 返回' :
       route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · 拖动旋转 · 滚轮缩放'
     $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
+      tool === 'blender' ? 'Blender 3D 建模与 MCP' :
       tool === 'finish' ? '材质搭配' : tool === 'lines' ? '水电追踪' : getRoom(room)?.name || ''
     panel.replaceChildren()
     if (tool === 'edit') editor.renderPanel(panel)
+    if (tool === 'blender') blenderPanel()
     if (tool === 'finish') finishes()
     if (tool === 'lines') lines()
     if (tool === 'sheet') sheet()
@@ -321,6 +423,7 @@ function start({ project, source }) {
   $('#edit').onclick = () => show('edit')
   $('#materials').onclick = () => show('finish')
   $('#lines').onclick = () => show('lines')
+  $('#blender').onclick = () => show('blender')
   $('#close').onclick = () => show('')
   $('#reduce').onclick = () => { reduced = !reduced; render() }
   for (const b of all('[data-mode]')) b.onclick = () => switchMode(b.dataset.mode)
