@@ -6,6 +6,31 @@ import { createScene } from './scene.js'
 const $ = selector => document.querySelector(selector)
 const all = selector => document.querySelectorAll(selector)
 const surfaces = { floor: '地面', wall: '墙面', wood: '木饰面' }
+const patternOptions = [
+  ['plain', '纯色微水泥 / 艺术漆'],
+  ['marble', '鱼肚白 / 奢石大理石'],
+  ['travertine', '意式洞石'],
+  ['walnut', '烟熏胡桃木'],
+  ['oak', '暖橡木 / 实木'],
+  ['stone', '水磨石 / 哑光砖']
+]
+const furniturePresets = [
+  { key: 'sofa', name: '米白羊羔绒模块化沙发', size: [2.6, 0.82, 1.0] },
+  { key: 'coffee', name: '鱼肚白双拼圆茶几', size: [1.15, 0.36, 1.05] },
+  { key: 'dining', name: '奢石六人餐桌椅组', size: [2.0, 0.76, 0.96] },
+  { key: 'bed', name: '意式软包双人床', size: [2.05, 1.08, 2.15] },
+  { key: 'tv', name: '胡桃木悬浮电视柜', size: [2.4, 0.48, 0.45] },
+  { key: 'desk', name: '意式胡桃木书桌', size: [1.75, 0.76, 0.78] },
+  { key: 'lamp', name: '香槟金球形落地灯', size: [0.36, 1.68, 0.36] },
+  { key: 'plant', name: '橄榄景树石盆栽', size: [0.85, 1.78, 0.85] },
+  { key: 'wardrobe', name: '高定胡桃木衣柜', size: [2.0, 2.4, 0.6] }
+]
+const aiStylePresets = [
+  ['italian-luxury', '意式轻奢（胡桃木+洞石+雪花石吊灯+古铜玻璃）'],
+  ['minimalist-warm', '现代极简暖白（微水泥+浅橡木+柔和日光）'],
+  ['wabi-sabi', '侘寂原木（肌理艺术漆+复古实木+亚麻）'],
+  ['french-luxury', '现代法式轻奢（鱼骨拼橡木+护墙+黄铜大理石）']
+]
 const kinds = { water: '给水', power: '强电', light: '照明', network: '弱电' }
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
 
@@ -44,7 +69,7 @@ function start({ project, source }) {
   let base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
   const plans = { A: structuredClone(base), B: structuredClone(base) }
   let mode = 'real', room = null, route = null, tool = '', scheme = 'A', level = null
-  let lighting = 'day', surface = 'wood', scope = '', reduced = false
+  let lighting = 'day', surface = 'wall', scope = '', reduced = false
   let scene, canRender = true
   let blenderState = null
   let blenderBusy = false
@@ -52,6 +77,13 @@ function start({ project, source }) {
   let renderJobs = []
   let cloudConfig = null
   let renderPollTimer = 0
+  let aiBusy = false
+  let furnitureRoomId = project.rooms[0]?.id || ''
+  const aiEnhanceOpts = {
+    style: 'italian-luxury',
+    referenceAssetFile: '',
+    customPrompt: ''
+  }
   const renderOpts = {
     backend: project.render?.backend || 'local-metal',
     camera: project.cameras?.[0]?.id || '',
@@ -139,13 +171,22 @@ function start({ project, source }) {
     notify
   })
 
+  function rebuildSceneNow() {
+    if (scene) {
+      scene.dispose()
+      scene = null
+    }
+    render()
+  }
+
   function enter(id) {
     route = null
     room = id || null
     scope = room || ''
+    if (room) furnitureRoomId = room
     if (mode === 'plan') {
       if (tool !== 'edit') tool = room ? 'sheet' : ''
-    } else if (tool !== 'finish') tool = ''
+    } else if (tool !== 'finish' && tool !== 'furniture') tool = ''
     render()
   }
   function home() {
@@ -173,9 +214,14 @@ function start({ project, source }) {
     if (tool === 'finish') {
       mode = 'real'
       scope = room || ''
+    } else if (tool === 'furniture') {
+      mode = 'real'
+      if (room) furnitureRoomId = room
+      else if (!getRoom(furnitureRoomId)) furnitureRoomId = project.rooms[0]?.id || ''
     } else if (tool === 'lines') {
       mode = 'model'
       room = null
+      route = project.routes.length ? '__all__' : null
     } else if (tool === 'edit') {
       mode = 'plan'
     } else if (tool === 'blender') {
@@ -389,6 +435,87 @@ function start({ project, source }) {
     panel.append(form)
     renderCloudConfigSection(panel)
 
+    // AI 照片级写实精修模块（以 Blender 3D 透视底图锁定 1:1 户型结构 + 风格参考图精修材质与光影）
+    panel.append(el('h3', 'AI 照片级写实精修（锁定 1:1 户型）'))
+    const aiBox = el('section', '', 'detail edit-form')
+    const styleSel = el('select')
+    for (const [k, label] of aiStylePresets) styleSel.add(new Option(label, k))
+    styleSel.value = aiEnhanceOpts.style
+    styleSel.onchange = () => { aiEnhanceOpts.style = styleSel.value }
+
+    const refInput = el('input')
+    refInput.type = 'file'
+    refInput.accept = '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp'
+    refInput.hidden = true
+    refInput.onchange = async () => {
+      const f = refInput.files?.[0]
+      if (!f) return
+      try {
+        const safeName = 'styleref_' + Date.now().toString(36) + (f.name.match(/\.(?:png|jpe?g|webp)$/i)?.[0]?.toLowerCase() || '.jpg')
+        const res = await fetch('/api/assets', {
+          method: 'POST',
+          headers: { 'x-asset-name': safeName },
+          body: await f.arrayBuffer()
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || '上传参考图失败。')
+        aiEnhanceOpts.referenceAssetFile = data.file
+        notify('已载入风格参考图：' + data.file + '。点击下方任意渲染图的「AI 照片级精修」即可按此质感出图。')
+        render()
+      } catch (err) {
+        notify(err.message || '上传参考图失败。')
+      }
+      refInput.value = ''
+    }
+    const promptIn = el('input')
+    promptIn.placeholder = '可选补充要求，如：黄昏暖光、古铜圆柱电梯、雪花石膏吊灯…'
+    promptIn.value = aiEnhanceOpts.customPrompt
+    promptIn.oninput = () => { aiEnhanceOpts.customPrompt = promptIn.value }
+
+    aiBox.append(
+      el('small', '写实风格预设'), styleSel,
+      refInput,
+      button(aiEnhanceOpts.referenceAssetFile ? '更换风格参考图（已载入）' : '上传风格参考图（可选，如您喜欢的效果图）', () => refInput.click(), 'muted full'),
+      ...(aiEnhanceOpts.referenceAssetFile ? [(() => {
+        const preview = el('img', '', 'ai-ref-preview')
+        preview.src = '/assets/' + encodeURIComponent(aiEnhanceOpts.referenceAssetFile)
+        preview.alt = '风格参考图'
+        return preview
+      })()] : []),
+      el('small', '补充风格描述（可选）'), promptIn,
+      el('p', '原理：用下方 Blender 渲染出的精确 3D 透视图锁定墙体/门窗/比例，再用 Gemini 图像模型精修出照片级材质与灯光。')
+    )
+    panel.append(aiBox)
+
+    async function runAiEnhance(job) {
+      if (aiBusy) return
+      aiBusy = true
+      notify('正在以 3D 渲染底图锁定户型结构并生成照片级实景图（约 15–30 秒）…', true)
+      render()
+      try {
+        const res = await fetch('/api/render/enhance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sourceRenderFile: job.outputFile,
+            referenceAssetFile: aiEnhanceOpts.referenceAssetFile,
+            style: aiEnhanceOpts.style,
+            customPrompt: aiEnhanceOpts.customPrompt,
+            camera: job.camera || ''
+          })
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || 'AI 照片级写实精修失败。')
+        notify('AI 照片级写实精修完成！已置顶显示在画廊中。')
+        await refreshRenderState()
+      } catch (err) {
+        notify(err.message || 'AI 写实精修失败。', true)
+      } finally {
+        aiBusy = false
+        render()
+      }
+    }
+
     panel.append(el('h3', '任务队列与效果图画廊（' + renderJobs.length + '）'))
     if (!renderJobs.length) {
       panel.append(el('p', '暂无渲染记录。点击上方「开始渲染效果图」即可使用本机 Metal GPU 出图。'))
@@ -426,6 +553,11 @@ function start({ project, source }) {
           $('#picture').showModal()
         }
         card.append(img)
+        if (job.backend !== 'ai-enhance') {
+          const enhBtn = button(aiBusy ? 'AI 写实精修中…' : 'AI 照片级写实精修（按此视角出实景）', () => runAiEnhance(job), 'primary')
+          enhBtn.disabled = aiBusy
+          card.append(enhBtn)
+        }
       } else if (job.error) {
         card.append(el('p', job.error))
       }
@@ -533,9 +665,13 @@ function start({ project, source }) {
     const target = el('select')
     target.setAttribute('aria-label', '应用范围')
     target.add(new Option('全屋同步', ''))
-    for (const r of rooms) target.add(new Option('仅' + r.name, r.id))
+    for (const r of rooms) target.add(new Option('仅 ' + r.name, r.id))
     target.value = scope
-    target.onchange = () => { scope = target.value; render() }
+    target.onchange = () => {
+      scope = target.value
+      if (scope) enter(scope)
+      else render()
+    }
 
     const tabs = el('div', '', 'tabs categories')
     for (const [id, label] of Object.entries(surfaces)) {
@@ -545,10 +681,12 @@ function start({ project, source }) {
       tabs.append(b)
     }
     const selected = rooms.filter(r => !scope || scope === r.id)
+    const scopeLabel = scope ? (getRoom(scope)?.name || '当前房间') : '全屋'
     const grid = el('div', '', 'samples')
     for (const m of project.materials.filter(m => m.surface === surface)) {
       const b = button('', () => {
         for (const r of selected) plans[scheme][r.id][surface] = m.id
+        notify(`已将「${scopeLabel}」的${surfaces[surface]}切换为 ${m.name}（${m.color.toUpperCase()}）`)
         render()
       })
       b.dataset.material = m.id
@@ -559,6 +697,88 @@ function start({ project, source }) {
       pressed(b, selected.every(r => plans[scheme][r.id][surface] === m.id))
       grid.append(b)
     }
+
+    // 实时自由调色 & 新增自定义材质（支持本地贴图上传）
+    const activeMatId = selected[0] ? plans[scheme][selected[0].id][surface] : ''
+    const activeMat = project.materials.find(m => m.id === activeMatId)
+    const customBox = el('section', '', 'detail edit-form')
+    if (activeMat) {
+      const liveRow = el('div', '', 'color-row')
+      const livePick = el('input')
+      livePick.type = 'color'
+      livePick.value = activeMat.color
+      const liveCode = el('small', activeMat.name + ' · ' + activeMat.color.toUpperCase())
+      livePick.oninput = () => {
+        activeMat.color = livePick.value.toLowerCase()
+        liveCode.textContent = activeMat.name + ' · ' + activeMat.color.toUpperCase()
+        scene?.registerMaterial(activeMat)
+      }
+      livePick.onchange = () => {
+        notify(`已实时调整「${activeMat.name}」颜色为 ${activeMat.color.toUpperCase()}，点下方保存即可写入项目与 Blender。`)
+        render()
+      }
+      liveRow.append(livePick, liveCode)
+      customBox.append(el('small', '实时微调当前选中材质颜色（拖动取色即时生效）：'), liveRow)
+    }
+
+    const newName = el('input')
+    newName.placeholder = '新材质名称，如：威尼斯暖灰墙 / 墨绿护墙'
+    const newRow = el('div', '', 'color-row')
+    const newColor = el('input')
+    newColor.type = 'color'
+    newColor.value = surface === 'wall' ? '#c8bdb0' : surface === 'floor' ? '#d8cfc0' : '#5b4332'
+    const newPat = el('select')
+    for (const [pk, pl] of patternOptions) newPat.add(new Option(pl, pk))
+    newPat.value = surface === 'wall' ? 'plain' : surface === 'floor' ? 'travertine' : 'walnut'
+    newRow.append(newColor, newPat)
+
+    let uploadedTex = ''
+    const texInput = el('input')
+    texInput.type = 'file'
+    texInput.accept = '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp'
+    texInput.hidden = true
+    const texBtn = button('上传本地材质贴图（可选 PNG/JPG）', () => texInput.click(), 'muted full')
+    texInput.onchange = async () => {
+      const f = texInput.files?.[0]
+      if (!f) return
+      try {
+        const safeName = 'tex_' + Date.now().toString(36) + (f.name.match(/\.(?:png|jpe?g|webp)$/i)?.[0]?.toLowerCase() || '.jpg')
+        const res = await fetch('/api/assets', {
+          method: 'POST',
+          headers: { 'x-asset-name': safeName },
+          body: await f.arrayBuffer()
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || '上传贴图失败。')
+        uploadedTex = data.file
+        texBtn.textContent = '已载入贴图：' + data.file
+        notify('材质贴图已上传，点击「新增并立即应用」即可上墙。')
+      } catch (err) {
+        notify(err.message || '上传贴图失败。')
+      }
+      texInput.value = ''
+    }
+
+    const addMatBtn = button('新增该' + surfaces[surface] + '材质并立即应用', () => {
+      const id = 'mat_' + surface + '_' + Date.now().toString(36)
+      const name = newName.value.trim() || (`自定义${surfaces[surface]} ${newColor.value.toUpperCase()}`)
+      const item = {
+        id,
+        name: name.slice(0, 80),
+        surface,
+        color: newColor.value.toLowerCase(),
+        pattern: newPat.value
+      }
+      if (uploadedTex) item.texture = uploadedTex
+      project.version = 2
+      project.materials.push(item)
+      scene?.registerMaterial(item)
+      for (const r of selected) plans[scheme][r.id][surface] = id
+      notify(`已新增并应用「${item.name}」到${scopeLabel}！`)
+      render()
+    }, 'muted full')
+    customBox.append(el('small', '新增自定义颜色或贴图：'), newName, newRow, texInput, texBtn, addMatBtn)
+
     const exportBtn = button('导出方案 ' + scheme + ' JSON', () => {
       download({ ...project, rooms: rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] })) })
     }, 'muted full')
@@ -569,28 +789,247 @@ function start({ project, source }) {
         for (const r of rooms) r.finishes = structuredClone(plans[scheme][r.id])
       }
     }, 'primary')
-    panel.append(target, tabs, grid,
+    panel.append(target, tabs, grid, customBox,
       button('恢复所选范围的' + surfaces[surface], () => {
         for (const r of selected) plans[scheme][r.id][surface] = base[r.id][surface]
         render()
       }, 'muted'),
-      saveLocal, exportBtn, el('p', 'A、B 独立试配。可直接保存到 private/project.json，或导出 JSON 文件。'))
+      saveLocal, exportBtn, el('p', '提示：选好「应用范围」（全屋或单个房间）后点色卡或调色器即可实时预览，保存后同步给 Blender 建模渲染。'))
+  }
+
+  function furniturePanel() {
+    if (!project.items) project.items = []
+    if (!getRoom(furnitureRoomId)) furnitureRoomId = room || project.rooms[0]?.id || ''
+    const targetRoom = getRoom(furnitureRoomId)
+
+    const roomSel = el('select')
+    roomSel.setAttribute('aria-label', '摆放目标房间')
+    for (const r of project.rooms) {
+      roomSel.add(new Option(`[${formatLevel(roomLevel(r))}] ${r.name}`, r.id))
+    }
+    roomSel.value = furnitureRoomId
+    roomSel.onchange = () => {
+      furnitureRoomId = roomSel.value
+      enter(furnitureRoomId)
+    }
+
+    const focusBtn = button(room === furnitureRoomId ? '返回全屋俯瞰视角' : '进入该房间内部查看', () => {
+      enter(room === furnitureRoomId ? null : furnitureRoomId)
+    }, 'muted full')
+
+    panel.append(el('h3', '目标空间'), roomSel, focusBtn)
+    if (!targetRoom) return
+
+    const b = roomBounds(targetRoom)
+    const addItemToRoom = (preset, assetFile = '') => {
+      project.version = 2
+      const count = project.items.filter(it => it.room === targetRoom.id).length
+      const jitterX = ((count % 3) - 1) * Math.min(0.6, b.width * 0.16)
+      const jitterZ = (Math.floor(count / 3) % 3 - 1) * Math.min(0.6, b.depth * 0.16)
+      const item = {
+        id: 'item_' + (preset.key || 'glb') + '_' + Date.now().toString(36).slice(-5),
+        name: preset.name,
+        room: targetRoom.id,
+        position: [
+          Number(Math.max(0.3, Math.min(b.width - 0.3, b.width * 0.5 + jitterX)).toFixed(2)),
+          0,
+          Number(Math.max(0.3, Math.min(b.depth - 0.3, b.depth * 0.5 + jitterZ)).toFixed(2))
+        ],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        size: preset.size || [1.0, 0.9, 1.0],
+        source: assetFile ? 'local-glb' : 'preset'
+      }
+      if (assetFile) item.asset = assetFile
+      project.items.push(item)
+      if (room !== targetRoom.id) room = targetRoom.id
+      notify(`已在「${targetRoom.name}」添加「${item.name}」，可拖动滑块调位置/旋转并保存。`)
+      rebuildSceneNow()
+    }
+
+    panel.append(el('h3', '一键添加意式轻奢家具'))
+    const pGrid = el('div', '', 'preset-grid')
+    for (const p of furniturePresets) {
+      pGrid.append(button('+ ' + p.name, () => addItemToRoom(p)))
+    }
+    panel.append(pGrid)
+
+    const glbInput = el('input')
+    glbInput.type = 'file'
+    glbInput.accept = '.glb,.gltf'
+    glbInput.hidden = true
+    glbInput.onchange = async () => {
+      const f = glbInput.files?.[0]
+      if (!f) return
+      try {
+        const ext = f.name.match(/\.(?:glb|gltf)$/i)?.[0]?.toLowerCase() || '.glb'
+        const safeName = 'model_' + Date.now().toString(36) + ext
+        const res = await fetch('/api/assets', {
+          method: 'POST',
+          headers: { 'x-asset-name': safeName },
+          body: await f.arrayBuffer()
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || '上传 3D 模型失败。')
+        addItemToRoom({ key: 'glb', name: f.name.replace(/\.(?:glb|gltf)$/i, '').slice(0, 40) || '自定义模型', size: [1.2, 1.0, 1.2] }, data.file)
+      } catch (err) {
+        notify(err.message || '上传 3D 模型失败。')
+      }
+      glbInput.value = ''
+    }
+    panel.append(glbInput, button('上传自定义 3D 家具模型 (.glb / .gltf)', () => glbInput.click(), 'muted full'))
+
+    const roomItems = project.items.filter(it => it.room === targetRoom.id)
+    panel.append(el('h3', `当前房间已添家具（${roomItems.length}）`))
+    if (!roomItems.length) {
+      panel.append(el('p', '点上方家具按钮或上传 .glb 模型即可立刻放入三维空间。'))
+    }
+    for (const item of roomItems) {
+      const card = el('article', '', 'item-card')
+      const head = el('header')
+      head.append(el('strong', item.name + (item.asset ? ' (GLB)' : '')), button('删除', () => {
+        project.items = project.items.filter(x => x.id !== item.id)
+        notify('已移除「' + item.name + '」。')
+        rebuildSceneNow()
+      }, 'mini'))
+      const nums = el('div', '', 'item-nums')
+      const mkNum = (label, val, step, min, max, onChg) => {
+        const wrap = el('label', label)
+        const inp = el('input')
+        inp.type = 'number'
+        inp.step = String(step)
+        inp.min = String(min)
+        inp.max = String(max)
+        inp.value = String(val)
+        inp.onchange = () => {
+          const n = Number(inp.value)
+          if (!Number.isFinite(n)) return
+          onChg(n)
+          rebuildSceneNow()
+        }
+        wrap.append(inp)
+        return wrap
+      }
+      const rotDeg = Math.round(((item.rotation?.[1] || 0) * 180) / Math.PI)
+      const scl = Number((item.scale?.[0] || 1).toFixed(2))
+      nums.append(
+        mkNum('X(m)', item.position[0], 0.1, 0, b.width, v => { item.position[0] = Number(v.toFixed(2)) }),
+        mkNum('Z(m)', item.position[2], 0.1, 0, b.depth, v => { item.position[2] = Number(v.toFixed(2)) }),
+        mkNum('旋转°', rotDeg, 15, -360, 360, v => { item.rotation = [0, Number(((v * Math.PI) / 180).toFixed(4)), 0] }),
+        mkNum('缩放', scl, 0.1, 0.2, 4, v => { item.scale = [v, v, v] })
+      )
+      card.append(head, nums)
+      panel.append(card)
+    }
+
+    panel.append(
+      button('保存家具布局到本地项目', async () => {
+        const next = { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
+        await persistProject(next)
+      }, 'primary'),
+      el('p', '保存后在「Blender」面板重新生成场景即可将新加家具与 .glb 资产一并带入 Cycles 渲染。')
+    )
+  }
+
+  function autoGenerateMepRoutes() {
+    const next = []
+    const rooms = project.rooms
+    const baths = rooms.filter(r => r.kind === 'bath' || r.kind === 'kitchen' || r.kind === 'open_hall')
+    if (baths.length) {
+      const sorted = [...baths].sort((a, b) => roomElevation(a) - roomElevation(b))
+      const baseB = roomBounds(sorted[0])
+      const rx = Number((baseB.x + Math.min(0.85, baseB.width * 0.45)).toFixed(2))
+      const rz = Number((baseB.z + Math.min(1.2, baseB.depth * 0.45)).toFixed(2))
+      const pts = sorted.map(r => [rx, Number((roomElevation(r) + 0.65).toFixed(2)), rz])
+      if (pts.length >= 2) {
+        next.push({
+          id: 'auto_water_main',
+          name: '全屋卫浴/厨房主给水立管',
+          kind: 'water',
+          room: sorted[0].id,
+          detail: '按当前多层厨卫空间自动串联的冷热水主立管示意（施工前请水电设计师核定管径与坡度）。',
+          points: pts
+        })
+      }
+    }
+    const levels = distinctLevels()
+    for (const lv of levels) {
+      const lvRooms = rooms.filter(r => roomLevel(r) === lv && !['courtyard', 'terrace'].includes(r.kind))
+      if (!lvRooms.length) continue
+      const tag = formatLevel(lv)
+      const elecPts = lvRooms.map(r => {
+        const b = roomBounds(r)
+        return [Number((b.x + b.width * 0.5).toFixed(2)), Number((roomElevation(r) + 0.35).toFixed(2)), Number((b.z + b.depth * 0.5).toFixed(2))]
+      })
+      if (elecPts.length >= 2) {
+        next.push({
+          id: `auto_power_${lv < 0 ? 'b' + Math.abs(lv) : lv}`,
+          name: `${tag} 强电插座干线回路`,
+          kind: 'power',
+          room: lvRooms[0].id,
+          detail: `${tag} 各功能间强电插座水平串联走线示意（距地 0.35 m）。`,
+          points: elecPts
+        })
+      }
+      const lightPts = lvRooms.map(r => {
+        const b = roomBounds(r)
+        return [Number((b.x + b.width * 0.5).toFixed(2)), Number((roomElevation(r) + r.height - 0.12).toFixed(2)), Number((b.z + b.depth * 0.5).toFixed(2))]
+      })
+      if (lightPts.length >= 2) {
+        next.push({
+          id: `auto_light_${lv < 0 ? 'b' + Math.abs(lv) : lv}`,
+          name: `${tag} 顶棚照明与灯带回路`,
+          kind: 'light',
+          room: lvRooms[0].id,
+          detail: `${tag} 吊顶暗藏灯带与筒灯走线示意。`,
+          points: lightPts
+        })
+      }
+    }
+    const netRooms = rooms.filter(r => ['open_hall', 'lounge', 'work', 'sleep'].includes(r.kind))
+    if (netRooms.length >= 2) {
+      next.push({
+        id: 'auto_network_fiber',
+        name: '全屋千兆光纤 / AP 弱电主干',
+        kind: 'network',
+        room: netRooms[0].id,
+        detail: '连接客厅、书房与主卧弱电面板及吸顶 AP 的跨层网络主干示意。',
+        points: netRooms.slice(0, 6).map(r => {
+          const b = roomBounds(r)
+          return [Number((b.x + b.width * 0.55).toFixed(2)), Number((roomElevation(r) + 0.45).toFixed(2)), Number((b.z + b.depth * 0.45).toFixed(2))]
+        })
+      })
+    }
+    if (!next.length) return notify('当前空间不足以生成水电回路，请先添加至少 2 个室内房间。')
+    project.routes = next
+    route = '__all__'
+    notify(`已按当前 ${rooms.length} 个空间自动生成 ${next.length} 条给水/强电/照明/弱电 3D 示意管线！`)
+    rebuildSceneNow()
   }
 
   function lines() {
+    const allBtn = button('全景同时高亮全部水电管线（' + project.routes.length + ' 条）', () => {
+      route = route === '__all__' ? null : '__all__'
+      render()
+    }, 'muted full')
+    pressed(allBtn, route === '__all__')
+    panel.append(
+      allBtn,
+      button('按当前户型一键自动生成水电管路示意', autoGenerateMepRoutes, 'primary')
+    )
     for (const [key, title] of Object.entries(kinds)) {
       const list = project.routes.filter(r => r.kind === key)
       if (!list.length) continue
       panel.append(el('h3', title))
       for (const line of list) {
-        const b = button(line.name, () => { route = line.id === route ? null : line.id; render() }, 'line')
+        const b = button(line.name, () => { route = line.id === route ? '__all__' : line.id; render() }, 'line')
         b.dataset.route = line.id
         b.dataset.kind = key
         pressed(b, line.id === route)
         panel.append(b)
         if (route === line.id) {
           const info = el('section', '', 'detail')
-          info.append(el('strong', getRoom(line.room).name), el('p', line.detail))
+          info.append(el('strong', getRoom(line.room)?.name || line.room), el('p', line.detail))
           for (const [i, point] of line.points.entries()) {
             const name = i === 0 ? '起点' : i === line.points.length - 1 ? '终点' : '转折'
             info.append(el('p', name + '　' + point.map(v => +v.toFixed(3)).join(' / ') + ' m'))
@@ -599,7 +1038,13 @@ function start({ project, source }) {
         }
       }
     }
-    panel.append(el('p', project.routes.length ? '坐标按 X / 高度 / Z 排列。路径仅供查看。' : '当前项目没有录入线路。'))
+    if (project.routes.length) {
+      panel.append(button('保存水电管线到本地项目', async () => {
+        const next = { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
+        await persistProject(next)
+      }, 'muted full'))
+    }
+    panel.append(el('p', '说明：蓝=给水、橙=强电、黄=照明、绿=弱电，用于三维空间走管示意与隐蔽工程留底（施工前请机电/水电工程师核定负荷与管径）。'))
   }
 
   function sheet() {
@@ -661,6 +1106,7 @@ function start({ project, source }) {
     pressed($('#reduce'), less)
     pressed($('#edit'), tool === 'edit')
     pressed($('#materials'), tool === 'finish')
+    pressed($('#furniture'), tool === 'furniture')
     pressed($('#lines'), tool === 'lines')
     pressed($('#blender'), tool === 'blender')
     pressed($('#render'), tool === 'render')
@@ -675,12 +1121,14 @@ function start({ project, source }) {
     $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
       tool === 'blender' ? 'Blender 3D 建模与 MCP' :
       tool === 'render' ? '渲染中心与效果图画廊' :
-      tool === 'finish' ? '材质搭配' : tool === 'lines' ? '水电追踪' : getRoom(room)?.name || ''
+      tool === 'furniture' ? '软装家具与 3D 模型' :
+      tool === 'finish' ? '材质与墙面配色' : tool === 'lines' ? '水电三维管路示意' : getRoom(room)?.name || ''
     panel.replaceChildren()
     if (tool === 'edit') editor.renderPanel(panel)
     if (tool === 'blender') blenderPanel()
     if (tool === 'render') renderPanel()
     if (tool === 'finish') finishes()
+    if (tool === 'furniture') furniturePanel()
     if (tool === 'lines') lines()
     if (tool === 'sheet') sheet()
     panel.scrollTop = scroll
@@ -717,6 +1165,7 @@ function start({ project, source }) {
   $('#back').onclick = home
   $('#edit').onclick = () => show('edit')
   $('#materials').onclick = () => show('finish')
+  $('#furniture').onclick = () => show('furniture')
   $('#lines').onclick = () => show('lines')
   $('#blender').onclick = () => show('blender')
   $('#render').onclick = () => show('render')

@@ -644,36 +644,47 @@ def furnish_luxury_room(room, mats, palette, col_furniture):
         create_box(f"RC_Lux_IslandTop_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.90, 0.86, 1.54, 0.05, 0.0, palette["marble"], col_furniture, bevel=0.01)
         create_box(f"RC_Lux_IslandToe_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.04, 0.76, 1.42, 0.08, 0.0, palette["brass"], col_furniture)
         create_box(f"RC_Lux_KitTall_{rid}", bx0 + 0.92, -(bz0 + 2.18), elev + 1.15, 1.58, 0.56, 2.30, 0.0, wood_mat, col_furniture, bevel=0.01)
-        # 2. 东北餐厅：奢石六人桌 + 马鞍皮餐椅 + 线性香槟金吊灯 + 东墙水吧
+        # 2. 东北餐厅：圆角胡桃木/奢石六人桌 + 米白真皮餐椅 + 雪花石膏透光圆柱线性吊灯 + 东墙水吧
         dx, dy = bx0 + bw - 1.78, -(bz0 + 2.48)
-        create_box(f"RC_Lux_DinTop_{rid}", dx, dy, elev + 0.75, 1.98, 0.96, 0.045, 0.0, palette["marble"], col_furniture, bevel=0.012)
-        create_box(f"RC_Lux_DinLeg1_{rid}", dx - 0.56, dy, elev + 0.37, 0.12, 0.56, 0.72, 0.0, palette["frame"], col_furniture)
-        create_box(f"RC_Lux_DinLeg2_{rid}", dx + 0.56, dy, elev + 0.37, 0.12, 0.56, 0.72, 0.0, palette["frame"], col_furniture)
+        create_box(f"RC_Lux_DinTop_{rid}", dx, dy, elev + 0.75, 2.05, 0.98, 0.05, 0.0, wood_mat, col_furniture, bevel=0.04, smooth=True)
+        create_box(f"RC_Lux_DinLeg1_{rid}", dx - 0.56, dy, elev + 0.37, 0.14, 0.56, 0.72, 0.0, wood_mat, col_furniture, bevel=0.015)
+        create_box(f"RC_Lux_DinLeg2_{rid}", dx + 0.56, dy, elev + 0.37, 0.14, 0.56, 0.72, 0.0, wood_mat, col_furniture, bevel=0.015)
         for sx in (-0.60, 0.0, 0.60):
             for sy in (-0.66, 0.66):
-                create_box(f"RC_Lux_Chair_{rid}_{sx:.1f}_{sy:.1f}", dx + sx, dy + sy, elev + 0.44, 0.44, 0.42, 0.08, 0.0, palette["leather"], col_furniture, bevel=0.02)
-                create_box(f"RC_Lux_ChairB_{rid}_{sx:.1f}_{sy:.1f}", dx + sx, dy + sy * 1.28, elev + 0.66, 0.42, 0.07, 0.38, 0.0, palette["leather"], col_furniture, bevel=0.02)
+                create_box(f"RC_Lux_Chair_{rid}_{sx:.1f}_{sy:.1f}", dx + sx, dy + sy, elev + 0.44, 0.44, 0.42, 0.08, 0.0, palette["boucle"], col_furniture, bevel=0.025, smooth=True)
+                create_box(f"RC_Lux_ChairB_{rid}_{sx:.1f}_{sy:.1f}", dx + sx, dy + sy * 1.28, elev + 0.66, 0.44, 0.075, 0.38, 0.0, palette["boucle"], col_furniture, bevel=0.025, smooth=True)
                 create_cylinder(f"RC_Lux_ChairL_{rid}_{sx:.1f}_{sy:.1f}", dx + sx, dy + sy, elev + 0.21, 0.028, 0.42, palette["frame"], col_furniture)
-        pend_z = elev + min(h - 0.75, 2.18)
-        create_box(f"RC_Lux_Pendant_{rid}", dx, dy, pend_z, 1.48, 0.045, 0.035, 0.0, palette["brass"], col_furniture)
-        create_box(f"RC_Lux_PendantGlow_{rid}", dx, dy, pend_z - 0.025, 1.40, 0.024, 0.018, 0.0, palette["cove_led"], col_furniture)
-        for s in (-0.52, 0.52):
+        # 古铜花器 + 绣球绿植摆件
+        create_sphere(f"RC_Lux_Vase_{rid}", dx, dy, elev + 0.84, 0.11, palette["brass"], col_furniture, scale=(1.15, 1.15, 0.72))
+        create_sphere(f"RC_Lux_Bloom_{rid}", dx, dy, elev + 0.98, 0.16, palette["foliage"], col_furniture, scale=(1.2, 1.1, 0.78))
+        # 雪花石膏透光圆柱线性吊灯（对标意式轻奢参考图）
+        pend_z = elev + min(h - 0.75, 2.08)
+        pend = create_cylinder(f"RC_Lux_Alabaster_{rid}", dx, dy, pend_z, 0.055, 1.65, palette["cove_led"], col_furniture, segments=24)
+        pend.rotation_euler = Euler((0.0, math.pi * 0.5, 0.0), "XYZ")
+        for s in (-0.62, 0.62):
             rod_len = max(0.2, elev + h - pend_z)
-            create_cylinder(f"RC_Lux_PendRod_{rid}_{s:.1f}", dx + s, dy, pend_z + rod_len * 0.5, 0.006, rod_len, palette["brass"], col_furniture, segments=10)
+            create_cylinder(f"RC_Lux_PendRod_{rid}_{s:.1f}", dx + s, dy, pend_z + rod_len * 0.5, 0.006, rod_len, palette["frame"], col_furniture, segments=10)
         create_box(f"RC_Lux_WaterBar_{rid}", bx0 + bw - 0.30, -(bz0 + 1.55), elev + 0.46, 0.46, 1.65, 0.88, 0.0, wood_mat, col_furniture, bevel=0.01)
         create_box(f"RC_Lux_WaterBarTop_{rid}", bx0 + bw - 0.30, -(bz0 + 1.55), elev + 0.92, 0.48, 1.68, 0.04, 0.0, palette["marble"], col_furniture, bevel=0.008)
-        # 3. 西中雕塑感弧形楼梯 + 四柱极窄黑金框全景玻璃观光电梯
+        # 3. 西中雕塑感弧形楼梯（每级踏步暗藏 2700K 暖光灯带）+ 拉丝古铜圆柱全景玻璃观光电梯
         st_x, st_y = bx0 + 1.15, -(bz0 + 6.25)
         ex, ey = st_x + 0.68, st_y
-        create_box(f"RC_Lux_ElevGlass_{rid}", ex, ey, elev + h * 0.5, 0.92, 0.92, h - 0.08, 0.0, palette["glass"], col_furniture)
-        for px_s in (-0.46, 0.46):
-            for py_s in (-0.46, 0.46):
-                create_box(f"RC_Lux_ElevPost_{rid}_{px_s:.2f}_{py_s:.2f}", ex + px_s, ey + py_s, elev + h * 0.5, 0.045, 0.045, h - 0.04, 0.0, palette["frame"], col_furniture)
-        create_box(f"RC_Lux_ElevTop_{rid}", ex, ey, elev + h - 0.06, 0.96, 0.96, 0.045, 0.0, palette["brass"], col_furniture)
+        create_cylinder(f"RC_Lux_ElevGlass_{rid}", ex, ey, elev + h * 0.5, 0.48, h - 0.14, palette["glass"], col_furniture, segments=32)
+        create_cylinder(f"RC_Lux_ElevTop_{rid}", ex, ey, elev + h - 0.10, 0.51, 0.14, palette["brass"], col_furniture, segments=32)
+        create_cylinder(f"RC_Lux_ElevBot_{rid}", ex, ey, elev + 0.04, 0.51, 0.08, palette["brass"], col_furniture, segments=32)
+        for a_p in (0.4, 2.7, -0.4, -2.7):
+            create_cylinder(f"RC_Lux_ElevPost_{rid}_{a_p:.1f}", ex + math.cos(a_p) * 0.49, ey + math.sin(a_p) * 0.49, elev + h * 0.5, 0.022, h - 0.12, palette["brass"], col_furniture, segments=14)
         for i in range(15):
             a = -0.58 + i * 0.24
-            r = 0.84
-            create_box(f"RC_Lux_Step_{rid}_{i}", st_x - 0.15 + math.cos(a) * r, st_y + math.sin(a) * r, elev + 0.14 + i * (h / 16.0), 0.78, 0.28, 0.055, a, wood_mat, col_furniture, bevel=0.008)
+            r = 0.88
+            sx_s, sy_s = st_x - 0.15 + math.cos(a) * r, st_y + math.sin(a) * r
+            sz_s = elev + 0.14 + i * (h / 16.0)
+            create_box(f"RC_Lux_Step_{rid}_{i}", sx_s, sy_s, sz_s, 0.80, 0.28, 0.055, a, wood_mat, col_furniture, bevel=0.008)
+            create_box(f"RC_Lux_StepLED_{rid}_{i}", sx_s, sy_s, sz_s - 0.032, 0.74, 0.025, 0.012, a, palette["cove_led"], col_furniture)
+        # 顶棚极窄防眩暖光筒灯阵列
+        for gx in (1.6, 4.4):
+            for gz in (1.8, 5.2, 8.8, 11.4):
+                create_cylinder(f"RC_Lux_Spot_{rid}_{gx:.1f}_{gz:.1f}", bx0 + gx, -(bz0 + gz), elev + h - 0.015, 0.032, 0.02, palette["cove_led"], col_furniture, segments=16)
         # 4. 南侧意式轻奢大客厅（紧贴东侧无洞口实墙的胡桃木格栅+奢石电视墙 + 面向东侧的羊羔绒大沙发）
         wx = bx0 + bw - 0.09
         wy = -(bz0 + bd - 2.48)
@@ -944,8 +955,7 @@ def build_items(project, assets_dir, mats, palette, col_furniture):
     # 未配置外部 GLB 占位盒的房间，自动布置意式轻奢家具组合
     furnished = 0
     for room in project.get("rooms", []):
-        if room["id"] not in rooms_with_items:
-            furnished += furnish_luxury_room(room, mats, palette, col_furniture)
+        furnished += furnish_luxury_room(room, mats, palette, col_furniture)
 
     return imported, slots, furnished
 

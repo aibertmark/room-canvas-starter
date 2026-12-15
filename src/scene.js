@@ -10,6 +10,96 @@ const axes = ['floor', 'wall', 'wood']
 const up = new THREE.Vector3(0, 1, 0)
 const plain = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.87, ...extra })
 
+function buildProceduralItem(item, palette, wood) {
+  const [sw, sh, sd] = item.size || [0.9, 0.8, 0.9]
+  const label = `${item.id || ''} ${item.name || ''}`.toLowerCase()
+  const grp = new THREE.Group()
+  const matBoucle = new THREE.MeshStandardMaterial({ color: 0xf2ede4, roughness: 0.88 })
+  const matTaupe = new THREE.MeshStandardMaterial({ color: 0xcfc4b5, roughness: 0.86 })
+  const matTerracotta = new THREE.MeshStandardMaterial({ color: 0xb06a4a, roughness: 0.84 })
+  const matMarble = new THREE.MeshStandardMaterial({ color: 0xf1ece3, roughness: 0.22, metalness: 0.06 })
+  const matBrass = new THREE.MeshStandardMaterial({ color: 0xc9a86a, roughness: 0.25, metalness: 0.85 })
+  const matOlive = new THREE.MeshStandardMaterial({ color: 0x4e6446, roughness: 0.78 })
+  const matGlow = new THREE.MeshStandardMaterial({ color: 0xfff0d4, emissive: 0xffd296, emissiveIntensity: 0.9, roughness: 0.3 })
+
+  const box = (mat, w, h, d, x = 0, y = h / 2, z = 0) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)
+    m.position.set(x, y, z)
+    grp.add(m)
+  }
+  const cyl = (mat, r, h, x = 0, y = h / 2, z = 0) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 24), mat)
+    m.position.set(x, y, z)
+    grp.add(m)
+  }
+  const sph = (mat, r, x, y, z, sx = 1, sy = 1, sz = 1) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 14), mat)
+    m.position.set(x, y, z)
+    m.scale.set(sx, sy, sz)
+    grp.add(m)
+  }
+
+  if (/sofa|沙发/.test(label)) {
+    box(wood, sw, 0.12, sd * 0.94, 0, 0.06, 0)
+    box(matBoucle, sw * 0.96, 0.26, sd * 0.88, 0, 0.25, 0.02)
+    box(matBoucle, sw * 0.96, 0.44, sd * 0.24, 0, 0.56, -sd * 0.34)
+    box(matBoucle, 0.16, 0.44, sd * 0.92, -sw / 2 + 0.08, 0.34, 0)
+    box(matBoucle, 0.16, 0.44, sd * 0.92, sw / 2 - 0.08, 0.34, 0)
+    box(matTerracotta, 0.34, 0.32, 0.14, -sw * 0.28, 0.52, -sd * 0.16)
+    box(matTaupe, 0.34, 0.32, 0.14, sw * 0.28, 0.52, -sd * 0.16)
+  } else if (/bed|床/.test(label)) {
+    box(matTaupe, sw, 0.28, sd, 0, 0.14, 0)
+    box(matTaupe, sw * 1.04, sh, 0.14, 0, sh / 2, -sd / 2 + 0.07)
+    box(matBoucle, sw * 0.92, 0.24, sd * 0.92, 0, 0.40, 0.02)
+    box(matTerracotta, sw * 0.94, 0.05, sd * 0.32, 0, 0.54, sd * 0.28)
+    box(matBoucle, sw * 0.36, 0.14, 0.36, -sw * 0.22, 0.58, -sd * 0.28)
+    box(matBoucle, sw * 0.36, 0.14, 0.36, sw * 0.22, 0.58, -sd * 0.28)
+  } else if (/coffee|茶几/.test(label)) {
+    const r1 = Math.min(sw, sd) * 0.42
+    cyl(matMarble, r1, 0.045, -r1 * 0.28, sh - 0.02, 0)
+    cyl(palette.frame, r1 * 0.45, sh - 0.04, -r1 * 0.28, (sh - 0.04) / 2, 0)
+    cyl(wood, r1 * 0.72, 0.04, r1 * 0.55, sh * 0.76, r1 * 0.28)
+    cyl(matBrass, r1 * 0.34, sh * 0.74, r1 * 0.55, sh * 0.37, r1 * 0.28)
+  } else if (/dining|餐桌/.test(label)) {
+    box(matMarble, sw, 0.05, sd, 0, sh - 0.025, 0)
+    box(palette.frame, 0.1, sh - 0.05, sd * 0.56, -sw * 0.3, (sh - 0.05) / 2, 0)
+    box(palette.frame, 0.1, sh - 0.05, sd * 0.56, sw * 0.3, (sh - 0.05) / 2, 0)
+    for (const sx of [-sw * 0.3, 0, sw * 0.3]) {
+      for (const sz of [-sd * 0.68, sd * 0.68]) {
+        box(matTerracotta, 0.42, 0.07, 0.40, sx, 0.44, sz)
+        box(matTerracotta, 0.40, 0.36, 0.07, sx, 0.65, sz * 1.24)
+        cyl(palette.frame, 0.025, 0.42, sx, 0.21, sz)
+      }
+    }
+  } else if (/lamp|灯/.test(label)) {
+    cyl(matMarble, Math.min(sw, sd) * 0.45, 0.035, 0, 0.018, 0)
+    cyl(matBrass, 0.014, sh - 0.22, 0, (sh - 0.22) / 2 + 0.03, 0)
+    sph(matGlow, 0.13, 0, sh - 0.11, 0)
+  } else if (/plant|tree|橄榄|绿植|盆栽/.test(label)) {
+    const r = Math.min(sw, sd) * 0.32
+    cyl(matTaupe, r, 0.42, 0, 0.21, 0)
+    cyl(wood, 0.045, sh * 0.65, 0, sh * 0.35 + 0.15, 0)
+    sph(matOlive, r * 1.45, 0, sh * 0.78, 0, 1.1, 0.9, 1.05)
+    sph(matOlive, r * 1.05, r * 0.6, sh * 0.68, -r * 0.3, 1.0, 0.85, 1.0)
+    sph(matOlive, r * 1.0, -r * 0.5, sh * 0.86, r * 0.3, 1.0, 0.85, 1.0)
+  } else if (/wardrobe|cabinet|衣柜|展示柜|柜/.test(label) && sh > 1.2) {
+    box(wood, sw, sh, sd, 0, sh / 2, 0)
+    box(matBrass, 0.025, sh * 0.45, 0.02, -0.05, sh * 0.5, sd / 2 + 0.01)
+    box(matBrass, 0.025, sh * 0.45, 0.02, 0.05, sh * 0.5, sd / 2 + 0.01)
+  } else if (/tv|电视/.test(label)) {
+    box(wood, sw, sh * 0.62, sd, 0, sh * 0.42, 0)
+    box(matMarble, sw * 1.01, 0.035, sd * 1.02, 0, sh * 0.75, 0)
+    box(palette.frame, sw * 0.65, 0.82, 0.04, 0, sh + 0.65, -sd * 0.25)
+  } else if (/desk|书桌/.test(label)) {
+    box(wood, sw, 0.055, sd, 0, sh - 0.028, 0)
+    box(palette.frame, 0.06, sh - 0.05, sd * 0.85, -sw * 0.42, (sh - 0.05) / 2, 0)
+    box(palette.frame, 0.06, sh - 0.05, sd * 0.85, sw * 0.42, (sh - 0.05) / 2, 0)
+  } else {
+    box(wood, sw, sh, sd, 0, sh / 2, 0)
+  }
+  return grp
+}
+
 function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh, redraw) {
   const contour = roomContour(data)
   const bounds = roomBounds(data)
@@ -164,6 +254,19 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     onDynamicMesh(obj, data.id)
   }
 
+  // 1. 房间基础意式轻奢布局（支持矩形与 open_hall 等多边形房间）
+  if (data.kind !== 'empty') {
+    if (!Array.isArray(data.contour) || data.kind === 'open_hall') {
+      furnish(furniture, { ...data, width: w, depth: d }, materials.wood)
+    } else {
+      const fx0 = bounds.x + w * 0.25, fx1 = bounds.x + w * 0.75
+      const fz0 = bounds.z + d * 0.22, fz1 = bounds.z + d * 0.72
+      const fits = [[fx0, fz0], [fx1, fz0], [fx1, fz1], [fx0, fz1]].some(([x, z]) => pointInPolygon(x, z, contour))
+      if (fits) furnish(furniture, { ...data, width: w, depth: d }, materials.wood)
+    }
+  }
+
+  // 2. 用户自定义摆放的家具与 .glb/.gltf 3D 资产（叠加显示，不清空底图软装）
   if (roomItems.length > 0) {
     for (const item of roomItems) {
       const holder = new THREE.Group()
@@ -172,15 +275,13 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       if (item.scale) holder.scale.set(...item.scale)
       furniture.add(holder)
 
-      const [sw, sh, sd] = item.size || [0.7, 0.7, 0.7]
-      const placeholder = new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), palette.placeholder)
-      placeholder.position.y = sh / 2
-      holder.add(placeholder)
+      const styled = buildProceduralItem(item, palette, materials.wood)
+      holder.add(styled)
 
       if (item.asset) {
         loadModel(item.asset).then(sceneObj => {
           if (!sceneObj) return
-          placeholder.visible = false
+          styled.visible = false
           const clone = sceneObj.clone(true)
           holder.add(clone)
           clone.traverse(registerMesh)
@@ -188,14 +289,6 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
         })
       }
     }
-  } else if (!Array.isArray(data.contour)) {
-    furnish(furniture, { ...data, width: w, depth: d }, materials.wood)
-  } else if (data.kind !== 'empty') {
-    // 多边形房间：仅当内置家具的四个底角均落于多边形内部时放置示意家具，避免穿墙。
-    const fx0 = bounds.x + w * 0.2, fx1 = bounds.x + w * 0.8
-    const fz0 = bounds.z + 0.15, fz1 = bounds.z + d * 0.75
-    const fits = [[fx0, fz0], [fx1, fz0], [fx1, fz1], [fx0, fz1]].every(([x, z]) => pointInPolygon(x, z, contour))
-    if (fits) furnish(furniture, { ...data, width: w, depth: d }, materials.wood)
   }
 
   root.traverse(obj => {
@@ -434,14 +527,17 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
         surfaces.select(room.materials[key], id, !instant)
       }
     }
-    const route = project.routes.find(r => r.id === state.route)
-    if (route && !routes.has(route.id)) {
-      const layer = makeRoute(route, extent * 0.0026)
-      scene.add(layer)
-      routes.set(route.id, layer)
+    const showAllRoutes = state.route === '__all__'
+    const route = showAllRoutes ? null : project.routes.find(r => r.id === state.route)
+    for (const r of project.routes) {
+      if ((showAllRoutes || r.id === route?.id) && !routes.has(r.id)) {
+        const layer = makeRoute(r, extent * 0.0028)
+        scene.add(layer)
+        routes.set(r.id, layer)
+      }
     }
-    for (const [id, layer] of routes) layer.visible = id === route?.id
-    const next = route ? null : lookup.get(state.room) || null
+    for (const [id, layer] of routes) layer.visible = showAllRoutes || id === route?.id
+    const next = (showAllRoutes || route) ? null : lookup.get(state.room) || null
     if (!initialized || next !== target || (movement && instant)) aim(next, instant)
     const sunlight = state.lighting === 'day' ? 1 : 0
     if (instant) {
@@ -530,7 +626,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       room.root.visible = visibleFloor
       const isLowerStory = !active && room.level < topLevel
       room.section(room === active ? travel : 0, isLowerStory)
-      let hidden = !visibleFloor || !!active || routes.has(state.route) || (state.level != null && room.level !== state.level)
+      let hidden = !visibleFloor || !!active || state.route === '__all__' || routes.has(state.route) || room.level !== topLevel
       if (!hidden) {
         const pos = room.center.clone().project(camera)
         room.marker.style.left = ((pos.x + 1) * width / 2) + 'px'
@@ -676,5 +772,9 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     canvas.remove()
   }
 
-  return { update, snapshot, dispose }
+  function registerMaterial(item) {
+    if (!disposed) surfaces.register(item)
+  }
+
+  return { update, registerMaterial, snapshot, dispose }
 }

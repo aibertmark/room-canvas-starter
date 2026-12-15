@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from './src/blender.js'
 import { parseDxf } from './src/dxf.js'
 import { getPublicCloudConfig, saveCloudConfig } from './src/render/config.js'
+import { enhanceRenderWithAI } from './src/render/enhance.js'
 import { createRenderManager } from './src/render/manager.js'
 import { collectProjectAssets, validateProject } from './src/validate.js'
 import { analyzeFloorplanImage, auditFloorplanData } from './src/vision.js'
@@ -331,6 +332,46 @@ export async function createViewer({ root = here, example = false } = {}) {
         return send(202, JSON.stringify({ ok: true, job }), '.json')
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '提交渲染任务失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/render/enhance') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法执行 AI 写实精修。' }), '.json')
+      try {
+        const raw = (await readBuffer(req, 64 * 1024)).toString('utf8').trim()
+        const opts = raw ? JSON.parse(raw) : {}
+        const result = await enhanceRenderWithAI({
+          root,
+          sourceRenderFile: String(opts.sourceRenderFile || ''),
+          referenceAssetFile: String(opts.referenceAssetFile || ''),
+          style: String(opts.style || 'italian-luxury'),
+          customPrompt: String(opts.customPrompt || '')
+        })
+        const nowIso = new Date().toISOString()
+        const job = await renderManager.recordExternalJob({
+          id: result.id,
+          backend: 'ai-enhance',
+          backendName: 'AI 照片级写实精修 (' + result.model + ')',
+          engine: 'photo',
+          samples: 1,
+          width: 1280,
+          height: 720,
+          denoise: true,
+          camera: opts.camera || result.sourceRenderFile,
+          status: 'completed',
+          progress: 100,
+          stage: 'AI 精修完成',
+          device: result.styleLabel,
+          outputFile: result.outputFile,
+          outputUrl: result.outputUrl,
+          error: null,
+          createdAt: nowIso,
+          finishedAt: nowIso,
+          durationMs: result.durationMs
+        })
+        return send(200, JSON.stringify({ ok: true, job, result }), '.json')
+      } catch (err) {
+        return send(err.status || 500, JSON.stringify({ error: err.message || 'AI 照片级写实精修失败。' }), '.json')
       }
     }
 

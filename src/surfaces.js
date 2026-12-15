@@ -122,6 +122,7 @@ export function createSurfaces(materials, redraw, report) {
       mixed.minFilter = THREE.LinearFilter
       blends.set(mat, { ctx, mixed, from: mat.map.image, texture, start: performance.now() })
       mat.map = mixed
+      mat.needsUpdate = true
     } else {
       mat.map = texture
       mat.needsUpdate = true
@@ -169,6 +170,7 @@ export function createSurfaces(materials, redraw, report) {
       const p = reduced ? 1 : THREE.MathUtils.clamp((time - blend.start) / 300, 0, 1)
       if (p === 1) {
         mat.map = blend.texture
+        mat.needsUpdate = true
         blend.mixed.dispose()
         blends.delete(mat)
         continue
@@ -196,5 +198,31 @@ export function createSurfaces(materials, redraw, report) {
     blends.clear()
   }
 
-  return { create, select, advance, dispose }
+  function register(item) {
+    if (!item?.id) return
+    library.set(item.id, item)
+    if (cache.has(item.id)) {
+      cache.get(item.id).dispose()
+      cache.delete(item.id)
+    }
+    if (assets.has(item.id)) {
+      assets.get(item.id).dispose()
+      assets.delete(item.id)
+    }
+    const nextTex = tiled(pattern(item))
+    cache.set(item.id, nextTex)
+    for (const [mat, token] of bindings) {
+      if (token?.id === item.id) {
+        if (!item.texture) {
+          replace(mat, nextTex, false)
+        } else {
+          bindings.set(mat, null)
+          select(mat, item.id, false)
+        }
+      }
+    }
+    redraw()
+  }
+
+  return { create, select, register, advance, dispose }
 }

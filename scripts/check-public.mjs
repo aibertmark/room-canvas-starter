@@ -35,6 +35,7 @@ const allowed = new Set([
   'src/render/colab-cli.js',
   'src/render/colab-drive.js',
   'src/render/config.js',
+  'src/render/enhance.js',
   'src/render/local-metal.js',
   'src/render/manager.js',
   'src/render/modal.js',

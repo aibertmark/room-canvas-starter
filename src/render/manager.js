@@ -232,5 +232,13 @@ export function createRenderManager({ root, backends = null } = {}) {
     }
   }
 
-  return { registerBackend, listBackends, listJobs, submitJob, cancelJob, resolveRenderFile }
+  async function recordExternalJob(entry) {
+    await loadJobs()
+    jobs.unshift(entry)
+    if (jobs.length > maxJobs) jobs.length = maxJobs
+    await saveJobs().catch(() => {})
+    return entry
+  }
+
+  return { registerBackend, listBackends, listJobs, submitJob, cancelJob, resolveRenderFile, recordExternalJob }
 }
