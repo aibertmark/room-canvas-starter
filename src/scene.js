@@ -593,7 +593,7 @@ export function createScene(host, project, {
     listen(room.marker, 'click', () => onRoom(room.data.id))
   }
   const routes = new Map()
-  // 用户自定义室内隔墙 / 实体墙 / 玻璃隔断渲染（支持楼层显隐、灰模模式与漫游剖切联动）
+  // 用户自定义室内隔墙 / 实体墙 / 玻璃隔断渲染（支持楼层显隐、门窗开口、灰模模式与漫游剖切联动）
   const customWalls = []
   for (const w of project.walls || []) {
     const dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1]
@@ -604,6 +604,7 @@ export function createScene(host, project, {
     const h = w.height || 2.8
     const thick = w.thickness || 0.12
     const isGlass = w.material === 'glass'
+    const effThick = isGlass ? Math.min(thick, 0.03) : thick
     const grp = new THREE.Group()
     grp.position.set((w.a[0] + w.b[0]) / 2, wElev, (w.a[1] + w.b[1]) / 2)
     grp.rotation.y = -Math.atan2(dz, dx)
@@ -614,30 +615,70 @@ export function createScene(host, project, {
       if (mDef) surfaces.select(mat, mDef.id, false)
     }
     const meshes = []
-    const body = new THREE.Mesh(new THREE.BoxGeometry(len, 1, isGlass ? Math.min(thick, 0.03) : thick), mat)
-    body.scale.y = h
-    body.position.y = h / 2
-    body.castShadow = !isGlass
-    body.receiveShadow = !isGlass
-    if (isGlass) body.userData.isGlass = true
-    grp.add(body)
-    meshes.push([body, mat])
-    if (isGlass) {
-      for (const sx of [-len / 2 + 0.02, len / 2 - 0.02]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.036, 1, Math.max(0.04, thick)), palette.frame)
-        post.scale.y = h; post.position.set(sx, h / 2, 0)
-        grp.add(post); meshes.push([post, palette.frame])
+    const sectionParts = []
+    const addSeg = (mMat, u0, u1, y0, y1, th, sectional = true, glassFlag = false) => {
+      const sw = u1 - u0, sh = y1 - y0
+      if (sw <= 1e-4 || sh <= 1e-4) return null
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(sw, 1, th), mMat)
+      mesh.scale.y = sh
+      mesh.position.set((u0 + u1) / 2 - len / 2, y0 + sh / 2, 0)
+      mesh.castShadow = !glassFlag
+      mesh.receiveShadow = !glassFlag
+      if (glassFlag) mesh.userData.isGlass = true
+      grp.add(mesh)
+      meshes.push([mesh, mMat])
+      if (sectional) sectionParts.push({ mesh, y0, y1 })
+      return mesh
+    }
+    const addBase = (u0, u1) => {
+      if (isGlass || u1 - u0 <= 1e-4) return
+      addSeg(palette.trim, u0, u1, 0, 0.06, thick + 0.014, false, false)
+    }
+
+    const cwOpenings = [...(w.openings || [])].sort((a, b) => a.offset - b.offset)
+    let cursor = 0
+    for (const o of cwOpenings) {
+      const start = Math.max(cursor, Math.min(len, o.offset))
+      const end = Math.max(start, Math.min(len, o.offset + o.width))
+      if (start > cursor + 1e-4) {
+        addSeg(mat, cursor, start, 0, h, effThick, true, isGlass)
+        addBase(cursor, start)
       }
-      const railB = new THREE.Mesh(new THREE.BoxGeometry(len, 0.05, Math.max(0.04, thick)), palette.frame)
-      railB.position.y = 0.025
-      grp.add(railB); meshes.push([railB, palette.frame])
-    } else {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(len + 0.008, 0.06, thick + 0.014), palette.trim)
-      base.position.y = 0.03
-      grp.add(base); meshes.push([base, palette.trim])
+      const sill = openingSill(o)
+      const top = Math.min(h, sill + o.height)
+      if (sill > 1e-4) {
+        addSeg(mat, start, end, 0, sill, effThick, true, isGlass)
+        addBase(start, end)
+      }
+      if (top < h - 1e-4) {
+        addSeg(mat, start, end, top, h, effThick, true, isGlass)
+      }
+      const frameThick = Math.max(0.04, effThick * 1.12)
+      const bar = Math.min(0.036, (end - start) * 0.12, (top - sill) * 0.12)
+      if (o.kind === 'window') {
+        addSeg(palette.frame, start, end, sill, sill + bar, frameThick, true, false)
+        addSeg(palette.frame, start, end, top - bar, top, frameThick, true, false)
+        addSeg(palette.frame, start, start + bar, sill + bar, top - bar, frameThick, true, false)
+        addSeg(palette.frame, end - bar, end, sill + bar, top - bar, frameThick, true, false)
+        addSeg(palette.glass, start + bar, end - bar, sill + bar, top - bar, 0.012, true, true)
+      } else if (o.kind === 'door') {
+        addSeg(palette.frame, start, start + bar, sill, top, frameThick, true, false)
+        addSeg(palette.frame, end - bar, end, sill, top, frameThick, true, false)
+        addSeg(palette.frame, start + bar, end - bar, top - bar, top, frameThick, true, false)
+      }
+      cursor = end
+    }
+    if (cursor < len - 1e-4) {
+      addSeg(mat, cursor, len, 0, h, effThick, true, isGlass)
+      addBase(cursor, len)
+    }
+    if (isGlass) {
+      addSeg(palette.frame, 0, 0.036, 0, h, Math.max(0.04, thick), true, false)
+      addSeg(palette.frame, len - 0.036, len, 0, h, Math.max(0.04, thick), true, false)
+      if (!cwOpenings.length) addSeg(palette.frame, 0, len, 0, 0.05, Math.max(0.04, thick), false, false)
     }
     scene.add(grp)
-    customWalls.push({ data: w, level: wLevel, height: h, root: grp, body, meshes, isGlass })
+    customWalls.push({ data: w, level: wLevel, height: h, root: grp, sectionParts, meshes, isGlass })
   }
   const receiver = new THREE.Mesh(new THREE.PlaneGeometry(extent * 4, extent * 4), new THREE.ShadowMaterial({ opacity: 0.16 }))
   receiver.position.set(center.x, minY - 0.14, center.z)
@@ -1352,8 +1393,15 @@ export function createScene(host, project, {
         const isLower = !active && cw.level < topLevel
         const sillCut = Math.min(0.72, cw.height * 0.45)
         const cutH = (isLower || active) ? lerp(sillCut, cw.height, isLower ? 1 : smoothstep(travel, 0.55, 0.94)) : sillCut
-        cw.body.scale.y = Math.max(0.05, cutH)
-        cw.body.position.y = cw.body.scale.y / 2
+        for (const p of cw.sectionParts) {
+          const topY = Math.min(p.y1, cutH)
+          const sh = topY - p.y0
+          p.mesh.visible = sh > 0.01
+          if (p.mesh.visible) {
+            p.mesh.scale.y = sh
+            p.mesh.position.y = p.y0 + sh / 2
+          }
+        }
       }
     }
     const showPortals = Boolean(active && travel > 0.85 && !state.route && !state.dragItems)

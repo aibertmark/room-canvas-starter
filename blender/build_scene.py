@@ -1353,13 +1353,55 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
         wlv = int(cw.get("level", 1))
         lv_tag = f"B{abs(wlv)}" if wlv < 0 else f"{wlv}F"
         col_lv = ensure_collection(f"RC_Level_{lv_tag}", col_arch)
+        ux, uz = (bx - ax) / length, (bz - az) / length
         angle_z = math.atan2(-(bz - az), bx - ax)
         wmat_id = cw.get("material")
         is_glass = wmat_id == "glass"
+        eff_t = 0.025 if is_glass else wt
         wmat = palette["glass"] if is_glass else (mats.get(wmat_id) or palette["trim"])
-        create_box(f"RC_CustomWall_{cw['id']}", (ax + bx) * 0.5, -(az + bz) * 0.5, welev + wh * 0.5, length, 0.025 if is_glass else wt, wh, angle_z, wmat, col_lv)
-        if not is_glass:
-            create_box(f"RC_CustomWallBase_{cw['id']}", (ax + bx) * 0.5, -(az + bz) * 0.5, welev + 0.03, length + 0.008, wt + 0.012, 0.06, angle_z, palette["brass"], col_lv)
+
+        def cw_box(tag, u0, u1, z0, z1, th, mat_use, target_col=col_lv):
+            sw, sh = u1 - u0, z1 - z0
+            if sw <= 1e-4 or sh <= 1e-4:
+                return
+            um = (u0 + u1) * 0.5
+            create_box(f"RC_CustomWall_{cw['id']}_{tag}", ax + ux * um, -(az + uz * um), welev + z0 + sh * 0.5, sw, th, sh, angle_z, mat_use, target_col)
+
+        cw_ops = sorted(cw.get("openings", []), key=lambda x: float(x.get("offset", 0.0)))
+        cursor = 0.0
+        for oi, op in enumerate(cw_ops):
+            s = max(cursor, min(length, float(op.get("offset", 0.0))))
+            e = max(s, min(length, float(op.get("offset", 0.0)) + float(op.get("width", 0.9))))
+            if s > cursor + 1e-4:
+                cw_box(f"seg{oi}", cursor, s, 0.0, wh, eff_t, wmat)
+                if not is_glass:
+                    cw_box(f"base{oi}", cursor, s, 0.0, 0.06, wt + 0.012, palette["brass"])
+            sill = float(op.get("sill", 0.85 if op.get("kind") == "window" else 0.0))
+            top = min(wh, sill + float(op.get("height", 2.2)))
+            if sill > 1e-4:
+                cw_box(f"sill{oi}", s, e, 0.0, sill, eff_t, wmat)
+                if not is_glass:
+                    cw_box(f"sbase{oi}", s, e, 0.0, 0.06, wt + 0.012, palette["brass"])
+            if top < wh - 1e-4:
+                cw_box(f"lintel{oi}", s, e, top, wh, eff_t, wmat)
+            ft = max(0.04, eff_t * 1.12)
+            bar = min(0.036, (e - s) * 0.12, (top - sill) * 0.12)
+            if op.get("kind") == "window":
+                cw_box(f"wf_b{oi}", s, e, sill, sill + bar, ft, palette["frame"], col_openings)
+                cw_box(f"wf_t{oi}", s, e, top - bar, top, ft, palette["frame"], col_openings)
+                cw_box(f"wf_l{oi}", s, s + bar, sill + bar, top - bar, ft, palette["frame"], col_openings)
+                cw_box(f"wf_r{oi}", e - bar, e, sill + bar, top - bar, ft, palette["frame"], col_openings)
+                cw_box(f"wg{oi}", s + bar, e - bar, sill + bar, top - bar, 0.014, palette["glass"], col_openings)
+            elif op.get("kind") == "door":
+                cw_box(f"df_l{oi}", s, s + bar, sill, top, ft, palette["frame"], col_openings)
+                cw_box(f"df_r{oi}", e - bar, e, sill, top, ft, palette["frame"], col_openings)
+                cw_box(f"df_t{oi}", s + bar, e - bar, top - bar, top, ft, palette["frame"], col_openings)
+            total_openings += 1
+            cursor = e
+        if cursor < length - 1e-4:
+            cw_box("tail", cursor, length, 0.0, wh, eff_t, wmat)
+            if not is_glass:
+                cw_box("base_tail", cursor, length, 0.0, 0.06, wt + 0.012, palette["brass"])
         total_walls += 1
 
     imported_items, slot_items, furnished_rooms = build_items(project, assets_dir, mats, palette, col_furniture)

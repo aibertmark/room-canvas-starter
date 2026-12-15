@@ -377,7 +377,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
       texts.push({ layer: 'A-ANNO-TEXT', x: tx, y: ty + 140, h: 210, text: room.name, align: 'center' })
       texts.push({ layer: 'A-ANNO-TEXT', x: tx, y: ty - 110, h: 145, text: `${area}m²  H=${Math.round(room.height * 1000)}  标高${elevTag}`, align: 'center' })
     }
-    // 用户自定义室内隔墙（project.walls）同步绘制到 CAD A-WALL 图层与尺寸标注
+    // 用户自定义室内隔墙（project.walls，含门窗开口）同步绘制到 CAD A-WALL / A-DOOR / A-WIND 图层
     for (const cw of (project.walls || []).filter(w => (Number.isInteger(w.level) ? w.level : 1) === lv)) {
       const [ax, ay] = toCad(cw.a[0], cw.a[1])
       const [bx, by] = toCad(cw.b[0], cw.b[1])
@@ -388,10 +388,41 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
       const nx = -uy, ny = ux
       const halfT = mm(cw.thickness || 0.12) * 0.5
       const lay = cw.material === 'glass' ? 'A-WIND' : 'A-WALL'
-      addLine(lay, ax + nx * halfT, ay + ny * halfT, bx + nx * halfT, by + ny * halfT)
-      addLine(lay, ax - nx * halfT, ay - ny * halfT, bx - nx * halfT, by - ny * halfT)
-      addLine(lay, ax + nx * halfT, ay + ny * halfT, ax - nx * halfT, ay - ny * halfT)
-      addLine(lay, bx + nx * halfT, by + ny * halfT, bx - nx * halfT, by - ny * halfT)
+      const drawWallSeg = (u0, u1) => {
+        if (u1 - u0 < 10) return
+        const p0x = ax + ux * u0, p0y = ay + uy * u0
+        const p1x = ax + ux * u1, p1y = ay + uy * u1
+        addLine(lay, p0x + nx * halfT, p0y + ny * halfT, p1x + nx * halfT, p1y + ny * halfT)
+        addLine(lay, p0x - nx * halfT, p0y - ny * halfT, p1x - nx * halfT, p1y - ny * halfT)
+        addLine(lay, p0x + nx * halfT, p0y + ny * halfT, p0x - nx * halfT, p0y - ny * halfT)
+        addLine(lay, p1x + nx * halfT, p1y + ny * halfT, p1x - nx * halfT, p1y - ny * halfT)
+      }
+      const ops = [...(cw.openings || [])].sort((a, b) => a.offset - b.offset)
+      let cur = 0
+      for (const o of ops) {
+        const s = Math.max(cur, Math.min(lenMm, mm(o.offset)))
+        const e = Math.max(s, Math.min(lenMm, mm(o.offset + o.width)))
+        drawWallSeg(cur, s)
+        const sx = ax + ux * s, sy = ay + uy * s
+        const ex = ax + ux * e, ey = ay + uy * e
+        if (o.kind === 'window') {
+          addLine('A-WIND', sx + nx * halfT, sy + ny * halfT, ex + nx * halfT, ey + ny * halfT)
+          addLine('A-WIND', sx - nx * halfT, sy - ny * halfT, ex - nx * halfT, ey - ny * halfT)
+          addLine('A-WIND', sx, sy, ex, ey)
+        } else if (o.kind === 'door') {
+          const wMm = e - s
+          const sign = o.swing === 'out' ? -1 : 1
+          addLine('A-DOOR', sx, sy, sx + nx * sign * wMm, sy + ny * sign * wMm)
+          if (o.swing !== 'none') {
+            const a0 = Math.atan2(ey - sy, ex - sx) * 180 / Math.PI
+            const a1 = Math.atan2(ny * sign, nx * sign) * 180 / Math.PI
+            const diff = ((a1 - a0 + 540) % 360) - 180
+            arcs.push({ layer: 'A-DOOR', cx: sx, cy: sy, r: wMm, a0: diff >= 0 ? a0 : a1, a1: diff >= 0 ? a1 : a0 })
+          }
+        }
+        cur = e
+      }
+      drawWallSeg(cur, lenMm)
       if (showDims && lenMm >= 400) {
         let rot = Math.atan2(uy, ux) * 180 / Math.PI
         if (rot > 90) rot -= 180

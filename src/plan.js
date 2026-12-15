@@ -130,10 +130,50 @@ function drawOpenings(layer, room, originX, originY, left, top, scale, size) {
   }
 }
 
-function nearestWallHit(rooms, wx, wz, maxDist) {
+function nearestWallHit(rooms, customWalls, wx, wz, maxDist, selectedRoomId = null) {
   let best = null
+  const isBetter = (dist, priority) => {
+    if (!best) return true
+    if (dist < best.dist - 0.03) return true
+    if (Math.abs(dist - best.dist) <= 0.03 && priority > best.priority) return true
+    return false
+  }
+  // 1. 优先命中独立隔墙（project.walls）与所有实体房间墙（自动跳过 openWalls 无墙敞开边，避免被相邻房间的虚线边遮挡）
+  for (const cw of customWalls || []) {
+    const dx = cw.b[0] - cw.a[0], dz = cw.b[1] - cw.a[1]
+    const lenSq = dx * dx + dz * dz
+    if (lenSq < 1e-6) continue
+    const len = Math.sqrt(lenSq)
+    const t = Math.max(0, Math.min(1, ((wx - cw.a[0]) * dx + (wz - cw.a[1]) * dz) / lenSq))
+    const px = cw.a[0] + t * dx, pz = cw.a[1] + t * dz
+    const dist = Math.hypot(wx - px, wz - pz)
+    if (dist <= maxDist && isBetter(dist, 3)) {
+      best = { kind: 'customWall', wall: cw, offset: t * len, dist, point: [px, pz], priority: 3 }
+    }
+  }
   for (const room of rooms) {
+    const openSet = new Set(Array.isArray(room.openWalls) ? room.openWalls : [])
+    const prio = room.id === selectedRoomId ? 2 : 1
     for (const wall of roomWalls(room)) {
+      if (openSet.has(wall.index)) continue
+      const dx = wall.b[0] - wall.a[0], dz = wall.b[1] - wall.a[1]
+      const lenSq = dx * dx + dz * dz
+      if (lenSq < 1e-6) continue
+      const t = Math.max(0, Math.min(1, ((wx - wall.a[0]) * dx + (wz - wall.a[1]) * dz) / lenSq))
+      const px = wall.a[0] + t * dx, pz = wall.a[1] + t * dz
+      const dist = Math.hypot(wx - px, wz - pz)
+      if (dist <= maxDist && isBetter(dist, prio)) {
+        best = { kind: 'roomWall', room, wall, offset: t * wall.length, dist, point: [px, pz], priority: prio }
+      }
+    }
+  }
+  if (best) return best
+  // 2. 附近完全没有实体墙/隔墙时，才回退命中已去墙的敞开边，以便给出友好提示
+  for (const room of rooms) {
+    const openSet = new Set(Array.isArray(room.openWalls) ? room.openWalls : [])
+    if (!openSet.size) continue
+    for (const wall of roomWalls(room)) {
+      if (!openSet.has(wall.index)) continue
       const dx = wall.b[0] - wall.a[0], dz = wall.b[1] - wall.a[1]
       const lenSq = dx * dx + dz * dz
       if (lenSq < 1e-6) continue
@@ -141,7 +181,7 @@ function nearestWallHit(rooms, wx, wz, maxDist) {
       const px = wall.a[0] + t * dx, pz = wall.a[1] + t * dz
       const dist = Math.hypot(wx - px, wz - pz)
       if (dist <= maxDist && (!best || dist < best.dist)) {
-        best = { room, wall, offset: t * wall.length, dist, point: [px, pz] }
+        best = { kind: 'openWall', room, wall, offset: t * wall.length, dist, point: [px, pz], priority: 0 }
       }
     }
   }
@@ -591,6 +631,53 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
         'stroke-linecap': 'square',
         'stroke-dasharray': isGlass ? '6 3' : ''
       })
+      // 绘制独立隔墙上的门 / 窗 / 敞开门洞符号
+      if (Array.isArray(cw.openings) && cw.openings.length && len > 0.05) {
+        const ux = (cw.b[0] - cw.a[0]) / len
+        const uz = (cw.b[1] - cw.a[1]) / len
+        const nx = -uz, nz = ux
+        for (const o of cw.openings) {
+          const [p1x, p1y] = toScreen(cw.a[0] + ux * o.offset, cw.a[1] + uz * o.offset)
+          const [p2x, p2y] = toScreen(cw.a[0] + ux * (o.offset + o.width), cw.a[1] + uz * (o.offset + o.width))
+          add(g, 'line', {
+            x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+            stroke: '#fdfdfa', 'stroke-width': thickPx + 2.4, 'stroke-linecap': 'butt', 'pointer-events': 'none'
+          })
+          if (o.kind === 'window') {
+            const off = Math.max(1.6, thickPx * 0.28)
+            for (const s of [-1, 1]) {
+              add(g, 'line', {
+                x1: p1x + nx * off * s, y1: p1y + nz * off * s,
+                x2: p2x + nx * off * s, y2: p2y + nz * off * s,
+                stroke: glass, 'stroke-width': 1.5, 'pointer-events': 'none'
+              })
+            }
+            add(g, 'line', {
+              x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+              stroke: '#c6dce8', 'stroke-width': Math.max(1, thickPx * 0.32), 'pointer-events': 'none'
+            })
+          } else if (o.kind === 'door') {
+            const r = o.width * view.scale
+            const dirSign = o.swing === 'out' ? -1 : 1
+            const lx = p1x + nx * dirSign * r
+            const ly = p1y + nz * dirSign * r
+            const cross = (p2x - p1x) * (ly - p1y) - (p2y - p1y) * (lx - p1x)
+            const sweep = cross >= 0 ? 1 : 0
+            add(g, 'line', { x1: p1x, y1: p1y, x2: lx, y2: ly, stroke: accent, 'stroke-width': 1.8, 'pointer-events': 'none' })
+            if (o.swing !== 'none') {
+              add(g, 'path', {
+                d: `M${p2x} ${p2y} A${r} ${r} 0 0 ${sweep} ${lx} ${ly}`,
+                fill: 'none', stroke: accent, 'stroke-width': 1.1, 'stroke-dasharray': '3 2.5', opacity: 0.78, 'pointer-events': 'none'
+              })
+            }
+          } else {
+            add(g, 'line', {
+              x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+              stroke: muted, 'stroke-width': 1.2, 'stroke-dasharray': '4 3', 'pointer-events': 'none'
+            })
+          }
+        }
+      }
       if (canPick) {
         const hitLine = add(g, 'line', {
           x1: ax, y1: ay, x2: bx, y2: by,
@@ -689,6 +776,37 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
           hit.addEventListener('click', e => {
             e.stopPropagation()
             edit.onSelectOpening(room.id, o.id)
+          })
+        }
+      }
+      // 独立隔墙上的门窗同样支持直接点选编辑
+      const cwList = (project.walls || []).filter(w => level == null || (Number.isInteger(w.level) ? w.level : 1) === level)
+      for (const cw of cwList) {
+        const len = Math.hypot(cw.b[0] - cw.a[0], cw.b[1] - cw.a[1])
+        if (len < 0.05) continue
+        const ux = (cw.b[0] - cw.a[0]) / len, uz = (cw.b[1] - cw.a[1]) / len
+        for (const o of cw.openings || []) {
+          const [p1x, p1y] = toScreen(cw.a[0] + ux * o.offset, cw.a[1] + uz * o.offset)
+          const [p2x, p2y] = toScreen(cw.a[0] + ux * (o.offset + o.width), cw.a[1] + uz * (o.offset + o.width))
+          const isSelOp = edit.selectedOpening?.wallId === cw.id && edit.selectedOpening?.openingId === o.id
+          if (isSelOp) {
+            add(overlayLayer, 'line', {
+              x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+              stroke: highlight, 'stroke-width': 7, 'stroke-linecap': 'round', opacity: 0.72, 'pointer-events': 'none'
+            })
+            add(overlayLayer, 'text', {
+              x: (p1x + p2x) / 2, y: (p1y + p2y) / 2 - 14,
+              fill: highlight, 'font-size': 11.5, 'font-weight': 700, 'pointer-events': 'none'
+            }, `${o.kind === 'door' ? '门' : o.kind === 'window' ? '窗' : '门洞'} ${o.width}×${o.height}m`)
+          }
+          const hit = add(overlayLayer, 'line', {
+            x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+            stroke: 'transparent', 'stroke-width': 16, cursor: 'pointer', class: 'plan-opening-hit'
+          })
+          add(hit, 'title', {}, `点击编辑隔墙${o.kind === 'door' ? '门' : o.kind === 'window' ? '窗' : '门洞'}（${o.width}×${o.height}m）`)
+          hit.addEventListener('click', e => {
+            e.stopPropagation()
+            edit.onSelectOpening(null, o.id, cw.id)
           })
         }
       }
@@ -914,10 +1032,15 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
         }
         add(hoverLayer, 'circle', { cx: sx, cy: sy, r: 5, fill: highlight, stroke: 'white', 'stroke-width': 2 })
       } else if (['door', 'window', 'archway'].includes(edit.mode)) {
-        const hit = nearestWallHit(rooms, rawX, rawZ, 0.45)
+        const cwList = (project.walls || []).filter(w => level == null || (Number.isInteger(w.level) ? w.level : 1) === level)
+        const hit = nearestWallHit(rooms, cwList, rawX, rawZ, 0.45, selected)
         if (hit) {
           const [sx, sy] = toScreen(hit.point[0], hit.point[1])
-          add(hoverLayer, 'circle', { cx: sx, cy: sy, r: 6.5, fill: highlight, stroke: 'white', 'stroke-width': 2 })
+          add(hoverLayer, 'circle', {
+            cx: sx, cy: sy, r: 6.5,
+            fill: hit.kind === 'openWall' ? '#98a69f' : highlight,
+            stroke: 'white', 'stroke-width': 2
+          })
         }
       }
     })
@@ -937,8 +1060,10 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
         const [wx, wz] = snapWorld(rooms, rawX, rawZ, start)
         edit.onWallPoint?.(wx, wz)
       } else if (['door', 'window', 'archway'].includes(edit.mode)) {
-        const hit = nearestWallHit(rooms, rawX, rawZ, 0.45)
-        if (hit) edit.onPlaceOpening?.(hit.room.id, hit.wall.index, hit.offset)
+        const cwList = (project.walls || []).filter(w => level == null || (Number.isInteger(w.level) ? w.level : 1) === level)
+        const hit = nearestWallHit(rooms, cwList, rawX, rawZ, 0.45, selected)
+        if (hit?.kind === 'customWall') edit.onPlaceCustomWallOpening?.(hit.wall.id, hit.offset)
+        else if (hit) edit.onPlaceOpening?.(hit.room.id, hit.wall.index, hit.offset)
       }
     })
   }

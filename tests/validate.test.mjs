@@ -359,13 +359,19 @@ test('v2 支持多层别墅结构（地下室 B1、1F 挑空客厅、2F 卧室�
   badWallMat.rooms[0].wallFinishes = { '0': 'honey' }
   assert.throws(() => validateProject(badWallMat), /wallFinishes/)
 
-  // 支持独立室内隔墙（walls：实体墙/木饰面墙/超白玻璃隔断）并拦截过短或非法材质
+  // 支持独立室内隔墙（walls：实体墙/木饰面墙/超白玻璃隔断，且支持开洞/加门/加窗）并拦截过短、非法材质或越界开口
   const withWalls = structuredClone(villa)
   withWalls.walls = [
-    { id: 'w_part1', name: '楼梯口隔墙', level: 2, elevation: 3.2, a: [5.2, 1.0], b: [7.4, 1.0], height: 3.0, thickness: 0.12, material: 'almond' },
+    {
+      id: 'w_part1', name: '楼梯口隔墙', level: 2, elevation: 3.2, a: [5.2, 1.0], b: [7.4, 1.0], height: 3.0, thickness: 0.12, material: 'almond',
+      openings: [{ id: 'wd1', kind: 'door', offset: 0.4, width: 0.9, height: 2.2, swing: 'in' }]
+    },
     { id: 'w_glass1', name: '玻璃屏风', level: 1, elevation: 0, a: [1.0, 2.0], b: [2.6, 2.0], height: 2.4, thickness: 0.03, material: 'glass' }
   ]
   assert.equal(validateProject(withWalls), withWalls)
+  const badWallOpening = structuredClone(withWalls)
+  badWallOpening.walls[0].openings[0].offset = 1.8
+  assert.throws(() => validateProject(badWallOpening), /walls\[0\]\.openings\[0\]\.width/)
   const shortWall = structuredClone(withWalls)
   shortWall.walls[0].b = [5.25, 1.0]
   assert.throws(() => validateProject(shortWall), /walls\[0\]\.b/)

@@ -199,6 +199,46 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     onMutate({ rebuildScene: true })
   }
 
+  function placeCustomWallOpening(wallId, clickOffset) {
+    const project = getProject()
+    const cw = (project.walls || []).find(w => w.id === wallId)
+    if (!cw) return
+    const preset = openingPresets[mode]
+    if (!preset) return
+    const wallLen = Math.hypot(cw.b[0] - cw.a[0], cw.b[1] - cw.a[1])
+    const wallH = cw.height || 2.8
+    const width = Math.min(preset.width, Math.max(0.2, Number((wallLen - 0.1).toFixed(2))))
+    if (width < 0.2 || wallLen < 0.25) return notify('该隔墙过短，无法放置' + preset.label + '。')
+    const height = Math.min(preset.height, Number((wallH - preset.sill - 0.05).toFixed(2)))
+    if (height < 0.2) return notify('隔墙高度不足，无法放置该开口。')
+    const rawOffset = Math.max(0, Math.min(wallLen - width, clickOffset - width / 2))
+    const offset = Number(rawOffset.toFixed(2))
+    const openings = cw.openings || []
+    for (const prev of openings) {
+      if (offset < prev.offset + prev.width - EPS && prev.offset < offset + width - EPS) {
+        return notify('该位置与隔墙上已有开口重叠，请点隔墙空白处。')
+      }
+    }
+    project.version = 2
+    cw.openings = openings
+    const item = {
+      id: nextId(mode, openings),
+      kind: mode,
+      offset,
+      width,
+      height
+    }
+    if (preset.sill > 0) item.sill = preset.sill
+    if (preset.swing) item.swing = preset.swing
+    openings.push(item)
+    selectedOpening = { wallId: cw.id, openingId: item.id }
+    selectedCustomWallId = null
+    selectedRoomWall = null
+    dirty = true
+    notify(`已在隔墙「${cw.name}」上添加${preset.label}（${width}×${height}m），可在右侧随时调整宽高与位置。`)
+    onMutate({ rebuildScene: true })
+  }
+
   function moveVertex(roomId, vertexIndex, wx, wz) {
     const project = getProject()
     const room = project.rooms.find(r => r.id === roomId)
@@ -472,6 +512,10 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     if (!cw) return
     const len = Math.hypot(nextB[0] - nextA[0], nextB[1] - nextA[1])
     if (len < 0.2 || len > 100) return notify('隔墙长度须在 0.2 至 100 米之间。')
+    for (const o of cw.openings || []) {
+      if (o.width > len - 0.02) return notify('隔墙缩短后小于已有门窗宽度，请先缩小或删除该隔墙门窗。')
+      if (o.offset + o.width > len + EPS) o.offset = Number(Math.max(0, len - o.width).toFixed(2))
+    }
     cw.a = [Number(nextA[0].toFixed(2)), Number(nextA[1].toFixed(2))]
     cw.b = [Number(nextB[0].toFixed(2)), Number(nextB[1].toFixed(2))]
     dirty = true
@@ -702,15 +746,16 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         onMutate()
       },
       onMoveWallEdge: moveWallEdge,
-      onSelectOpening(roomId, openingId) {
-        selectedOpening = { roomId, openingId }
+      onSelectOpening(roomId, openingId, wallId = null) {
+        selectedOpening = wallId ? { wallId, openingId } : { roomId, openingId }
         selectedCustomWallId = null
         selectedRoomWall = null
-        setRoom(roomId)
+        if (roomId) setRoom(roomId)
         notify('已选中门窗，可在右侧直接修改宽、高、偏移位置、窗台高或开启方向。')
         onMutate()
       },
       onPlaceOpening: placeOpening,
+      onPlaceCustomWallOpening: placeCustomWallOpening,
       onMoveVertex: moveVertex
     }
   }
@@ -766,24 +811,33 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     }
 
     // 一点五、选中物件即时编辑器（点哪个物件，立刻出现对应的精确参数编辑卡）
-    // A. 当前选中的门 / 窗 / 门洞编辑器
+    // A. 当前选中的门 / 窗 / 门洞编辑器（同时支持房间墙与独立隔墙）
     if (selectedOpening) {
-      const opRoom = project.rooms.find(r => r.id === selectedOpening.roomId)
-      const op = opRoom?.openings?.find(o => o.id === selectedOpening.openingId)
-      const opWall = opRoom && op ? roomWalls(opRoom)[op.wall] : null
-      if (opRoom && op && opWall) {
+      const isCustom = Boolean(selectedOpening.wallId)
+      const opRoom = isCustom ? null : project.rooms.find(r => r.id === selectedOpening.roomId)
+      const opCustomWall = isCustom ? (project.walls || []).find(w => w.id === selectedOpening.wallId) : null
+      const hostList = isCustom ? opCustomWall?.openings : opRoom?.openings
+      const op = hostList?.find(o => o.id === selectedOpening.openingId)
+      const opWallLen = isCustom
+        ? (opCustomWall ? Math.hypot(opCustomWall.b[0] - opCustomWall.a[0], opCustomWall.b[1] - opCustomWall.a[1]) : 0)
+        : (opRoom && op ? (roomWalls(opRoom)[op.wall]?.length || 0) : 0)
+      const opMaxH = isCustom ? (opCustomWall?.height || 2.8) : (opRoom?.height || 2.8)
+      const hostTitle = isCustom
+        ? `隔墙「${opCustomWall?.name || '隔墙'}」（墙长 ${opWallLen.toFixed(2)}m）`
+        : `${opRoom?.name} · 墙 #${(op?.wall ?? 0) + 1}（墙长 ${opWallLen.toFixed(2)}m）`
+      if (op && opWallLen > 0.1) {
         const opBox = el('section', '', 'detail edit-form')
         const tag = op.kind === 'door' ? '门' : op.kind === 'window' ? '窗' : '敞开门洞'
-        opBox.append(el('strong', `当前选中：${opRoom.name} · ${tag}（墙 #${op.wall + 1}，墙长 ${opWall.length.toFixed(2)}m）`))
+        opBox.append(el('strong', `当前选中：${tag} · ${hostTitle}`))
         const kindSel = el('select')
         kindSel.add(new Option('门（带门框/开启线）', 'door'))
         kindSel.add(new Option('窗（带窗台与玻璃）', 'window'))
         kindSel.add(new Option('敞开门洞（无门扇）', 'archway'))
         kindSel.value = op.kind
-        const wIn = el('input'); wIn.type = 'number'; wIn.step = '0.05'; wIn.min = '0.2'; wIn.max = String(Number(opWall.length.toFixed(2))); wIn.value = String(op.width)
-        const hIn = el('input'); hIn.type = 'number'; hIn.step = '0.05'; hIn.min = '0.2'; hIn.max = String(opRoom.height); hIn.value = String(op.height)
-        const offIn = el('input'); offIn.type = 'number'; offIn.step = '0.05'; offIn.min = '0'; offIn.max = String(Number(opWall.length.toFixed(2))); offIn.value = String(op.offset)
-        const sillIn = el('input'); sillIn.type = 'number'; sillIn.step = '0.05'; sillIn.min = '0'; sillIn.max = String(opRoom.height); sillIn.value = String(typeof op.sill === 'number' ? op.sill : (op.kind === 'window' ? 0.85 : 0))
+        const wIn = el('input'); wIn.type = 'number'; wIn.step = '0.05'; wIn.min = '0.2'; wIn.max = String(Number(opWallLen.toFixed(2))); wIn.value = String(op.width)
+        const hIn = el('input'); hIn.type = 'number'; hIn.step = '0.05'; hIn.min = '0.2'; hIn.max = String(opMaxH); hIn.value = String(op.height)
+        const offIn = el('input'); offIn.type = 'number'; offIn.step = '0.05'; offIn.min = '0'; offIn.max = String(Number(opWallLen.toFixed(2))); offIn.value = String(op.offset)
+        const sillIn = el('input'); sillIn.type = 'number'; sillIn.step = '0.05'; sillIn.min = '0'; sillIn.max = String(opMaxH); sillIn.value = String(typeof op.sill === 'number' ? op.sill : (op.kind === 'window' ? 0.85 : 0))
         const swingSel = el('select')
         swingSel.add(new Option('内开', 'in'))
         swingSel.add(new Option('外开', 'out'))
@@ -793,13 +847,13 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         const applyOpening = () => {
           const nw = Number(wIn.value), nh = Number(hIn.value), noff = Number(offIn.value), nsill = Number(sillIn.value)
           const nk = kindSel.value
-          if (!Number.isFinite(nw) || nw < 0.2 || nw > opWall.length + EPS) return notify(`宽度须在 0.2 至 ${opWall.length.toFixed(2)} m 之间。`)
-          if (!Number.isFinite(nh) || nh < 0.2 || nh > opRoom.height + EPS) return notify(`高度须在 0.2 至 ${opRoom.height.toFixed(2)} m 之间。`)
+          if (!Number.isFinite(nw) || nw < 0.2 || nw > opWallLen + EPS) return notify(`宽度须在 0.2 至 ${opWallLen.toFixed(2)} m 之间。`)
+          if (!Number.isFinite(nh) || nh < 0.2 || nh > opMaxH + EPS) return notify(`高度须在 0.2 至 ${opMaxH.toFixed(2)} m 之间。`)
           const effSill = nk === 'window' ? Math.max(0, Number.isFinite(nsill) ? nsill : 0.85) : 0
-          if (effSill + nh > opRoom.height + EPS) return notify('窗台高 + 窗高超出房间层高。')
-          const clampedOff = Number(Math.max(0, Math.min(opWall.length - nw, Number.isFinite(noff) ? noff : 0)).toFixed(2))
-          for (const prev of opRoom.openings || []) {
-            if (prev.id !== op.id && prev.wall === op.wall && clampedOff < prev.offset + prev.width - EPS && prev.offset < clampedOff + nw - EPS) {
+          if (effSill + nh > opMaxH + EPS) return notify('窗台高 + 窗高超出墙体高度。')
+          const clampedOff = Number(Math.max(0, Math.min(opWallLen - nw, Number.isFinite(noff) ? noff : 0)).toFixed(2))
+          for (const prev of hostList || []) {
+            if (prev.id !== op.id && (isCustom || prev.wall === op.wall) && clampedOff < prev.offset + prev.width - EPS && prev.offset < clampedOff + nw - EPS) {
               return notify('调整后会与同一墙段上的其他门窗重叠。')
             }
           }
@@ -811,7 +865,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
           else if (nk === 'door') { delete op.sill; op.swing = swingSel.value }
           else { delete op.sill; delete op.swing }
           dirty = true
-          notify(`已更新「${opRoom.name}」${nk === 'door' ? '门' : nk === 'window' ? '窗' : '门洞'}：${op.width}×${op.height}m（偏移 ${op.offset}m）。`)
+          notify(`已更新${nk === 'door' ? '门' : nk === 'window' ? '窗' : '门洞'}：${op.width}×${op.height}m（偏移 ${op.offset}m）。`)
           onMutate({ rebuildScene: true })
         }
         const grid = el('div', '', 'cal-inputs')
@@ -824,7 +878,12 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         actRow.append(
           btn('应用门窗修改', applyOpening, 'primary'),
           btn('删除', () => {
-            opRoom.openings = opRoom.openings.filter(x => x.id !== op.id)
+            if (isCustom) {
+              opCustomWall.openings = (opCustomWall.openings || []).filter(x => x.id !== op.id)
+              if (!opCustomWall.openings.length) delete opCustomWall.openings
+            } else {
+              opRoom.openings = (opRoom.openings || []).filter(x => x.id !== op.id)
+            }
             selectedOpening = null
             dirty = true
             notify('已删除该门窗开口。')
@@ -864,6 +923,12 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
             if (!Number.isFinite(nl) || nl < 0.2 || nl > 100) return notify('隔墙长度须在 0.2 至 100m 之间。')
             if (!Number.isFinite(nh) || nh < 0.2 || nh > 20) return notify('隔墙高度须在 0.2 至 20m 之间。')
             if (!Number.isFinite(nt) || nt < 0.02 || nt > 1) return notify('隔墙厚度须在 0.02 至 1m 之间。')
+            for (const o of cw.openings || []) {
+              if (o.width > nl - 0.02) return notify('隔墙缩短后小于已有门窗宽度，请先缩小或删除该隔墙门窗。')
+              const sill = o.kind === 'window' && typeof o.sill === 'number' ? o.sill : (o.kind === 'window' ? 0.85 : 0)
+              if (sill + o.height > nh + EPS) return notify('隔墙压低后小于已有门窗高度，请先调整门窗高度。')
+              if (o.offset + o.width > nl + EPS) o.offset = Number(Math.max(0, nl - o.width).toFixed(2))
+            }
             const ux = (cw.b[0] - cw.a[0]) / Math.max(1e-4, curLen)
             const uz = (cw.b[1] - cw.a[1]) / Math.max(1e-4, curLen)
             cw.name = nameIn.value.trim() || cw.name

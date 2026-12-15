@@ -141,6 +141,35 @@ function validateOpenings(openings, room, walls, at) {
   }
 }
 
+function validateCustomWallOpenings(openings, wallLen, wallHeight, at) {
+  list(openings, at, 0, 32)
+  const seen = new Set()
+  const placed = []
+  for (let i = 0; i < openings.length; i++) {
+    const o = openings[i]
+    const path = at + '[' + i + ']'
+    fields(o, path, ['id', 'kind', 'offset', 'width', 'height'], ['sill', 'swing'])
+    identifier(o.id, path + '.id')
+    if (seen.has(o.id)) fail(path + '.id', '同一隔墙内开口 ID 重复')
+    seen.add(o.id)
+    choice(o.kind, path + '.kind', ['door', 'window', 'archway'])
+    range(o.offset, path + '.offset', 0, wallLen)
+    range(o.width, path + '.width', 0.2, 20)
+    if (o.offset + o.width > wallLen + EPS) fail(path + '.width', '开口超出所在隔墙长度')
+    if (Object.hasOwn(o, 'sill')) range(o.sill, path + '.sill', 0, wallHeight)
+    const sill = openingSill(o)
+    range(o.height, path + '.height', 0.2, wallHeight)
+    if (sill + o.height > wallHeight + EPS) fail(path + '.height', '开口顶部超出隔墙高度')
+    if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'left', 'right', 'none'])
+    for (const prev of placed) {
+      if (o.offset < prev.offset + prev.width - EPS && prev.offset < o.offset + o.width - EPS) {
+        fail(path, '与同一隔墙上的其他开口重叠')
+      }
+    }
+    placed.push(o)
+  }
+}
+
 /** 收集项目清单引用的全部本地素材文件名。 */
 export function collectProjectAssets(project) {
   const names = new Set()
@@ -318,7 +347,7 @@ export function validateProject(value) {
   }
 
   if (v2 && Object.hasOwn(value, 'walls')) {
-    group(value.walls, 'walls', 0, 256, ['a', 'b', 'height'], ['level', 'elevation', 'thickness', 'material'], (w, at) => {
+    group(value.walls, 'walls', 0, 256, ['a', 'b', 'height'], ['level', 'elevation', 'thickness', 'material', 'openings'], (w, at) => {
       vec(w.a, at + '.a', 2, -1000, 1000, '，单位为米')
       vec(w.b, at + '.b', 2, -1000, 1000, '，单位为米')
       const len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1])
@@ -334,6 +363,7 @@ export function validateProject(value) {
         const m = materials.get(w.material)
         if (!m || !['wall', 'wood'].includes(m.surface)) fail(at + '.material', '仅支持 glass 或已定义的墙面/木饰面材质')
       }
+      if (Object.hasOwn(w, 'openings')) validateCustomWallOpenings(w.openings, len, w.height, at + '.openings')
     })
   }
 

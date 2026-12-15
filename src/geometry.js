@@ -675,6 +675,17 @@ export function autoCalibrateProjectOnSave(project) {
         stats.fixedWalls++
       }
     }
+    const finalLen = Math.hypot(cw.b[0] - cw.a[0], cw.b[1] - cw.a[1])
+    if (Array.isArray(cw.openings) && cw.openings.length) {
+      for (const o of cw.openings) {
+        let changed = false
+        if (o.width > finalLen - 0.02) { o.width = round2(Math.max(0.2, finalLen - 0.02)); changed = true }
+        if (o.offset + o.width > finalLen - 0.005) { o.offset = round2(Math.max(0, finalLen - o.width)); changed = true }
+        const sill = openingSill(o)
+        if (sill + o.height > cw.height - 0.005) { o.height = round2(Math.max(0.2, cw.height - sill)); changed = true }
+        if (changed) stats.fixedOpenings++
+      }
+    }
   }
   return stats
 }
