@@ -184,7 +184,7 @@ export function validateProject(value) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
@@ -240,6 +240,22 @@ export function validateProject(value) {
     }
     if (v2 && Object.hasOwn(room, 'openings')) {
       validateOpenings(room.openings, room, contourWalls(contour), at + '.openings')
+    }
+    if (v2 && Object.hasOwn(room, 'wallFinishes')) {
+      const wf = room.wallFinishes
+      if (!wf || typeof wf !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(wf))) {
+        fail(at + '.wallFinishes', '应为墙面索引到材质 ID 的对象')
+      }
+      for (const [k, matId] of Object.entries(wf)) {
+        const idx = Number(k)
+        if (!/^\d+$/.test(k) || !Number.isInteger(idx) || idx < 0 || idx >= contour.length) {
+          fail(at + '.wallFinishes', '墙面索引超出该房间轮廓边数')
+        }
+        const m = materials.get(matId)
+        if (!m || !['wall', 'wood'].includes(m.surface)) {
+          fail(at + '.wallFinishes', '单面墙仅可引用已定义的墙面或木饰面材质')
+        }
+      }
     }
     let n = 0
     for (const other of previous.values()) {

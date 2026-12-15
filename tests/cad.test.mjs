@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { collectCadSchedules, generateCadDxf, generateCadSvg } from '../src/cad.js'
+import { collectCadSchedules, generateBoqCsv, generateCadDxf, generateCadSvg } from '../src/cad.js'
 import { parseDxf } from '../src/dxf.js'
 
 const exampleSrc = await readFile(new URL('../example/project.json', import.meta.url), 'utf8')
@@ -50,4 +50,11 @@ test('generateCadSvg 与 collectCadSchedules 生成完整矢量施工蓝图、�
     assert.ok(d.includes('AC1009') && d.trim().endsWith('EOF'), `图纸 ${sheet} 应生成合法 DXF`)
   }
   assert.ok(sched.breakerSchedule.rows.length >= 4)
+
+  // 验证 DXF 中文已采用 AutoCAD 通用 \U+XXXX 转义防乱码，且 BOQ CSV 含 BOM 与主材/水电汇总
+  const dxfAll = generateCadDxf(proj, { sheet: 'arch' })
+  assert.ok(dxfAll.includes('\\U+'), 'DXF 中文标注应使用 AutoCAD \\U+XXXX 转义')
+  const boq = generateBoqCsv(proj)
+  assert.ok(boq.startsWith('\uFEFF'), 'BOQ CSV 应带 UTF-8 BOM 以防 Excel 乱码')
+  assert.ok(boq.includes('地面净面积') && boq.includes('配电箱总计'))
 })

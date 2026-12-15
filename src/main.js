@@ -1,8 +1,8 @@
-import { collectCadSchedules, generateCadDxf, generateCadSvg } from './cad.js'
+import { collectCadSchedules, generateBoqCsv, generateCadDxf, generateCadSvg } from './cad.js'
 import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrate.js'
 import { createEditor } from './editor.js'
 import { decomposeDefaultFurniture } from './furnish.js'
-import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel } from './geometry.js'
+import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 import { drawPlan } from './plan.js'
 import { createScene } from './scene.js'
@@ -73,7 +73,7 @@ function start({ project, source }) {
   let base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
   const plans = { A: structuredClone(base), B: structuredClone(base) }
   let mode = 'real', room = null, route = null, tool = '', scheme = 'A', level = null
-  let lighting = 'day', surface = 'wall', scope = '', reduced = false
+  let lighting = 'day', surface = 'wall', scope = '', accentWallIdx = '', reduced = false
   let scene, canRender = true
   let blenderState = null
   let blenderBusy = false
@@ -1051,22 +1051,87 @@ function start({ project, source }) {
     target.value = scope
     target.onchange = () => {
       scope = target.value
+      accentWallIdx = ''
       if (scope) enter(scope)
       else render()
     }
 
+    // 一键风格换肤（全屋/当前房间同步切换意式轻奢/极简暖白/侘寂原木/现代法式色板）
+    const styleThemes = [
+      { id: 'theme_italian', label: '意式轻奢', floor: { name: '意式暖灰洞石', color: '#cfc5b7', pattern: 'travertine' }, wall: { name: '意式暖奶咖漆', color: '#e6dfd4', pattern: 'plain' }, wood: { name: '烟熏美国黑胡桃', color: '#583f2e', pattern: 'walnut' } },
+      { id: 'theme_minimal', label: '极简暖白', floor: { name: '微水泥浅米灰', color: '#dcd8d0', pattern: 'plain' }, wall: { name: '珍珠暖白艺术漆', color: '#f3f0ea', pattern: 'plain' }, wood: { name: '浅蜜白橡木', color: '#c4a682', pattern: 'oak' } },
+      { id: 'theme_wabi', label: '侘寂原木', floor: { name: '复古暖砂石纹', color: '#c6baa8', pattern: 'stone' }, wall: { name: '莱姆石肌理漆', color: '#dcd2c2', pattern: 'travertine' }, wood: { name: '做旧老榆木', color: '#7d6247', pattern: 'oak' } },
+      { id: 'theme_french', label: '现代法式', floor: { name: '鱼骨拼暖橡木', color: '#c8a77e', pattern: 'oak' }, wall: { name: '奶油象牙白', color: '#f1ece2', pattern: 'plain' }, wood: { name: '法式焦糖胡桃', color: '#6b4d37', pattern: 'walnut' } }
+    ]
+    const themeRow = el('div', '', 'preset-grid')
+    const selected = rooms.filter(r => !scope || scope === r.id)
+    const scopeLabel = scope ? (getRoom(scope)?.name || '当前房间') : '全屋'
+    for (const th of styleThemes) {
+      themeRow.append(button('风格：' + th.label, () => {
+        project.version = 2
+        for (const sf of ['floor', 'wall', 'wood']) {
+          const mid = `${th.id}_${sf}`
+          const spec = { id: mid, surface: sf, ...th[sf] }
+          const idx = project.materials.findIndex(x => x.id === mid)
+          if (idx >= 0) project.materials[idx] = spec
+          else project.materials.push(spec)
+          scene?.registerMaterial(spec)
+          for (const r of selected) plans[scheme][r.id][sf] = mid
+        }
+        notify(`已将「${scopeLabel}」一键切换为「${th.label}」材质方案！`)
+        render()
+      }))
+    }
+
     const tabs = el('div', '', 'tabs categories')
     for (const [id, label] of Object.entries(surfaces)) {
-      const b = button(label, () => { surface = id; render() })
+      const b = button(label, () => { surface = id; if (id !== 'wall') accentWallIdx = ''; render() })
       b.dataset.surface = id
       pressed(b, surface === id)
       tabs.append(b)
     }
-    const selected = rooms.filter(r => !scope || scope === r.id)
-    const scopeLabel = scope ? (getRoom(scope)?.name || '当前房间') : '全屋'
+
+    // 单面墙独立背景墙选择（仅选中单个房间且在墙面页签时显示）
+    const activeRoomObj = scope ? getRoom(scope) : null
+    let wallSelWrap = null
+    if (activeRoomObj && surface === 'wall') {
+      wallSelWrap = el('section', '', 'detail edit-form')
+      const wSel = el('select')
+      wSel.add(new Option('整间全部墙面同步', ''))
+      const wList = roomWalls(activeRoomObj)
+      for (const w of wList) {
+        const [nx, nz] = w.inward
+        const dir = nz > 0.5 ? '北墙' : nz < -0.5 ? '南墙' : nx > 0.5 ? '西墙' : '东墙'
+        const curWf = activeRoomObj.wallFinishes?.[String(w.index)]
+        wSel.add(new Option(`仅第 ${w.index + 1} 面墙（${dir} · ${w.length.toFixed(2)}m）${curWf ? ' [已独立设材]' : ''}`, String(w.index)))
+      }
+      wSel.value = accentWallIdx
+      wSel.onchange = () => { accentWallIdx = wSel.value; render() }
+      wallSelWrap.append(el('small', '单面背景墙独立换材（支持刷洞石/奢石或胡桃木护墙板）：'), wSel)
+      if (activeRoomObj.wallFinishes && Object.keys(activeRoomObj.wallFinishes).length) {
+        wallSelWrap.append(button('恢复本房间全部墙面统一配色', () => {
+          delete activeRoomObj.wallFinishes
+          accentWallIdx = ''
+          notify(`已清除「${activeRoomObj.name}」的单面墙独立材质。`)
+          rebuildSceneNow()
+        }, 'mini'))
+      }
+    }
+
     const grid = el('div', '', 'samples')
-    for (const m of project.materials.filter(m => m.surface === surface)) {
+    const matChoices = (activeRoomObj && surface === 'wall' && accentWallIdx !== '')
+      ? project.materials.filter(m => m.surface === 'wall' || m.surface === 'wood')
+      : project.materials.filter(m => m.surface === surface)
+    for (const m of matChoices) {
       const b = button('', () => {
+        if (activeRoomObj && surface === 'wall' && accentWallIdx !== '') {
+          project.version = 2
+          if (!activeRoomObj.wallFinishes) activeRoomObj.wallFinishes = {}
+          activeRoomObj.wallFinishes[accentWallIdx] = m.id
+          notify(`已将「${activeRoomObj.name}」第 ${Number(accentWallIdx) + 1} 面背景墙设为「${m.name}」！`)
+          rebuildSceneNow()
+          return
+        }
         for (const r of selected) plans[scheme][r.id][surface] = m.id
         notify(`已将「${scopeLabel}」的${surfaces[surface]}切换为 ${m.name}（${m.color.toUpperCase()}）`)
         render()
@@ -1076,7 +1141,10 @@ function start({ project, source }) {
       swatch.style.backgroundColor = m.color
       if (m.texture) swatch.style.backgroundImage = 'url("/assets/' + encodeURIComponent(m.texture) + '")'
       b.append(swatch, el('strong', m.name), el('small', m.color.toUpperCase()))
-      pressed(b, selected.every(r => plans[scheme][r.id][surface] === m.id))
+      const isCur = (activeRoomObj && surface === 'wall' && accentWallIdx !== '')
+        ? activeRoomObj.wallFinishes?.[accentWallIdx] === m.id
+        : selected.every(r => plans[scheme][r.id][surface] === m.id)
+      pressed(b, isCur)
       grid.append(b)
     }
 
@@ -1226,7 +1294,7 @@ function start({ project, source }) {
         for (const r of rooms) r.finishes = structuredClone(plans[scheme][r.id])
       }
     }, 'primary')
-    panel.append(target, tabs, grid, phMatBox, customBox,
+    panel.append(target, themeRow, tabs, ...(wallSelWrap ? [wallSelWrap] : []), grid, phMatBox, customBox,
       button('恢复所选范围的' + surfaces[surface], () => {
         for (const r of selected) plans[scheme][r.id][surface] = base[r.id][surface]
         render()
@@ -1528,16 +1596,40 @@ function start({ project, source }) {
         return wrap
       }
       const rotDeg = Math.round(((item.rotation?.[1] || 0) * 180) / Math.PI)
-      const scl = Number((item.scale?.[0] || 1).toFixed(2))
       const baseSize = item.size || [1, 0.8, 1]
-      const dimNote = el('small', `当前占地：${(baseSize[0] * scl).toFixed(2)}m × ${(baseSize[2] * scl).toFixed(2)}m · 高 ${(baseSize[1] * scl).toFixed(2)}m`)
+      const curScale = item.scale || [1, 1, 1]
+      const curW = Number((baseSize[0] * curScale[0]).toFixed(2))
+      const curH = Number((baseSize[1] * curScale[1]).toFixed(2))
+      const curD = Number((baseSize[2] * curScale[2]).toFixed(2))
+      const scl = Number((curScale[0] || 1).toFixed(2))
+      const dimNote = el('small', `当前尺寸：宽 ${curW}m × 深 ${curD}m × 高 ${curH}m`)
+      const updateDimNote = () => {
+        const sc = item.scale || [1, 1, 1]
+        dimNote.textContent = `当前尺寸：宽 ${(baseSize[0] * sc[0]).toFixed(2)}m × 深 ${(baseSize[2] * sc[2]).toFixed(2)}m × 高 ${(baseSize[1] * sc[1]).toFixed(2)}m`
+      }
       nums.append(
         mkNum('X(m)', item.position[0], 0.1, 0.1, b.width, v => { item.position[0] = Number(v.toFixed(2)) }),
         mkNum('Z(m)', item.position[2], 0.1, 0.1, b.depth, v => { item.position[2] = Number(v.toFixed(2)) }),
         mkNum('旋转°', rotDeg, 15, -360, 360, v => { item.rotation = [0, Number(((v * Math.PI) / 180).toFixed(4)), 0] }),
-        mkNum('缩放', scl, 0.1, 0.2, 4, v => {
-          item.scale = [v, v, v]
-          dimNote.textContent = `当前占地：${(baseSize[0] * v).toFixed(2)}m × ${(baseSize[2] * v).toFixed(2)}m · 高 ${(baseSize[1] * v).toFixed(2)}m`
+        mkNum('等比', scl, 0.1, 0.2, 4, v => { item.scale = [v, v, v]; updateDimNote() })
+      )
+      // 独立宽 / 深 / 高 (W / D / H) 精准尺寸微调（不拉伸变形）
+      const wdhRow = el('div', '', 'cal-inputs')
+      wdhRow.append(
+        mkNum('宽 W(m)', curW, 0.05, 0.2, 10, v => {
+          const sc = item.scale ? [...item.scale] : [1, 1, 1]
+          sc[0] = Number(Math.max(0.15, Math.min(8, v / Math.max(0.1, baseSize[0]))).toFixed(3))
+          item.scale = sc; updateDimNote()
+        }),
+        mkNum('深 D(m)', curD, 0.05, 0.2, 10, v => {
+          const sc = item.scale ? [...item.scale] : [1, 1, 1]
+          sc[2] = Number(Math.max(0.15, Math.min(8, v / Math.max(0.1, baseSize[2]))).toFixed(3))
+          item.scale = sc; updateDimNote()
+        }),
+        mkNum('高 H(m)', curH, 0.05, 0.15, 5, v => {
+          const sc = item.scale ? [...item.scale] : [1, 1, 1]
+          sc[1] = Number(Math.max(0.15, Math.min(8, v / Math.max(0.1, baseSize[1]))).toFixed(3))
+          item.scale = sc; updateDimNote()
         })
       )
       const sliders = el('div', '', 'edit-form')
@@ -1557,12 +1649,9 @@ function start({ project, source }) {
         }
         sliders.append(lbl, r)
       }
-      mkSlider('整体大小缩放', scl, 0.3, 2.5, 0.05, '×', v => {
-        item.scale = [v, v, v]
-        dimNote.textContent = `当前占地：${(baseSize[0] * v).toFixed(2)}m × ${(baseSize[2] * v).toFixed(2)}m · 高 ${(baseSize[1] * v).toFixed(2)}m`
-      })
+      mkSlider('整体等比缩放', scl, 0.3, 2.5, 0.05, '×', v => { item.scale = [v, v, v]; updateDimNote() })
       mkSlider('水平朝向旋转', rotDeg, 0, 360, 5, '°', v => { item.rotation = [0, Number(((v * Math.PI) / 180).toFixed(4)), 0] })
-      card.append(head, dimNote, nums, sliders)
+      card.append(head, dimNote, nums, wdhRow, sliders)
       panel.append(card)
     }
 
@@ -2106,7 +2195,12 @@ function start({ project, source }) {
       downloadText(cadExportFileTag(currentCadOptions()) + '.svg', svg, 'image/svg+xml;charset=utf-8')
       notify('已下载高清矢量施工图 (.svg)。')
     }, 'muted full')
-    panel.append(previewBtn, dxfBtn, svgBtn)
+    const boqBtn = button('导出主材与水电工程量清单 (.csv / Excel)', () => {
+      const csv = generateBoqCsv(project, { level: currentCadOptions().level })
+      downloadText(`room-canvas-boq-${currentCadOptions().level == null ? 'all' : formatLevel(currentCadOptions().level)}.csv`, csv, 'text/csv;charset=utf-8')
+      notify('已导出含 5% 主材损耗与 10% 水电余量的 BOQ 工程量清单（Excel 直接打开不乱码）！')
+    }, 'muted full')
+    panel.append(previewBtn, dxfBtn, svgBtn, boqBtn)
 
     // 施工统计摘要（房间面积、门窗、水电回路）
     const statBox = el('section', '', 'detail edit-form')
@@ -2236,9 +2330,9 @@ function start({ project, source }) {
     $('.work').classList.toggle('open', !!tool)
     $('aside').inert = !tool
     $('#hint').textContent = tool === 'edit' ? '编辑模式：点选/拖角点 · 校准底图 · 画房间加门窗' :
-      tool === 'furniture' && planar ? '2D 家具布置：按住家具直接拖移位置 · 右侧滑块实时改尺寸与旋转' :
-      tool === 'furniture' ? '3D 家具布置：在画面直接按住家具拖移 · 或切至 2D 平面精准摆放' :
-      planar ? '点房间查看尺寸和图纸' : room ? '拖动环视 · 滚轮变焦 · Esc 返回' :
+      tool === 'furniture' && planar ? '2D 家具布置：按住家具拖移 · 滚轮缩放画布 · 右侧调 W/D/H 与旋转' :
+      tool === 'furniture' ? '3D 家具布置：按住家具拖移 · R 键旋转 90° · Delete 删除 · WASD 走动' :
+      planar ? '点房间查看尺寸和图纸 · 滚轮缩放 · 拖动空白平移' : room ? 'WASD 自由漫游走动 · Q/E 调视高 · 拖动环视 · 滚轮变焦 · Esc 返回' :
       route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · 拖动旋转 · 滚轮缩放'
     $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
       tool === 'calibrate' ? '测绘尺寸联动校正' :
@@ -2272,8 +2366,24 @@ function start({ project, source }) {
           onRoom: enter,
           onError: notify,
           onItemMove: (id, x, z) => {
-            notify(`已拖动家具至 X=${x}m, Z=${z}m（点下方保存即可写入项目）。`)
+            const it = (project.items || []).find(i => i.id === id)
+            notify(`已拖动「${it?.name || '家具'}」至距西墙 ${x}m · 距北墙 ${z}m（R 旋转 90° · Delete 删除）。`)
             if (tool === 'furniture') render()
+          },
+          onItemKeyAction: (id, action) => {
+            const it = (project.items || []).find(i => i.id === id)
+            if (!it) return
+            if (action === 'rotate') {
+              const cur = it.rotation?.[1] || 0
+              it.rotation = [0, Number((cur + Math.PI / 2).toFixed(4)), 0]
+              scene?.updateItemTransform(it)
+              notify(`已将「${it.name}」顺时针旋转 90°。`)
+              if (tool === 'furniture') render()
+            } else if (action === 'delete') {
+              project.items = project.items.filter(x => x.id !== id)
+              notify(`已删除「${it.name}」（可按 Ctrl/Cmd+Z 撤销）。`)
+              rebuildSceneNow()
+            }
           }
         })
       } catch {

@@ -5,6 +5,11 @@ import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 const mm = v => Number((v * 1000).toFixed(1))
 const round2 = v => Number(Number(v).toFixed(2))
 const escXml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+/** 将中文等非 ASCII 字符转为 AutoCAD 通用 \\U+XXXX 编码，彻底杜绝天正/各版本 AutoCAD 乱码。 */
+const encodeDxfText = s => Array.from(String(s ?? '').replace(/[\r\n]+/g, ' ')).map(ch => {
+  const cp = ch.codePointAt(0)
+  return cp > 127 && cp <= 0xffff ? '\\U+' + cp.toString(16).toUpperCase().padStart(4, '0') : ch
+}).join('')
 
 const SHEET_LABELS = {
   all: '全套六专业施工图合集（建施+布置+吊顶+灯控+水电+立面）',
@@ -1015,7 +1020,7 @@ export function generateCadDxf(project, options = {}) {
       pair(8, t.layer)
       pair(10, fmt(tx)); pair(20, fmt(ty)); pair(30, '0.0')
       pair(40, fmt(t.h))
-      pair(1, String(t.text).replace(/[\r\n]+/g, ' '))
+      pair(1, encodeDxfText(t.text))
       if (t.rot) pair(50, fmt(t.rot))
       if (t.align === 'center') {
         pair(72, 1); pair(73, 2)
@@ -1115,4 +1120,49 @@ export function generateCadSvg(project, options = {}) {
   }
   parts.push('</svg>')
   return parts.join('')
+}
+
+/** 导出主材面积、门窗统计与水电管线/空开工程量清单（UTF-8 BOM CSV，Excel 直接打开不乱码）。 */
+export function generateBoqCsv(project, { level = null } = {}) {
+  const sched = collectCadSchedules(project, { level })
+  const allRooms = project?.rooms || []
+  const rooms = level == null ? allRooms : allRooms.filter(r => roomLevel(r) === level)
+  const matName = id => (project?.materials || []).find(m => m.id === id)?.name || id
+  const esc = v => '"' + String(v ?? '').replace(/"/g, '""') + '"'
+  const lines = []
+  const row = (...cols) => lines.push(cols.map(esc).join(','))
+
+  row('Room Canvas 工程量与主材预算明细表 (BOQ)', project?.title || '', '导出日期', new Date().toISOString().slice(0, 10))
+  row('')
+  row('一、房间硬装主材工程量（含 5% 地面/墙面施工损耗参考）')
+  row('楼层', '房间名称', '地面材质', '地面净面积(m²)', '含5%损耗(m²)', '墙面材质', '墙面扣洞净面积(m²)', '踢脚线周长(m)', '吊顶面积(m²)')
+  let sumFloor = 0, sumWall = 0, sumBase = 0, sumCeil = 0
+  for (const r of rooms) {
+    const floorA = round2(roomArea(r))
+    const walls = roomWalls(r)
+    const perim = walls.reduce((s, w) => s + w.length, 0)
+    const openArea = (r.openings || []).reduce((s, o) => s + o.width * o.height, 0)
+    const doorW = (r.openings || []).filter(o => o.kind !== 'window').reduce((s, o) => s + o.width, 0)
+    const wallNet = round2(Math.max(0, perim * r.height - openArea))
+    const baseLen = round2(Math.max(0, perim - doorW))
+    const isOut = ['courtyard', 'terrace'].includes(r.kind)
+    const ceilA = isOut ? 0 : floorA
+    sumFloor += floorA; sumWall += wallNet; sumBase += baseLen; sumCeil += ceilA
+    row(formatLevel(roomLevel(r)), r.name, matName(r.finishes?.floor), floorA, round2(floorA * 1.05), matName(r.finishes?.wall), wallNet, isOut ? 0 : baseLen, ceilA)
+  }
+  row('合计', `${rooms.length} 间`, '', round2(sumFloor), round2(sumFloor * 1.05), '', round2(sumWall), round2(sumBase), round2(sumCeil))
+
+  row('')
+  row('二、门窗洞口采购统计表')
+  row('编号', '类型', '宽(mm)', '高(mm)', '窗台高(mm)', '数量(樘)', '所在位置')
+  for (const o of sched.openings) row(o.code, o.kindLabel, o.widthMm, o.heightMm, o.sillMm, o.count, o.rooms)
+
+  row('')
+  row('三、给排水与强弱电管线/配电箱工程量清单（含 10% 走线余量）')
+  row('回路编号', '回路名称', '专业', '线缆/管径规格', '穿管/保护', '空开/阀门配置', '负荷(kW)', '净长(m)', '含10%余量(m)')
+  for (const b of sched.breakerSchedule.rows) {
+    row(b.code, b.name, MEP_META[b.kind]?.label || b.kind, b.wire, b.conduit, b.breaker, b.powerKw, b.lengthM, round2(b.lengthM * 1.1))
+  }
+  row('配电箱总计', sched.breakerSchedule.recommendedMain, '', '', '', '', `装机${sched.breakerSchedule.totalInstalledKw}kW / 计算${sched.breakerSchedule.demandKw}kW`, '', '')
+  return '\uFEFF' + lines.join('\r\n') + '\r\n'
 }

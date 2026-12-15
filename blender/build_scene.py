@@ -587,6 +587,8 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
             put_segment(f"RC_CoveLip_{rid}_{wall['index']}", palette["trim"], 0.06, length - 0.06, h - 0.09, h - 0.055, 0.08, t + 0.04, col_level)
 
         widx = wall["index"]
+        wf_id = (room.get("wallFinishes") or {}).get(str(widx))
+        seg_wall_mat = mats.get(wf_id) if wf_id else wall_mat
         wall_openings = openings_by_wall.get(widx, [])
         if is_terrace and not wall_openings:
             rail_h = min(h, 1.15)
@@ -607,18 +609,18 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
             end = min(length, off + ow)
 
             if off > cursor + 1e-4:
-                put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", wall_mat, cursor, off, 0.0, h, t, t * 0.5, col_level)
+                put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", seg_wall_mat, cursor, off, 0.0, h, t, t * 0.5, col_level)
                 if not is_outdoor:
                     put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["brass"], cursor, off, 0.0, 0.055, 0.012, t + 0.006, col_level)
                 wall_count += 1
 
             if sill > 1e-4:
-                put_segment(f"RC_Sill_{rid}_{o['id']}", wall_mat, off, end, 0.0, sill, t, t * 0.5, col_level)
+                put_segment(f"RC_Sill_{rid}_{o['id']}", seg_wall_mat, off, end, 0.0, sill, t, t * 0.5, col_level)
                 if not is_outdoor:
                     put_segment(f"RC_BaseSill_{rid}_{o['id']}", palette["brass"], off, end, 0.0, 0.055, 0.012, t + 0.006, col_level)
 
             if top < h - 1e-4:
-                put_segment(f"RC_Lintel_{rid}_{o['id']}", wall_mat, off, end, top, h, t, t * 0.5, col_level)
+                put_segment(f"RC_Lintel_{rid}_{o['id']}", seg_wall_mat, off, end, top, h, t, t * 0.5, col_level)
 
             frame_t = t * 1.18
             bar = min(0.036, (end - off) * 0.1, (top - sill) * 0.1)
@@ -644,7 +646,7 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
             cursor = end
 
         if cursor < length - 1e-4:
-            put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", wall_mat, cursor, length, 0.0, h, t, t * 0.5, col_level)
+            put_segment(f"RC_Wall_{rid}_{widx}_{wall_count}", seg_wall_mat, cursor, length, 0.0, h, t, t * 0.5, col_level)
             if not is_outdoor:
                 put_segment(f"RC_Base_{rid}_{widx}_{wall_count}", palette["brass"], cursor, length, 0.0, 0.055, 0.012, t + 0.006, col_level)
             wall_count += 1

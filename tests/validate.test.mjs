@@ -347,4 +347,15 @@ test('v2 支持多层别墅结构（地下室 B1、1F 挑空客厅、2F 卧室�
     assert.ok(sample.items.length >= 2, `房型 ${kind} 应拆解出至少 2 件独立家具`)
     assert.equal(validateProject(sample), sample)
   }
+
+  // 支持单面墙独立材质（wallFinishes）并拦截非法墙面索引或非墙/木材质
+  const accentWall = structuredClone(villa)
+  accentWall.rooms[0].wallFinishes = { '0': 'cocoa', '1': 'almond' }
+  assert.equal(validateProject(accentWall), accentWall)
+  const badWallIdx = structuredClone(villa)
+  badWallIdx.rooms[0].wallFinishes = { '9': 'almond' }
+  assert.throws(() => validateProject(badWallIdx), /wallFinishes/)
+  const badWallMat = structuredClone(villa)
+  badWallMat.rooms[0].wallFinishes = { '0': 'honey' }
+  assert.throws(() => validateProject(badWallMat), /wallFinishes/)
 })

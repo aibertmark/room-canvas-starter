@@ -4,7 +4,7 @@ import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from './src/blender.js'
-import { generateCadDxf, generateCadSvg } from './src/cad.js'
+import { generateBoqCsv, generateCadDxf, generateCadSvg } from './src/cad.js'
 import { calibrateProjectDimensions } from './src/calibrate.js'
 import { parseDxf } from './src/dxf.js'
 import { planFurnitureWithAI } from './src/furniture-ai.js'
@@ -32,7 +32,7 @@ const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp', '.pdf': 'application/pdf', '.svg': 'image/svg+xml; charset=utf-8',
+  '.webp': 'image/webp', '.pdf': 'application/pdf', '.svg': 'image/svg+xml; charset=utf-8', '.csv': 'text/csv; charset=utf-8',
   '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.dxf': 'application/dxf',
   '.hdr': 'image/vnd.radiance', '.exr': 'image/x-exr'
 }
@@ -544,6 +544,11 @@ export async function createViewer({ root = here, example = false } = {}) {
           const svg = generateCadSvg(current.project, opts)
           res.setHeader('Content-Disposition', `attachment; filename="room-canvas-${tag}.svg"`)
           return send(200, svg, '.svg')
+        }
+        if (format === 'csv' || format === 'boq') {
+          const csv = generateBoqCsv(current.project, { level })
+          res.setHeader('Content-Disposition', `attachment; filename="room-canvas-boq-${level == null ? 'all' : 'L' + level}.csv"`)
+          return send(200, csv, '.csv')
         }
         const dxf = generateCadDxf(current.project, opts)
         res.setHeader('Content-Disposition', `attachment; filename="room-canvas-${tag}.dxf"`)

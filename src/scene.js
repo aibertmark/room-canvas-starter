@@ -187,7 +187,15 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   for (const list of openingsByWall.values()) list.sort((a, b) => a.offset - b.offset)
 
   const walls = roomWalls(data)
+  const wallMaterials = new Map()
   for (const wall of walls) {
+    const wfId = data.wallFinishes?.[String(wall.index)]
+    let wMat = materials.wall
+    if (wfId) {
+      wMat = surfaces.create('wall')
+      surfaces.select(wMat, wfId, false)
+      wallMaterials.set(String(wall.index), { mat: wMat, id: wfId })
+    }
     const [ux, uz] = wall.dir
     const [nx, nz] = wall.inward
     const theta = Math.atan2(uz, ux)
@@ -226,18 +234,18 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     let cursor = 0
     for (const o of wallOpenings) {
       if (o.offset > cursor + 1e-4) {
-        wallBox(materials.wall, cursor, o.offset, 0, h, t, t / 2)
+        wallBox(wMat, cursor, o.offset, 0, h, t, t / 2)
         baseboard(cursor, o.offset)
       }
       const sill = openingSill(o)
       const top = Math.min(h, sill + o.height)
       const end = Math.min(wall.length, o.offset + o.width)
       if (sill > 1e-4) {
-        wallBox(materials.wall, o.offset, end, 0, sill, t, t / 2)
+        wallBox(wMat, o.offset, end, 0, sill, t, t / 2)
         baseboard(o.offset, end)
       }
       if (top < h - 1e-4) {
-        wallBox(materials.wall, o.offset, end, top, h, t, t / 2)
+        wallBox(wMat, o.offset, end, top, h, t, t / 2)
       }
       const frameThick = t * 1.12
       const bar = Math.min(0.036, (end - o.offset) * 0.12, (top - sill) * 0.12)
@@ -255,7 +263,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       cursor = end
     }
     if (cursor < wall.length - 1e-4) {
-      wallBox(materials.wall, cursor, wall.length, 0, h, t, t / 2)
+      wallBox(wMat, cursor, wall.length, 0, h, t, t / 2)
       baseboard(cursor, wall.length)
     }
   }
@@ -362,7 +370,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       mesh.material = grey ? (mesh === floor ? palette.slab : mesh.userData.isGlass ? palette.glassGrey : palette.clay) : material
     }
   }
-  return { data, bounds, elev, level, root, materials, meshes, marker, center, section, shade }
+  return { data, bounds, elev, level, root, materials, wallMaterials, meshes, marker, center, section, shade }
 }
 
 function makeRoute(route, radius) {
@@ -414,7 +422,7 @@ function fit(rooms) {
   return { center, size, minY, extent: Math.max(size.length(), 2) }
 }
 
-export function createScene(host, project, { onRoom = () => {}, onError = () => {}, onItemMove = null } = {}) {
+export function createScene(host, project, { onRoom = () => {}, onError = () => {}, onItemMove = null, onItemKeyAction = null } = {}) {
   const scene = new THREE.Scene()
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.shadowMap.enabled = true
@@ -524,7 +532,22 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   let movement = null
   let relight = null
   const orbit = { yaw: 0.5, tilt: 0.83, zoom: 1 }
-  const interior = { yaw: 0, tilt: 0.2, zoom: 1 }
+  const interior = { yaw: 0, tilt: 0.2, zoom: 1, walkX: 0, walkZ: 0, eyeDelta: 0 }
+  let selectedItemId = null
+  const selHelper = new THREE.BoxHelper(new THREE.Object3D(), 0xc15f35)
+  selHelper.visible = false
+  scene.add(selHelper)
+  function highlightItem(itemId) {
+    selectedItemId = itemId || null
+    const entry = selectedItemId ? itemHolders.get(selectedItemId) : null
+    if (entry && state.dragItems) {
+      selHelper.setFromObject(entry.holder)
+      selHelper.visible = true
+    } else {
+      selHelper.visible = false
+    }
+    redraw()
+  }
   const ortho = new THREE.OrthographicCamera()
   const lens = new THREE.PerspectiveCamera()
   let camera = ortho
@@ -544,7 +567,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
         from: travel, to, start: performance.now(), duration: 850 * Math.abs(travel - to)
       }
     }
-    if (active === next && next) Object.assign(interior, { yaw: 0, tilt: 0.2, zoom: 1 })
+    if (active === next && next) Object.assign(interior, { yaw: 0, tilt: 0.2, zoom: 1, walkX: 0, walkZ: 0, eyeDelta: 0 })
   }
 
   function update(patch) {
@@ -558,6 +581,12 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       for (const key of axes) {
         const id = state.finishes?.[data.id]?.[key] ?? data.finishes[key]
         surfaces.select(room.materials[key], id, !instant)
+      }
+      if (room.wallMaterials?.size) {
+        for (const [wIdx, wm] of room.wallMaterials) {
+          const nextId = data.wallFinishes?.[wIdx] || state.finishes?.[data.id]?.wall || data.finishes.wall
+          surfaces.select(wm.mat, nextId, !instant)
+        }
       }
     }
     const routeSel = state.route
@@ -638,7 +667,10 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       const b = active.bounds
       const look = new THREE.Quaternion().setFromEuler(new THREE.Euler(-interior.tilt, interior.yaw, 0, 'YXZ'))
       const distance = b.depth * 0.59
-      const eye = new THREE.Vector3(active.center.x, active.elev + Math.min(1.55, r.height * 0.58), b.z + b.depth - Math.min(0.23, b.depth * 0.18))
+      const eyeX = clamp(active.center.x + interior.walkX, b.x + 0.22, b.maxX - 0.22)
+      const eyeZ = clamp(b.z + b.depth - Math.min(0.23, b.depth * 0.18) + interior.walkZ, b.z + 0.22, b.maxZ - 0.22)
+      const eyeY = clamp(active.elev + Math.min(1.55, r.height * 0.58) + interior.eyeDelta, active.elev + 0.4, active.elev + r.height - 0.25)
+      const eye = new THREE.Vector3(eyeX, eyeY, eyeZ)
       const focus = new THREE.Vector3(0, 0, -distance).applyQuaternion(look).add(eye)
       const field = clamp(2 * Math.atan(0.62 * b.width / (aspect * distance)), 1.08, 1.67) / interior.zoom
       const span = half * Math.pow(distance * Math.tan(field / 2) / half, travel)
@@ -776,6 +808,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
         if (entry) {
           dragPlane.constant = -entry.elev
           if (ray.ray.intersectPlane(dragPlane, dragHit)) {
+            highlightItem(entry.item.id)
             draggingItem = {
               pointerId: e.pointerId,
               entry,
@@ -803,6 +836,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
         entry.holder.position.z = lz
         entry.item.position[0] = Number(lx.toFixed(2))
         entry.item.position[2] = Number(lz.toFixed(2))
+        selHelper.setFromObject(entry.holder)
         redraw()
       }
       return
@@ -840,6 +874,26 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   })
   listen(canvas, 'keydown', e => {
     if (movement || e.altKey || e.ctrlKey || e.metaKey) return
+    const k = e.key.toLowerCase()
+    if (active && travel > 0.5 && ['w', 'a', 's', 'd', 'q', 'e'].includes(k)) {
+      e.preventDefault()
+      const step = 0.35
+      const fwdX = -Math.sin(interior.yaw), fwdZ = -Math.cos(interior.yaw)
+      const rightX = Math.cos(interior.yaw), rightZ = -Math.sin(interior.yaw)
+      if (k === 'w') { interior.walkX += fwdX * step; interior.walkZ += fwdZ * step }
+      if (k === 's') { interior.walkX -= fwdX * step; interior.walkZ -= fwdZ * step }
+      if (k === 'd') { interior.walkX += rightX * step; interior.walkZ += rightZ * step }
+      if (k === 'a') { interior.walkX -= rightX * step; interior.walkZ -= rightZ * step }
+      if (k === 'e') interior.eyeDelta = clamp(interior.eyeDelta + 0.12, -0.8, 0.8)
+      if (k === 'q') interior.eyeDelta = clamp(interior.eyeDelta - 0.12, -0.8, 0.8)
+      redraw()
+      return
+    }
+    if (state.dragItems && selectedItemId && (k === 'r' || e.key === 'Delete' || e.key === 'Backspace')) {
+      e.preventDefault()
+      onItemKeyAction?.(selectedItemId, k === 'r' ? 'rotate' : 'delete')
+      return
+    }
     const keys = {
       ArrowLeft: () => rotate(-0.09, 0), ArrowRight: () => rotate(0.09, 0),
       ArrowUp: () => rotate(0, -0.07), ArrowDown: () => rotate(0, 0.07),
@@ -904,6 +958,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     entry.holder.position.set(...item.position)
     if (item.rotation) entry.holder.rotation.set(...item.rotation)
     if (item.scale) entry.holder.scale.set(...item.scale)
+    if (selectedItemId === item.id && selHelper.visible) selHelper.setFromObject(entry.holder)
     redraw()
   }
 
