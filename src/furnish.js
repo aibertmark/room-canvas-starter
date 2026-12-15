@@ -333,10 +333,11 @@ export function furnish(group, room, wood, layoutOpts = {}) {
 
     const rElev = Math.min(0.49, rOut * 0.40)
     const rIn = rElev + 0.07
+    const isTopFloor = Boolean(opts.isTopFloor)
 
-    // 1. 弧形楼梯正中心：观光电梯井道（居中嵌套，严丝合缝）
+    // 1. 弧形楼梯正中心：观光电梯井道（顶层自动在层高内平稳收顶，不再向上穿顶）
     if (elevatorStyle !== 'none') {
-      const shaftH = Math.max(1.8, riseH)
+      const shaftH = isTopFloor ? Math.min(riseH - 0.35, 2.45) : Math.max(1.8, riseH)
       if (elevatorStyle === 'square-glass') {
         const sq = rElev * 1.48
         addPart(new THREE.BoxGeometry(sq + 0.06, 0.10, sq + 0.06), frameMat, 0, 0.05, 0)
@@ -367,7 +368,83 @@ export function furnish(group, room, wood, layoutOpts = {}) {
       }
     }
 
-    // 2. 楼梯主体：平滑弧底旋转楼梯 / 悬浮悬挑梯 / 现代折跑梯
+    // 2. 顶层（无上一楼层）仅保留二楼上来的弧形楼梯井口 + 安全弧形护栏，不再生成往「四楼」走的假楼梯！
+    if (isTopFloor) {
+      const wellSpan = Math.PI * 1.32 // ~238° 围合护栏，东偏南侧留出宽敞下梯/上梯口直通书房与露台
+      const wellStart = dirSign > 0 ? Math.PI * 0.38 : -Math.PI * 0.38
+      const wellEnd = wellStart + dirSign * wellSpan
+      const minW = Math.min(wellStart, wellEnd), maxW = Math.max(wellStart, wellEnd)
+
+      // 井口向下俯视阴影环 + 胡桃木收边踢脚环（标示下方通往二楼的弧形楼梯井）
+      const wellPitMat = new THREE.MeshStandardMaterial({ color: 0x3a342e, roughness: 0.92, side: THREE.DoubleSide })
+      const wellShape = new THREE.Shape()
+      wellShape.absarc(0, 0, rOut - 0.02, minW, maxW, false)
+      wellShape.absarc(0, 0, rIn, maxW, minW, true)
+      wellShape.closePath()
+      const wellGeo = new THREE.ShapeGeometry(wellShape, 28)
+      wellGeo.rotateX(Math.PI / 2)
+      addPart(wellGeo, wellPitMat, 0, 0.008, 0)
+
+      // 井口外沿胡桃木收口压条
+      const rimShape = new THREE.Shape()
+      rimShape.absarc(0, 0, rOut + 0.045, minW, maxW, false)
+      rimShape.absarc(0, 0, rOut - 0.025, maxW, minW, true)
+      rimShape.closePath()
+      const rimGeo = new THREE.ExtrudeGeometry(rimShape, { depth: 0.032, bevelEnabled: false, curveSegments: 28 })
+      rimGeo.rotateX(Math.PI / 2)
+      addPart(rimGeo, wood, 0, 0.034, 0)
+
+      // 顶层井口外侧安全弧形护栏（跟随用户选择的护栏款式：玻璃+古铜 / 微水泥实心 / 细金属栏杆）
+      const rRail = rOut + 0.005
+      const railH = 0.98
+      const railSeg = 36
+      const railPts = []
+      for (let i = 0; i <= railSeg; i++) {
+        const a = wellStart + dirSign * wellSpan * (i / railSeg)
+        railPts.push(new THREE.Vector3(Math.cos(a) * rRail, railH, Math.sin(a) * rRail))
+      }
+      const railCurve = new THREE.CatmullRomCurve3(railPts)
+      if (railStyle === 'solid_plaster') {
+        const wShape = new THREE.Shape()
+        wShape.absarc(0, 0, rOut + 0.05, minW, maxW, false)
+        wShape.absarc(0, 0, rOut - 0.03, maxW, minW, true)
+        wShape.closePath()
+        const wGeo = new THREE.ExtrudeGeometry(wShape, { depth: railH, bevelEnabled: false, curveSegments: 32 })
+        wGeo.rotateX(Math.PI / 2)
+        addPart(wGeo, plasterMat, 0, railH, 0)
+      } else if (railStyle === 'minimal_metal') {
+        for (let i = 0; i <= 14; i++) {
+          const a = wellStart + dirSign * wellSpan * (i / 14)
+          addPart(new THREE.CylinderGeometry(0.011, 0.011, railH, 8), frameMat, Math.cos(a) * rRail, railH / 2, Math.sin(a) * rRail)
+        }
+        addPart(new THREE.TubeGeometry(railCurve, 36, 0.022, 10, false), frameMat)
+      } else {
+        const gArr = []
+        const pushQ = (a, b, c, d) => gArr.push(...a, ...b, ...c, ...a, ...c, ...d)
+        for (let i = 0; i < railSeg; i++) {
+          const a0 = wellStart + dirSign * wellSpan * (i / railSeg)
+          const a1 = wellStart + dirSign * wellSpan * ((i + 1) / railSeg)
+          pushQ(
+            [Math.cos(a0) * rRail, 0.03, Math.sin(a0) * rRail],
+            [Math.cos(a1) * rRail, 0.03, Math.sin(a1) * rRail],
+            [Math.cos(a1) * rRail, railH - 0.03, Math.sin(a1) * rRail],
+            [Math.cos(a0) * rRail, railH - 0.03, Math.sin(a0) * rRail]
+          )
+        }
+        const gGeo = new THREE.BufferGeometry()
+        gGeo.setAttribute('position', new THREE.Float32BufferAttribute(gArr, 3))
+        gGeo.computeVertexNormals()
+        addPart(gGeo, glassMat, 0, 0, 0, 0, 0, 0, true)
+        addPart(new THREE.TubeGeometry(railCurve, 36, 0.024, 10, false), bronzeMat)
+        for (const pEnd of [railPts[0], railPts[railPts.length - 1]]) {
+          addPart(new THREE.CylinderGeometry(0.030, 0.038, railH, 16), bronzeMat, pEnd.x, railH / 2, pEnd.z)
+          addPart(new THREE.SphereGeometry(0.052, 16, 12), bronzeMat, pEnd.x, railH + 0.04, pEnd.z)
+        }
+      }
+      return
+    }
+
+    // 3. 非顶层楼梯主体：平滑弧底旋转楼梯 / 悬浮悬挑梯 / 现代折跑梯（向上通往上一楼层）
     const sweep = Math.PI * 1.18 // ~212° 优美弧度，入口朝南偏东，上至北/西侧
     const startAngle = dirSign > 0 ? Math.PI * 0.22 : -Math.PI * 0.22
     const stairH = Math.max(1.8, riseH - 0.08)
