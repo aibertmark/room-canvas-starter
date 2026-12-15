@@ -5,6 +5,7 @@ const accent = '#325c50'
 const ink = '#303d38'
 const muted = '#5b6963'
 const glass = '#4b7c9b'
+const highlight = '#c15f35'
 const observers = new WeakMap()
 
 function attrs(node, values) {
@@ -65,7 +66,6 @@ function drawOpenings(layer, room, originX, originY, left, top, scale, size) {
     const p1y = originY + (wall.a[1] + uz * o.offset - top) * scale
     const p2x = originX + (wall.a[0] + ux * (o.offset + o.width) - left) * scale
     const p2y = originY + (wall.a[1] + uz * (o.offset + o.width) - top) * scale
-    // 用背景色打断墙线，清晰标示开口位置
     add(layer, 'line', {
       x1: p1x, y1: p1y, x2: p2x, y2: p2y,
       stroke: '#fdfdfa', 'stroke-width': wallStroke + 2.2, 'stroke-linecap': 'butt'
@@ -106,16 +106,70 @@ function drawOpenings(layer, room, originX, originY, left, top, scale, size) {
   }
 }
 
-/** 世界坐标按同一比例映射到平面，x 向右、z 向下。selected 为当前房间 ID。 */
-export function drawPlan(host, project, onRoom, selected = null) {
+function nearestWallHit(rooms, wx, wz, maxDist) {
+  let best = null
+  for (const room of rooms) {
+    for (const wall of roomWalls(room)) {
+      const dx = wall.b[0] - wall.a[0], dz = wall.b[1] - wall.a[1]
+      const lenSq = dx * dx + dz * dz
+      if (lenSq < 1e-6) continue
+      const t = Math.max(0, Math.min(1, ((wx - wall.a[0]) * dx + (wz - wall.a[1]) * dz) / lenSq))
+      const px = wall.a[0] + t * dx, pz = wall.a[1] + t * dz
+      const dist = Math.hypot(wx - px, wz - pz)
+      if (dist <= maxDist && (!best || dist < best.dist)) {
+        best = { room, wall, offset: t * wall.length, dist, point: [px, pz] }
+      }
+    }
+  }
+  return best
+}
+
+function snapWorld(rooms, wx, wz, prevPoint, skipRoomId = null, skipIndex = -1) {
+  let x = Math.round(wx * 20) / 20
+  let z = Math.round(wz * 20) / 20
+  // 吸附到现有房间顶点，保证相邻墙体严丝合缝
+  let bestD = 0.18
+  for (const room of rooms) {
+    const pts = roomContour(room)
+    for (let i = 0; i < pts.length; i++) {
+      if (room.id === skipRoomId && i === skipIndex) continue
+      const d = Math.hypot(wx - pts[i][0], wz - pts[i][1])
+      if (d < bestD) {
+        bestD = d
+        x = pts[i][0]
+        z = pts[i][1]
+      }
+    }
+  }
+  if (bestD === 0.18 && prevPoint) {
+    if (Math.abs(x - prevPoint[0]) < 0.14) x = prevPoint[0]
+    if (Math.abs(z - prevPoint[1]) < 0.14) z = prevPoint[1]
+  }
+  return [Number(x.toFixed(3)), Number(z.toFixed(3))]
+}
+
+/** 世界坐标按同一比例映射到平面，x 向右、z 向下。selected 为当前房间 ID，edit 为可选编辑状态。 */
+export function drawPlan(host, project, onRoom, selected = null, edit = null) {
   observers.get(host)?.disconnect()
   host.replaceChildren()
   const { rooms, materials } = project
   const boxes = rooms.map(roomBounds)
-  const left = Math.min(...boxes.map(b => b.x))
-  const top = Math.min(...boxes.map(b => b.z))
-  const width = Math.max(...boxes.map(b => b.maxX)) - left
-  const depth = Math.max(...boxes.map(b => b.maxZ)) - top
+  let left = Math.min(...boxes.map(b => b.x))
+  let top = Math.min(...boxes.map(b => b.z))
+  let right = Math.max(...boxes.map(b => b.maxX))
+  let bottom = Math.max(...boxes.map(b => b.maxZ))
+  const fp = project.floorplan
+  if (fp && fp.widthPx && fp.heightPx && fp.pixelsPerMeter > 0) {
+    const [ox, oz] = fp.origin || [0, 0]
+    const fw = fp.widthPx / fp.pixelsPerMeter
+    const fh = fp.heightPx / fp.pixelsPerMeter
+    left = Math.min(left, ox)
+    top = Math.min(top, oz)
+    right = Math.max(right, ox + fw)
+    bottom = Math.max(bottom, oz + fh)
+  }
+  const width = Math.max(0.5, right - left)
+  const depth = Math.max(0.5, bottom - top)
   const colors = new Map(materials.map(m => [m.id, m.color]))
   const wide = width.toFixed(2) + ' m'
   const deep = depth.toFixed(2) + ' m'
@@ -126,11 +180,17 @@ export function drawPlan(host, project, onRoom, selected = null) {
   })
   svg.style.display = 'block'
   svg.style.userSelect = 'none'
+  if (edit && edit.mode !== 'select') svg.style.cursor = 'crosshair'
+
   const underlay = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const guides = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const walls = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none', fill: 'none', stroke: ink, 'stroke-linejoin': 'miter' })
   const roomsLayer = add(svg, 'g')
   const openingsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
+  const overlayLayer = add(svg, 'g')
+  const hoverLayer = add(svg, 'g', { 'pointer-events': 'none' })
+
+  const interactiveSelect = !edit || edit.mode === 'select'
 
   const plots = rooms.map((room, idx) => {
     const active = selected === room.id
@@ -140,18 +200,23 @@ export function drawPlan(host, project, onRoom, selected = null) {
     const area = roomArea(room).toFixed(2) + ' m²'
     const wall = add(walls, 'polygon')
     const group = add(roomsLayer, 'g', {
-      class: 'plan-room', 'data-room': room.id, role: 'button', tabindex: 0,
-      'aria-pressed': active, 'aria-label': room.name, 'aria-description': area, cursor: 'pointer'
+      class: 'plan-room', 'data-room': room.id, role: 'button', tabindex: interactiveSelect ? 0 : -1,
+      'aria-pressed': active, 'aria-label': room.name, 'aria-description': area,
+      cursor: interactiveSelect ? 'pointer' : 'crosshair'
     })
     add(group, 'title', {}, room.name + ' · ' + area)
-    const base = add(group, 'polygon', { fill: '#fdfdfa', stroke: ink, 'stroke-width': 1.6, 'stroke-linejoin': 'round' })
+    const base = add(group, 'polygon', {
+      fill: fp ? '#fdfdfa' : '#fdfdfa',
+      'fill-opacity': fp && edit ? 0.52 : 1,
+      stroke: ink, 'stroke-width': 1.6, 'stroke-linejoin': 'round'
+    })
     const tint = add(group, 'polygon', { 'pointer-events': 'none' })
     const outline = add(group, 'polygon', { fill: 'none', stroke: accent, 'pointer-events': 'none', 'stroke-linejoin': 'round' })
     const title = add(group, 'text', { 'font-weight': 600, 'pointer-events': 'none' })
     const note = add(group, 'text', { fill: active ? accent : muted, 'pointer-events': 'none' }, area)
     let hover = false, focus = false
-    function highlight() {
-      const emphasized = hover || focus
+    function highlightRoom() {
+      const emphasized = interactiveSelect && (hover || focus)
       attrs(tint, {
         fill: active || emphasized ? accent : colors.get(room.finishes.floor),
         opacity: active ? 0.17 : emphasized ? 0.09 : 0.14
@@ -159,17 +224,21 @@ export function drawPlan(host, project, onRoom, selected = null) {
       attrs(outline, { 'stroke-width': focus ? 3 : active ? 2 : 1, opacity: active || emphasized ? 1 : 0 })
       title.setAttribute('fill', active || emphasized ? accent : ink)
     }
-    highlight()
-    group.addEventListener('pointerenter', () => { hover = true; highlight() })
-    group.addEventListener('pointerleave', () => { hover = false; highlight() })
-    group.addEventListener('focus', () => { focus = true; highlight() })
-    group.addEventListener('blur', () => { focus = false; highlight() })
-    group.addEventListener('click', () => onRoom(room.id))
-    group.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' && event.key !== ' ') return
-      event.preventDefault()
-      if (!event.repeat) onRoom(room.id)
-    })
+    highlightRoom()
+    if (interactiveSelect) {
+      group.addEventListener('pointerenter', () => { hover = true; highlightRoom() })
+      group.addEventListener('pointerleave', () => { hover = false; highlightRoom() })
+      group.addEventListener('focus', () => { focus = true; highlightRoom() })
+      group.addEventListener('blur', () => { focus = false; highlightRoom() })
+      group.addEventListener('click', () => onRoom(room.id))
+      group.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        if (!event.repeat) onRoom(room.id)
+      })
+    } else {
+      group.setAttribute('pointer-events', 'none')
+    }
 
     return (originX, originY, scale, size) => {
       const pts = pointsAttr(contour, originX, originY, left, top, scale)
@@ -188,6 +257,149 @@ export function drawPlan(host, project, onRoom, selected = null) {
     }
   })
 
+  const view = { x: 0, y: 0, scale: 1, size: 12 }
+  const toScreen = (wx, wz) => [view.x + (wx - left) * view.scale, view.y + (wz - top) * view.scale]
+  const toWorld = (clientX, clientY) => {
+    const rect = svg.getBoundingClientRect()
+    return [
+      left + (clientX - rect.left - view.x) / view.scale,
+      top + (clientY - rect.top - view.y) / view.scale
+    ]
+  }
+
+  function renderOverlay() {
+    overlayLayer.replaceChildren()
+    hoverLayer.replaceChildren()
+    if (!edit) return
+
+    // 1. 比例尺校准点与标尺连线
+    if (edit.calibPoints?.length) {
+      const pts = edit.calibPoints.map(([wx, wz]) => toScreen(wx, wz))
+      if (pts.length === 2) {
+        add(overlayLayer, 'line', {
+          x1: pts[0][0], y1: pts[0][1], x2: pts[1][0], y2: pts[1][1],
+          stroke: highlight, 'stroke-width': 2.5, 'stroke-dasharray': '6 4'
+        })
+        const dist = Math.hypot(
+          edit.calibPoints[1][0] - edit.calibPoints[0][0],
+          edit.calibPoints[1][1] - edit.calibPoints[0][1]
+        )
+        const mx = (pts[0][0] + pts[1][0]) / 2, my = (pts[0][1] + pts[1][1]) / 2 - 12
+        add(overlayLayer, 'text', { x: mx, y: my, fill: highlight, 'font-size': 13, 'font-weight': 700 },
+          dist.toFixed(2) + ' m（当前）')
+      }
+      pts.forEach(([sx, sy], idx) => {
+        add(overlayLayer, 'circle', { cx: sx, cy: sy, r: 6, fill: highlight, stroke: 'white', 'stroke-width': 2 })
+        add(overlayLayer, 'text', { x: sx, y: sy - 14, fill: highlight, 'font-size': 12, 'font-weight': 700 },
+          idx === 0 ? 'A' : 'B')
+      })
+    }
+
+    // 2. 正在绘制的多边形草稿
+    if (edit.mode === 'draw' && edit.draftPoints?.length) {
+      const pts = edit.draftPoints.map(([wx, wz]) => toScreen(wx, wz))
+      add(overlayLayer, 'polyline', {
+        points: pts.map(p => p.join(',')).join(' '),
+        fill: 'none', stroke: accent, 'stroke-width': 2.2, 'stroke-dasharray': '5 3'
+      })
+      pts.forEach(([sx, sy], i) => {
+        add(overlayLayer, 'circle', {
+          cx: sx, cy: sy, r: i === 0 ? 7 : 5,
+          fill: i === 0 ? highlight : accent, stroke: 'white', 'stroke-width': 2
+        })
+      })
+    }
+
+    // 3. 选中房间的可拖拽角点手柄
+    if (edit.mode === 'select' && selected && edit.onMoveVertex) {
+      const room = rooms.find(r => r.id === selected)
+      if (room) {
+        const contour = roomContour(room)
+        contour.forEach(([wx, wz], idx) => {
+          const [sx, sy] = toScreen(wx, wz)
+          const handle = add(overlayLayer, 'circle', {
+            cx: sx, cy: sy, r: 6.5, fill: 'white', stroke: accent, 'stroke-width': 2.4,
+            cursor: 'grab', class: 'plan-vertex'
+          })
+          add(handle, 'title', {}, '拖动调整角点 #' + (idx + 1))
+          let dragging = false
+          let previewPt = [wx, wz]
+          handle.addEventListener('pointerdown', e => {
+            e.stopPropagation()
+            dragging = true
+            handle.setPointerCapture(e.pointerId)
+            handle.setAttribute('cursor', 'grabbing')
+          })
+          handle.addEventListener('pointermove', e => {
+            if (!dragging) return
+            const [rawX, rawZ] = toWorld(e.clientX, e.clientY)
+            previewPt = snapWorld(rooms, rawX, rawZ, null, room.id, idx)
+            const [nx, ny] = toScreen(previewPt[0], previewPt[1])
+            handle.setAttribute('cx', nx)
+            handle.setAttribute('cy', ny)
+          })
+          const finish = e => {
+            if (!dragging) return
+            dragging = false
+            handle.setAttribute('cursor', 'grab')
+            if (e.type === 'pointerup' && (previewPt[0] !== wx || previewPt[1] !== wz)) {
+              edit.onMoveVertex(room.id, idx, previewPt[0], previewPt[1])
+            }
+          }
+          handle.addEventListener('pointerup', finish)
+          handle.addEventListener('pointercancel', finish)
+        })
+      }
+    }
+  }
+
+  if (edit && edit.mode !== 'select') {
+    svg.addEventListener('pointermove', e => {
+      hoverLayer.replaceChildren()
+      const [rawX, rawZ] = toWorld(e.clientX, e.clientY)
+      if (edit.mode === 'draw') {
+        const prev = edit.draftPoints?.[edit.draftPoints.length - 1] || null
+        const [wx, wz] = snapWorld(rooms, rawX, rawZ, prev)
+        const [sx, sy] = toScreen(wx, wz)
+        if (prev) {
+          const [px, py] = toScreen(prev[0], prev[1])
+          add(hoverLayer, 'line', { x1: px, y1: py, x2: sx, y2: sy, stroke: accent, 'stroke-width': 1.8, 'stroke-dasharray': '4 3' })
+          const len = Math.hypot(wx - prev[0], wz - prev[1])
+          add(hoverLayer, 'text', { x: (px + sx) / 2, y: (py + sy) / 2 - 11, fill: accent, 'font-size': 12, 'font-weight': 600 },
+            len.toFixed(2) + ' m')
+        }
+        const first = edit.draftPoints?.[0]
+        const closing = first && edit.draftPoints.length >= 3 && Math.hypot(wx - first[0], wz - first[1]) < 0.28
+        add(hoverLayer, 'circle', {
+          cx: sx, cy: sy, r: closing ? 9 : 4.5,
+          fill: closing ? 'none' : accent, stroke: closing ? highlight : 'white', 'stroke-width': 2
+        })
+      } else if (['door', 'window', 'archway'].includes(edit.mode)) {
+        const hit = nearestWallHit(rooms, rawX, rawZ, 0.45)
+        if (hit) {
+          const [sx, sy] = toScreen(hit.point[0], hit.point[1])
+          add(hoverLayer, 'circle', { cx: sx, cy: sy, r: 6.5, fill: highlight, stroke: 'white', 'stroke-width': 2 })
+        }
+      }
+    })
+    svg.addEventListener('pointerleave', () => hoverLayer.replaceChildren())
+    svg.addEventListener('click', e => {
+      const [rawX, rawZ] = toWorld(e.clientX, e.clientY)
+      if (edit.mode === 'calibrate') {
+        edit.onCalibPoint?.(rawX, rawZ)
+      } else if (edit.mode === 'draw') {
+        const prev = edit.draftPoints?.[edit.draftPoints.length - 1] || null
+        const [wx, wz] = snapWorld(rooms, rawX, rawZ, prev)
+        const first = edit.draftPoints?.[0]
+        const closing = !!(first && edit.draftPoints.length >= 3 && Math.hypot(wx - first[0], wz - first[1]) < 0.28)
+        edit.onDrawPoint?.(wx, wz, closing)
+      } else if (['door', 'window', 'archway'].includes(edit.mode)) {
+        const hit = nearestWallHit(rooms, rawX, rawZ, 0.45)
+        if (hit) edit.onPlaceOpening?.(hit.room.id, hit.wall.index, hit.offset)
+      }
+    })
+  }
+
   function layout(w, h) {
     if (!w || !h) return
     const edge = Math.min(w, h)
@@ -195,9 +407,9 @@ export function drawPlan(host, project, onRoom, selected = null) {
     const margin = Math.min(edge * 0.15, size * 2.4 + edge * 0.028)
     const scale = Math.min((w - 2 * margin) / width, (h - 2 * margin) / depth)
     const x = (w - width * scale) / 2, y = (h - depth * scale) / 2
+    Object.assign(view, { x, y, scale, size })
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`)
     underlay.replaceChildren()
-    const fp = project.floorplan
     if (fp && /\.(?:png|jpe?g|webp)$/i.test(fp.file) && fp.widthPx && fp.heightPx) {
       const [ox, oz] = fp.origin || [0, 0]
       const imgW = (fp.widthPx / fp.pixelsPerMeter) * scale
@@ -207,7 +419,7 @@ export function drawPlan(host, project, onRoom, selected = null) {
       const img = add(underlay, 'image', {
         href: '/assets/' + encodeURIComponent(fp.file),
         x: ix, y: iy, width: imgW, height: imgH,
-        opacity: fp.opacity ?? 0.35, preserveAspectRatio: 'none'
+        opacity: fp.opacity ?? 0.4, preserveAspectRatio: 'none'
       })
       if (fp.rotation) img.setAttribute('transform', `rotate(${fp.rotation} ${ix} ${iy})`)
     }
@@ -217,6 +429,7 @@ export function drawPlan(host, project, onRoom, selected = null) {
     rooms.forEach((room, i) => plots[i](x, y, scale, size))
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
+    renderOverlay()
   }
   layout(host.clientWidth, host.clientHeight)
   if (typeof ResizeObserver !== 'undefined') {

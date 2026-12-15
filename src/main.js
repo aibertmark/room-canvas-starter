@@ -1,3 +1,4 @@
+import { createEditor } from './editor.js'
 import { roomArea, roomBounds } from './geometry.js'
 import { drawPlan } from './plan.js'
 import { createScene } from './scene.js'
@@ -22,9 +23,12 @@ function button(text, fn, cls) {
 function pressed(item, value) {
   item.setAttribute('aria-pressed', String(value))
 }
-function notify(text) {
+let notifyTimer = 0
+function notify(text, persist = false) {
+  clearTimeout(notifyTimer)
   $('#status').textContent = text
   $('#status').hidden = !text
+  if (text && !persist) notifyTimer = setTimeout(() => { $('#status').hidden = true }, 3200)
 }
 function download(project) {
   const a = el('a')
@@ -36,28 +40,90 @@ function download(project) {
 
 function start({ project, source }) {
   const panel = $('#panel')
-  const rooms = project.rooms
-  const getRoom = id => rooms.find(r => r.id === id)
-  const base = Object.fromEntries(rooms.map(r => [r.id, r.finishes]))
+  const getRoom = id => project.rooms.find(r => r.id === id)
+  let base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
   const plans = { A: structuredClone(base), B: structuredClone(base) }
   let mode = 'real', room = null, route = null, tool = '', scheme = 'A'
   let lighting = 'day', surface = 'wood', scope = '', reduced = false
   let scene, canRender = true
 
+  function syncRoomCatalog() {
+    const sel = $('#rooms')
+    sel.replaceChildren(new Option('全屋视角', ''))
+    const validIds = new Set(project.rooms.map(r => r.id))
+    for (const r of project.rooms) {
+      sel.add(new Option(r.name, r.id))
+      if (!base[r.id]) base[r.id] = structuredClone(r.finishes)
+      if (!plans.A[r.id]) plans.A[r.id] = structuredClone(r.finishes)
+      if (!plans.B[r.id]) plans.B[r.id] = structuredClone(r.finishes)
+    }
+    for (const id of Object.keys(base)) {
+      if (!validIds.has(id)) {
+        delete base[id]
+        delete plans.A[id]
+        delete plans.B[id]
+      }
+    }
+    if (room && !validIds.has(room)) room = null
+    if (scope && !validIds.has(scope)) scope = ''
+  }
+
+  async function persistProject(payload) {
+    try {
+      const res = await fetch('/api/project', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error || '当前处于只读模式，无法写入本地项目。')
+      base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
+      document.body.dataset.source = body.source || 'private'
+      notify('已保存到 private/project.json（自动保留历史备份）。')
+      return true
+    } catch (err) {
+      notify(err.message || '保存失败，请检查本地项目配置。')
+      return false
+    }
+  }
+
+  const editor = createEditor({
+    getProject: () => project,
+    getRoom: () => room,
+    setRoom: id => { room = id || null },
+    onMutate({ rebuildScene = false } = {}) {
+      syncRoomCatalog()
+      if (rebuildScene && scene) {
+        scene.dispose()
+        scene = null
+      }
+      render()
+    },
+    async onSave() {
+      const next = { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
+      for (const r of project.rooms) r.finishes = structuredClone(plans[scheme][r.id] || r.finishes)
+      return persistProject(next)
+    },
+    notify
+  })
+
   function enter(id) {
     route = null
     room = id || null
     scope = room || ''
-    if (mode === 'plan') tool = room ? 'sheet' : ''
-    else if (tool !== 'finish') tool = ''
+    if (mode === 'plan') {
+      if (tool !== 'edit') tool = room ? 'sheet' : ''
+    } else if (tool !== 'finish') tool = ''
     render()
   }
   function home() {
     mode = 'real'
     tool = ''
+    editor.reset()
     enter(null)
   }
   function switchMode(next) {
+    if (tool === 'edit') editor.reset()
     tool = ''
     route = null
     mode = next
@@ -65,6 +131,7 @@ function start({ project, source }) {
     render()
   }
   function show(next) {
+    if (tool === 'edit' && next !== 'edit') editor.reset()
     tool = tool === next ? '' : next
     route = null
     if (tool === 'finish') {
@@ -73,11 +140,14 @@ function start({ project, source }) {
     } else if (tool === 'lines') {
       mode = 'model'
       room = null
+    } else if (tool === 'edit') {
+      mode = 'plan'
     } else if (mode === 'plan') room = null
     render()
   }
 
   function finishes() {
+    const rooms = project.rooms
     const target = el('select')
     target.setAttribute('aria-label', '应用范围')
     target.add(new Option('全屋同步', ''))
@@ -109,26 +179,12 @@ function start({ project, source }) {
     }
     const exportBtn = button('导出方案 ' + scheme + ' JSON', () => {
       download({ ...project, rooms: rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] })) })
-    }, 'muted')
+    }, 'muted full')
     const saveLocal = button('保存方案 ' + scheme + ' 到本地项目', async () => {
       const next = { ...project, rooms: rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] })) }
-      try {
-        const res = await fetch('/api/project', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(next)
-        })
-        const body = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(body.error || '当前处于只读模式，无法写入本地项目。')
-        for (const r of rooms) {
-          r.finishes = structuredClone(plans[scheme][r.id])
-          base[r.id] = structuredClone(r.finishes)
-        }
-        document.body.dataset.source = body.source || 'private'
-        notify('已保存到 private/project.json（自动保留历史备份）。')
-        setTimeout(() => notify(''), 3500)
-      } catch (err) {
-        notify(err.message || '保存失败，请检查本地项目配置。')
+      const ok = await persistProject(next)
+      if (ok) {
+        for (const r of rooms) r.finishes = structuredClone(plans[scheme][r.id])
       }
     }, 'primary')
     panel.append(target, tabs, grid,
@@ -166,6 +222,7 @@ function start({ project, source }) {
 
   function sheet() {
     const data = getRoom(room)
+    if (!data) return
     const box = roomBounds(data)
     const area = roomArea(data)
     const label = Array.isArray(data.contour) ? '包络宽 ' : '宽 '
@@ -208,7 +265,7 @@ function start({ project, source }) {
     const focused = document.activeElement?.dataset
     const scroll = panel.scrollTop
     document.body.classList.toggle('reduce', less)
-    $('#title').textContent = room ? getRoom(room).name : '空间画布'
+    $('#title').textContent = room ? getRoom(room)?.name || '空间画布' : '空间画布'
     $('#source').textContent = room ? '返回全屋 · Esc' : project.title
     $('#back').hidden = !room
     $('#rooms').value = room || ''
@@ -219,6 +276,7 @@ function start({ project, source }) {
     $('#snapshot').disabled = planar
     $('#reduce').disabled = motion.matches
     pressed($('#reduce'), less)
+    pressed($('#edit'), tool === 'edit')
     pressed($('#materials'), tool === 'finish')
     pressed($('#lines'), tool === 'lines')
     for (const b of all('[data-mode]')) pressed(b, b.dataset.mode === mode)
@@ -226,10 +284,13 @@ function start({ project, source }) {
     for (const b of all('[data-scheme]')) pressed(b, b.dataset.scheme === scheme)
     $('.work').classList.toggle('open', !!tool)
     $('aside').inert = !tool
-    $('#hint').textContent = planar ? '点房间查看尺寸和图纸' : room ? '拖动环视 · 滚轮变焦 · Esc 返回' :
+    $('#hint').textContent = tool === 'edit' ? '编辑模式：点选/拖角点 · 校准底图 · 画房间加门窗' :
+      planar ? '点房间查看尺寸和图纸' : room ? '拖动环视 · 滚轮变焦 · Esc 返回' :
       route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · 拖动旋转 · 滚轮缩放'
-    $('#heading').textContent = tool === 'finish' ? '材质搭配' : tool === 'lines' ? '水电追踪' : getRoom(room)?.name || ''
+    $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
+      tool === 'finish' ? '材质搭配' : tool === 'lines' ? '水电追踪' : getRoom(room)?.name || ''
     panel.replaceChildren()
+    if (tool === 'edit') editor.renderPanel(panel)
     if (tool === 'finish') finishes()
     if (tool === 'lines') lines()
     if (tool === 'sheet') sheet()
@@ -238,7 +299,7 @@ function start({ project, source }) {
       if (focused?.[key]) panel.querySelector('[data-' + key + '="' + focused[key] + '"]')?.focus({ preventScroll: true })
     }
     if (planar) {
-      drawPlan($('#plan'), project, enter, room)
+      drawPlan($('#plan'), project, enter, room, tool === 'edit' ? editor.getPlanState() : null)
       return
     }
     if (!canRender) return switchMode('plan')
@@ -247,17 +308,17 @@ function start({ project, source }) {
         scene = createScene($('#view'), project, { onRoom: enter, onError: notify })
       } catch {
         canRender = false
-        notify('当前浏览器无法启动三维视图，请检查 WebGL 2。平面仍可用。')
+        notify('当前浏览器无法启动三维视图，请检查 WebGL 2。平面仍可用。', true)
         return switchMode('plan')
       }
     }
     scene.update({ mode, room, lighting, finishes: plans[scheme], route, reduced: less })
   }
 
-  $('#rooms').add(new Option('全屋视角', ''))
-  for (const r of rooms) $('#rooms').add(new Option(r.name, r.id))
+  syncRoomCatalog()
   $('#rooms').onchange = e => enter(e.target.value)
   $('#back').onclick = home
+  $('#edit').onclick = () => show('edit')
   $('#materials').onclick = () => show('finish')
   $('#lines').onclick = () => show('lines')
   $('#close').onclick = () => show('')
@@ -279,7 +340,8 @@ function start({ project, source }) {
   }
   window.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open) return
-    if (room) home()
+    if (tool === 'edit' && editor.isBusy()) return editor.cancelActive()
+    if (room && tool !== 'edit') home()
     else if (tool) show('')
   })
   motion.addEventListener('change', render)
@@ -292,4 +354,4 @@ function start({ project, source }) {
 fetch('/api/project').then(r => {
   if (!r.ok) throw Error()
   return r.json()
-}).then(start).catch(() => notify('空间加载失败，请运行 npm run check 检查本地数据。'))
+}).then(start).catch(() => notify('空间加载失败，请运行 npm run check 检查本地数据。', true))

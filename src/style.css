@@ -36,7 +36,7 @@ footer button,footer select{font-size:14px}
 #view canvas:focus-visible{outline-offset:-3px}
 .room-marker{box-shadow:0 1px 8px #1c271d20;background:#fffffff2;color:#25322d;font-size:13px;font-weight:600;min-height:30px;max-width:40%;overflow:hidden;text-overflow:ellipsis;padding:5px 12px;border-radius:20px;line-height:1.35}
 .room-marker:hover{background:var(--green);color:white}
-#status{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);background:white;padding:10px 16px;box-shadow:0 1px 7px #0001;border-radius:10px;max-width:85%;font-size:14px}
+#status{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);background:white;padding:10px 16px;box-shadow:0 1px 7px #0001;border-radius:10px;max-width:85%;font-size:14px;pointer-events:none}
 aside{display:grid;grid-template-rows:auto minmax(0,1fr);gap:14px;width:var(--panel);min-height:0;opacity:0;transition:opacity .2s}
 .open aside{opacity:1}
 #panel{min-width:0;overflow-y:auto;overscroll-behavior:contain;padding:4px 5px 18px;overflow-wrap:anywhere}
@@ -63,6 +63,18 @@ aside{display:grid;grid-template-rows:auto minmax(0,1fr);gap:14px;width:var(--pa
 .line[data-kind=light]:before{background:#aa7513}
 .line[data-kind=network]:before{background:#7255a8}
 .detail{margin:12px 0;padding-left:13px;border-left:2px solid var(--rule);font-size:14px}
+.edit-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:10px}
+.edit-tools button{font-size:13px;padding:5px 6px;min-height:32px;background:var(--fill)}
+.edit-tools button[aria-pressed=true]{background:var(--green);color:white}
+.edit-row{display:flex;gap:8px;margin-top:8px}
+.edit-row button{flex:1}
+.full{width:100%;margin-top:8px}
+.edit-form input,.edit-cal input{width:100%;border:1px solid var(--rule);border-radius:8px;padding:7px 10px;font:inherit;margin:4px 0 8px}
+.edit-cal{margin-top:8px}
+.edit-opening{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 0;border-bottom:1px solid var(--rule);font-size:13px}
+.edit-opening span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.mini{min-height:26px;padding:2px 8px;font-size:12px;background:var(--fill)}
+#panel input[type=range]{width:100%;accent-color:var(--green);margin:6px 0}
 dialog{border:none;border-radius:18px;padding:14px;max-width:94vw;max-height:92dvh}
 dialog::backdrop{background:#08160f85}
 dialog img{max-width:88vw;max-height:76dvh;display:block;border-radius:8px;object-fit:contain}

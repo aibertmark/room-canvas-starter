@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseDxf } from './src/dxf.js'
 import { collectProjectAssets, validateProject } from './src/validate.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -11,6 +12,8 @@ const maxProjectBytes = 4 * 1024 * 1024
 const maxAssetBytes = 32 * 1024 * 1024
 const maxModelBytes = 64 * 1024 * 1024
 const maxBackups = 20
+const safeAssetName = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp|pdf|dxf|glb|gltf)$/i
+const reservedAssetName = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\./i
 
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -116,27 +119,56 @@ export async function savePrivateProject(input, { root = here } = {}) {
   return { source: 'private', project, assets }
 }
 
-function readBody(req, limit) {
+function readBuffer(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let total = 0
     req.on('data', chunk => {
       total += chunk.length
       if (total > limit) {
-        reject(Object.assign(new Error('请求体超过 4 MiB 上限'), { status: 413 }))
+        reject(Object.assign(new Error('上传内容超过大小限制'), { status: 413 }))
         req.destroy()
         return
       }
       chunks.push(chunk)
     })
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('end', () => resolve(Buffer.concat(chunks)))
     req.on('error', reject)
   })
 }
 
+export async function savePrivateAsset(name, buffer, { root = here } = {}) {
+  if (typeof name !== 'string' || !safeAssetName.test(name) || reservedAssetName.test(name)) {
+    throw Object.assign(new Error('素材文件名不合法，请使用英数字、短横线或下划线，并采用受支持的扩展名。'), { status: 400 })
+  }
+  const ext = path.extname(name).toLowerCase()
+  const limit = ext === '.glb' || ext === '.gltf' ? maxModelBytes : maxAssetBytes
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > limit) {
+    throw Object.assign(new Error('素材文件为空或超出大小限制。'), { status: 400 })
+  }
+  const privateDir = path.join(root, 'private')
+  const assetsDir = path.join(privateDir, 'assets')
+  await ensureDir(privateDir)
+  await ensureDir(assetsDir)
+  const target = path.join(assetsDir, name)
+  try {
+    await ordinary(target, false, limit)
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw Object.assign(new Error('目标路径不能是目录或符号链接。'), { status: 400 })
+  }
+  const temp = path.join(assetsDir, '.upload-' + process.pid + '-' + Date.now() + '-' + name)
+  await writeFile(temp, buffer)
+  await rename(temp, target)
+  const result = { ok: true, file: name, size: buffer.length, url: '/assets/' + encodeURIComponent(name) }
+  if (ext === '.dxf') {
+    result.dxf = parseDxf(buffer.toString('utf8'))
+  }
+  return result
+}
+
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'style.css']
+  ...['main.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ...['three.module.js', 'three.core.js']
     .map(name => ['/vendor/' + name, 'node_modules/three/build/' + name]),
@@ -147,6 +179,7 @@ const modules = new Map([
 
 export async function createViewer({ root = here, example = false } = {}) {
   let current = await loadProject({ root, example })
+  const uploaded = new Set()
   const html = await readFile(path.join(here, 'index.html'), 'utf8')
   const map = html.match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]
   const hash = createHash('sha256').update(map).digest('base64')
@@ -168,13 +201,28 @@ export async function createViewer({ root = here, example = false } = {}) {
         ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return send(403, 'Forbidden')
     const url = req.url.split('?')[0]
 
+    if (req.method === 'POST' && url === '/api/assets') {
+      if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法上传素材。' }), '.json')
+      const rawName = String(req.headers['x-asset-name'] || '').trim()
+      const ext = path.extname(rawName).toLowerCase()
+      const limit = ext === '.glb' || ext === '.gltf' ? maxModelBytes : maxAssetBytes
+      try {
+        const buffer = await readBuffer(req, limit)
+        const saved = await savePrivateAsset(rawName, buffer, { root })
+        uploaded.add(saved.file)
+        return send(200, JSON.stringify(saved), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || '上传素材失败。' }), '.json')
+      }
+    }
+
     if (req.method === 'PUT' && url === '/api/project') {
       if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法写入本地项目。' }), '.json')
       if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
         return send(415, JSON.stringify({ error: '仅接收 application/json 内容。' }), '.json')
       }
       try {
-        const raw = await readBody(req, maxProjectBytes)
+        const raw = (await readBuffer(req, maxProjectBytes)).toString('utf8')
         let parsed
         try { parsed = JSON.parse(raw) } catch { return send(400, JSON.stringify({ error: 'JSON 格式无效。' }), '.json') }
         current = await savePrivateProject(parsed, { root })
@@ -198,10 +246,17 @@ export async function createViewer({ root = here, example = false } = {}) {
     try {
       let file
       if (modules.has(url)) file = path.join(here, modules.get(url))
-      else if (url.startsWith('/assets/') && current.assets.has(url.slice(8))) {
-        const folder = path.join(root, current.source)
-        await ordinary(folder, true)
-        file = await checkAsset(folder, url.slice(8))
+      else if (url.startsWith('/assets/')) {
+        const name = url.slice(8)
+        if (current.assets.has(name)) {
+          const folder = path.join(root, current.source)
+          await ordinary(folder, true)
+          file = await checkAsset(folder, name)
+        } else if (!example && uploaded.has(name)) {
+          const folder = path.join(root, 'private')
+          await ordinary(folder, true)
+          file = await checkAsset(folder, name)
+        }
       }
       if (file) return send(200, await readFile(file), path.extname(file).toLowerCase())
     } catch { /* No local paths in responses. */ }

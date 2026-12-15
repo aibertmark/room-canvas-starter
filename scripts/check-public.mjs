@@ -14,6 +14,8 @@ const allowed = new Set([
   'package.json',
   'scripts/check-public.mjs',
   'server.mjs',
+  'src/dxf.js',
+  'src/editor.js',
   'src/furnish.js',
   'src/geometry.js',
   'src/main.js',
@@ -22,6 +24,7 @@ const allowed = new Set([
   'src/style.css',
   'src/surfaces.js',
   'src/validate.js',
+  'tests/dxf.test.mjs',
   'tests/server.test.mjs',
   'tests/validate.test.mjs'
 ])

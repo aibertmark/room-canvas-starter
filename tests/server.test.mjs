@@ -217,3 +217,51 @@ test('PUT /api/project 可写入 private 并热更新 GET，示例模式下保�
   const denied = await put(readOnly.port, { ...example, title: '不应写入' })
   assert.equal(denied.status, 405)
 })
+
+
+test('POST /api/assets 支持安全上传平面图与 DXF 自动解析，示例模式拒绝写入', async t => {
+  const root = await workspace(t)
+  await writeProject(root, 'example')
+  await writeProject(root, 'private')
+
+  function upload(port, name, buf) {
+    return new Promise((resolve, reject) => {
+      const req = request({
+        hostname: '127.0.0.1', port, path: '/api/assets', method: 'POST',
+        headers: { 'X-Asset-Name': name, 'Content-Type': 'application/octet-stream' }, agent: false
+      }, res => {
+        const chunks = []
+        res.on('data', c => chunks.push(c))
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }))
+      })
+      req.on('error', reject)
+      req.end(buf)
+    })
+  }
+
+  const normal = await serve(t, root, false)
+  const upImg = await upload(normal.port, 'floorplan_01.png', pixel)
+  assert.equal(upImg.status, 200)
+  assert.equal(upImg.body.file, 'floorplan_01.png')
+  const fetched = await normal.read('/assets/floorplan_01.png')
+  assert.equal(fetched.status, 200)
+  assert.deepEqual(fetched.body, pixel)
+
+  const dxf = Buffer.from([
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'LWPOLYLINE', '8', 'A', '70', '1',
+    '10', '0', '20', '0', '10', '4000', '20', '0', '10', '4000', '20', '3000', '10', '0', '20', '3000',
+    '0', 'ENDSEC', '0', 'EOF'
+  ].join('\n'))
+  const upDxf = await upload(normal.port, 'cad_room.dxf', dxf)
+  assert.equal(upDxf.status, 200)
+  assert.equal(upDxf.body.dxf.rooms.length, 1)
+  assert.equal(upDxf.body.dxf.rooms[0].area, 12)
+
+  const badName = await upload(normal.port, '../evil.png', pixel)
+  assert.equal(badName.status, 400)
+
+  const readOnly = await serve(t, root, true)
+  const denied = await upload(readOnly.port, 'floorplan_02.png', pixel)
+  assert.equal(denied.status, 405)
+})
