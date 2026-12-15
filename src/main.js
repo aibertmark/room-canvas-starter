@@ -467,12 +467,25 @@ function start({ project, source }) {
 
   async function persistProject(payload) {
     try {
-      const res = await fetch('/api/project', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      })
-      const body = await res.json().catch(() => ({}))
+      const sendPut = async data => {
+        const res = await fetch('/api/project', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data)
+        })
+        const body = await res.json().catch(() => ({}))
+        return { res, body }
+      }
+      let { res, body } = await sendPut(payload)
+      let autoSyncedMep = false
+      // 若因拖动/缩短墙体导致旧水电管线越界，自动按最新户型重算水电后完成保存，不阻断用户保存
+      if (!res.ok && res.status === 400 && /routes\[/.test(body.error || '') && payload.rooms?.length) {
+        const rebuilt = generateArchitecturalMep(payload)
+        payload = { ...payload, routes: rebuilt }
+        project.routes = rebuilt
+        autoSyncedMep = true
+        ;({ res, body } = await sendPut(payload))
+      }
       if (!res.ok) throw new Error(body.error || '当前处于只读模式，无法写入本地项目。')
       base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
       document.body.dataset.source = body.source || 'private'
@@ -480,7 +493,10 @@ function start({ project, source }) {
       historyStack.dirty = false
       clearLocalDraft()
       syncHistoryUI()
-      notify('已保存到 private/project.json（自动保留历史备份）。')
+      if (autoSyncedMep) rebuildSceneNow()
+      notify(autoSyncedMep
+        ? '水电管线已随新墙体自动贴合重算，项目已保存到 private/project.json！'
+        : '已保存到 private/project.json（自动保留历史备份）。')
       return true
     } catch (err) {
       notify(err.message || '保存失败，请检查本地项目配置。')

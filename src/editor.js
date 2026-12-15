@@ -1,5 +1,5 @@
 import {
-  EPS, contourBounds, isSimplePolygon, polygonsOverlap, roomArea,
+  EPS, contourBounds, isSimplePolygon, pointInPolygon, polygonsOverlap, roomArea,
   roomContour, roomElevation, roomLevel, roomsVerticallyOverlap, roomWalls, signedArea
 } from './geometry.js'
 import { generateArchitecturalMep } from './mep.js'
@@ -221,9 +221,36 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     project.version = 2
     room.contour = nextContour
     delete room.x; delete room.z; delete room.width; delete room.depth
+    const mepUpdated = syncRoutesWithRooms(project)
     dirty = true
-    notify('已更新角点坐标。')
+    notify(mepUpdated ? '已更新角点坐标，水电管线已自动随新墙体贴合更新。' : '已更新角点坐标。')
     onMutate({ rebuildScene: true })
+  }
+
+  function syncRoutesWithRooms(project) {
+    if (!project.routes?.length || !project.rooms?.length) return false
+    const roomPolys = project.rooms.map(r => ({
+      id: r.id,
+      elev: roomElevation(r),
+      top: roomElevation(r) + r.height,
+      contour: roomContour(r)
+    }))
+    const inRoom = (rp, [x, y, z]) => y >= rp.elev - EPS && y <= rp.top + EPS && pointInPolygon(x, z, rp.contour, EPS)
+    let broken = false
+    for (const rt of project.routes) {
+      const owner = roomPolys.find(r => r.id === rt.room)
+      if (!owner) { broken = true; break }
+      let touchesOwner = false
+      for (const pt of rt.points || []) {
+        if (inRoom(owner, pt)) touchesOwner = true
+        else if (!roomPolys.some(rp => inRoom(rp, pt))) { broken = true; break }
+      }
+      if (!touchesOwner) broken = true
+      if (broken) break
+    }
+    if (!broken) return false
+    project.routes = generateArchitecturalMep(project)
+    return true
   }
 
   function applyRoomContourChange(room, nextContour, okMsg) {
@@ -252,8 +279,9 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     project.version = 2
     room.contour = nextContour.map(([x, z]) => [Number(x.toFixed(3)), Number(z.toFixed(3))])
     delete room.x; delete room.z; delete room.width; delete room.depth
+    const mepUpdated = syncRoutesWithRooms(project)
     dirty = true
-    notify(okMsg)
+    notify(mepUpdated ? okMsg + '（水电管线已自动随新墙体同步贴合）' : okMsg)
     onMutate({ rebuildScene: true })
     return true
   }
@@ -1013,6 +1041,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         const h = Number(hInput.value)
         if (!Number.isFinite(h) || h < 1 || h > 20) { hInput.value = String(activeRoom.height); return }
         activeRoom.height = h
+        syncRoutesWithRooms(project)
         dirty = true
         onMutate({ rebuildScene: true })
       }
@@ -1051,6 +1080,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         }
         project.version = 2
         activeRoom.elevation = ev
+        syncRoutesWithRooms(project)
         dirty = true
         onMutate({ rebuildScene: true })
       }
@@ -1096,6 +1126,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         form.append(btn('删除该房间', () => {
           project.rooms = project.rooms.filter(r => r.id !== activeRoom.id)
           project.routes = project.routes.filter(rt => rt.room !== activeRoom.id)
+          syncRoutesWithRooms(project)
           if (project.items) project.items = project.items.filter(it => it.room !== activeRoom.id)
           if (project.cameras) project.cameras = project.cameras.filter(c => c.room !== activeRoom.id)
           dirty = true
