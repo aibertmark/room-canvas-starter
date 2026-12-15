@@ -423,7 +423,10 @@ function fit(rooms) {
   return { center, size, minY, extent: Math.max(size.length(), 2) }
 }
 
-export function createScene(host, project, { onRoom = () => {}, onError = () => {}, onItemMove = null, onItemKeyAction = null } = {}) {
+export function createScene(host, project, {
+  onRoom = () => {}, onRoomCross = null, onLevelStep = null, onNotice = null, onKeysChange = null,
+  onError = () => {}, onItemMove = null, onItemKeyAction = null
+} = {}) {
   const scene = new THREE.Scene()
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.shadowMap.enabled = true
@@ -543,9 +546,140 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   let movement = null
   let relight = null
   const orbit = { yaw: 0.5, tilt: 0.83, zoom: 1, panX: 0, panZ: 0 }
-  const interior = { yaw: 0, tilt: 0.2, zoom: 1, walkX: 0, walkZ: 0, eyeDelta: 0 }
+  const interior = { yaw: 0, tilt: 0.2, zoom: 1, eyeX: 0, eyeY: 1.5, eyeZ: 0, field: 1.28 }
+  const walkCodes = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'])
   const heldWalk = new Set()
   let lastWalkTime = 0
+  let glide = null
+  const floorHold = { dir: 0, since: 0, cooldownUntil: 0 }
+  const allLevels = [...new Set(rooms.map(r => r.level))].sort((a, b) => a - b)
+  const orderedRooms = [...rooms].sort((a, b) => a.level - b.level || a.bounds.x - b.bounds.x || a.bounds.z - b.bounds.z)
+  const roomContours = new Map(rooms.map(r => [r.data.id, roomContour(r.data)]))
+
+  function roomBaseEye(rm) {
+    const b = rm.bounds
+    return {
+      x: rm.center.x,
+      y: rm.elev + Math.min(1.55, rm.data.height * 0.58),
+      z: b.z + b.depth - Math.min(0.35, b.depth * 0.18)
+    }
+  }
+  function idealField(rm) {
+    const aspect = width / Math.max(1, height)
+    const b = rm.bounds
+    const distance = Math.max(1.2, b.depth * 0.59)
+    return clamp(2 * Math.atan(0.62 * b.width / (aspect * distance)), 1.08, 1.58)
+  }
+  function floorEnvelope(lv) {
+    const list = rooms.filter(r => r.level === lv)
+    const src = list.length ? list : rooms
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    for (const r of src) {
+      if (r.bounds.x < minX) minX = r.bounds.x
+      if (r.bounds.maxX > maxX) maxX = r.bounds.maxX
+      if (r.bounds.z < minZ) minZ = r.bounds.z
+      if (r.bounds.maxZ > maxZ) maxZ = r.bounds.maxZ
+    }
+    return { minX: minX - 0.35, maxX: maxX + 0.35, minZ: minZ - 0.35, maxZ: maxZ + 0.35 }
+  }
+  function findRoomAt(x, z, lv) {
+    const list = rooms.filter(r => r.level === lv)
+    for (const r of list) {
+      const poly = roomContours.get(r.data.id)
+      if (poly && poly.length >= 3 && pointInPolygon(x, z, poly)) return r
+    }
+    for (const r of list) {
+      const b = r.bounds
+      if (x >= b.x - 0.08 && x <= b.maxX + 0.08 && z >= b.z - 0.08 && z <= b.maxZ + 0.08) return r
+    }
+    return null
+  }
+  function startGlideTo(nextRoom, toX, toY, toZ, reason) {
+    const instant = state.reduced
+    active = target = nextRoom
+    travel = 1
+    movement = null
+    if (instant) {
+      interior.eyeX = toX
+      interior.eyeY = toY
+      interior.eyeZ = toZ
+      glide = null
+    } else {
+      glide = {
+        fromX: interior.eyeX, fromY: interior.eyeY, fromZ: interior.eyeZ,
+        toX, toY, toZ, start: performance.now(), duration: 360
+      }
+    }
+    onRoomCross?.(nextRoom.data.id, reason)
+    redraw()
+  }
+  function stepFloor(delta) {
+    if (disposed || !delta) return false
+    if (!active || travel < 0.5) {
+      onLevelStep?.(delta)
+      return true
+    }
+    const idx = allLevels.indexOf(active.level)
+    const nextLv = allLevels[idx + delta]
+    if (nextLv == null) {
+      onNotice?.(delta > 0 ? '已在最高楼层，无法继续上楼。' : '已在最低楼层，无法继续下楼。')
+      return false
+    }
+    let nextRoom = findRoomAt(interior.eyeX, interior.eyeZ, nextLv)
+    if (!nextRoom) {
+      const candidates = rooms.filter(r => r.level === nextLv)
+      nextRoom = candidates.sort((a, b) =>
+        Math.hypot(a.center.x - interior.eyeX, a.center.z - interior.eyeZ) -
+        Math.hypot(b.center.x - interior.eyeX, b.center.z - interior.eyeZ)
+      )[0]
+    }
+    if (!nextRoom) return false
+    const poly = roomContours.get(nextRoom.data.id)
+    const b = nextRoom.bounds
+    let toX = interior.eyeX, toZ = interior.eyeZ
+    const inside = poly && poly.length >= 3 && pointInPolygon(toX, toZ, poly)
+    if (!inside) {
+      toX = clamp(toX, b.x + Math.min(0.45, b.width * 0.25), b.maxX - Math.min(0.45, b.width * 0.25))
+      toZ = clamp(toZ, b.z + Math.min(0.45, b.depth * 0.25), b.maxZ - Math.min(0.45, b.depth * 0.25))
+      if (poly && poly.length >= 3 && !pointInPolygon(toX, toZ, poly)) {
+        toX = nextRoom.center.x
+        toZ = nextRoom.center.z
+      }
+    }
+    const toY = nextRoom.elev + Math.min(1.55, nextRoom.data.height * 0.58)
+    floorHold.cooldownUntil = performance.now() + 700
+    floorHold.dir = 0
+    startGlideTo(nextRoom, toX, toY, toZ, delta > 0 ? 'floor-up' : 'floor-down')
+    return true
+  }
+  function stepRoom(delta) {
+    if (disposed || !delta || !orderedRooms.length) return false
+    if (!active || travel < 0.5) {
+      const preferred = state.level != null ? orderedRooms.find(r => r.level === state.level) : orderedRooms[0]
+      if (preferred) onRoom(preferred.data.id)
+      return true
+    }
+    const idx = orderedRooms.indexOf(active)
+    const nextRoom = orderedRooms[(idx + delta + orderedRooms.length) % orderedRooms.length]
+    if (!nextRoom || nextRoom === active) return false
+    const base = roomBaseEye(nextRoom)
+    startGlideTo(nextRoom, base.x, base.y, base.z, 'step')
+    return true
+  }
+  function setWalkKey(code, pressed) {
+    if (disposed || !walkCodes.has(code)) return
+    if (pressed) {
+      if (!heldWalk.has(code)) {
+        heldWalk.add(code)
+        lastWalkTime = performance.now()
+        onKeysChange?.(heldWalk)
+        redraw()
+      }
+    } else if (heldWalk.delete(code)) {
+      if (!heldWalk.size) { lastWalkTime = 0; floorHold.dir = 0 }
+      onKeysChange?.(heldWalk)
+    }
+  }
   let selectedItemId = null
   const selHelper = new THREE.BoxHelper(new THREE.Object3D(), 0xc15f35)
   selHelper.visible = false
@@ -569,6 +703,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
 
   function aim(next, instant) {
     target = next
+    glide = null
     if (instant) {
       active = next
       travel = next ? 1 : 0
@@ -580,7 +715,10 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
         from: travel, to, start: performance.now(), duration: 850 * Math.abs(travel - to)
       }
     }
-    if (active === next && next) Object.assign(interior, { yaw: 0, tilt: 0.2, zoom: 1, walkX: 0, walkZ: 0, eyeDelta: 0 })
+    if (active === next && next) {
+      const base = roomBaseEye(next)
+      Object.assign(interior, { yaw: 0, tilt: 0.2, zoom: 1, eyeX: base.x, eyeY: base.y, eyeZ: base.z, field: idealField(next) })
+    }
     if (!next) { orbit.panX = 0; orbit.panZ = 0 }
   }
 
@@ -681,19 +819,18 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       const r = active.data
       const b = active.bounds
       const look = new THREE.Quaternion().setFromEuler(new THREE.Euler(-interior.tilt, interior.yaw, 0, 'YXZ'))
-      const distance = b.depth * 0.59
-      const baseEyeX = active.center.x
-      const baseEyeZ = b.z + b.depth - Math.min(0.35, b.depth * 0.18)
-      const baseEyeY = active.elev + Math.min(1.55, r.height * 0.58)
-      const eyeX = clamp(baseEyeX + interior.walkX, b.x + 0.2, b.maxX - 0.2)
-      const eyeZ = clamp(baseEyeZ + interior.walkZ, b.z + 0.2, b.maxZ - 0.2)
-      const eyeY = clamp(baseEyeY + interior.eyeDelta, active.elev + 0.4, active.elev + r.height - 0.22)
-      interior.walkX = eyeX - baseEyeX
-      interior.walkZ = eyeZ - baseEyeZ
-      interior.eyeDelta = eyeY - baseEyeY
-      const eye = new THREE.Vector3(eyeX, eyeY, eyeZ)
+      const distance = Math.max(1.2, b.depth * 0.59)
+      if (!glide) {
+        const env = floorEnvelope(active.level)
+        interior.eyeX = clamp(interior.eyeX, env.minX, env.maxX)
+        interior.eyeZ = clamp(interior.eyeZ, env.minZ, env.maxZ)
+        interior.eyeY = clamp(interior.eyeY, active.elev + 0.35, active.elev + r.height - 0.18)
+      }
+      const eye = new THREE.Vector3(interior.eyeX, interior.eyeY, interior.eyeZ)
       const focus = new THREE.Vector3(0, 0, -distance).applyQuaternion(look).add(eye)
-      const field = clamp(2 * Math.atan(0.62 * b.width / (aspect * distance)), 1.08, 1.67) / interior.zoom
+      const desiredField = idealField(active) / interior.zoom
+      interior.field = travel < 0.98 ? desiredField : lerp(interior.field, desiredField, 0.14)
+      const field = interior.field
       const span = half * Math.pow(distance * Math.tan(field / 2) / half, travel)
       // A dolly zoom joins the parallel projection to the eye-level lens.
       const angle = field * travel
@@ -745,19 +882,50 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       light = value(relight)
       if (light === relight.to) relight = null
     }
-    if (heldWalk.size && !movement) {
+    if (glide) {
+      const t = smoothstep(now, glide.start, glide.start + glide.duration)
+      interior.eyeX = lerp(glide.fromX, glide.toX, t)
+      interior.eyeY = lerp(glide.fromY, glide.toY, t)
+      interior.eyeZ = lerp(glide.fromZ, glide.toZ, t)
+      if (t >= 1) glide = null
+    }
+    if (heldWalk.size && !movement && !glide) {
       const dt = Math.min(0.05, lastWalkTime ? Math.max(0.004, (now - lastWalkTime) / 1000) : 0.016)
       lastWalkTime = now
       if (active && travel > 0.5) {
-        const step = 2.8 * dt
+        const step = 3.0 * dt
         const fwdX = -Math.sin(interior.yaw), fwdZ = -Math.cos(interior.yaw)
         const rightX = Math.cos(interior.yaw), rightZ = -Math.sin(interior.yaw)
-        if (heldWalk.has('KeyW')) { interior.walkX += fwdX * step; interior.walkZ += fwdZ * step }
-        if (heldWalk.has('KeyS')) { interior.walkX -= fwdX * step; interior.walkZ -= fwdZ * step }
-        if (heldWalk.has('KeyD')) { interior.walkX += rightX * step; interior.walkZ += rightZ * step }
-        if (heldWalk.has('KeyA')) { interior.walkX -= rightX * step; interior.walkZ -= rightZ * step }
-        if (heldWalk.has('KeyE')) interior.eyeDelta += 1.1 * dt
-        if (heldWalk.has('KeyQ')) interior.eyeDelta -= 1.1 * dt
+        if (heldWalk.has('KeyW')) { interior.eyeX += fwdX * step; interior.eyeZ += fwdZ * step }
+        if (heldWalk.has('KeyS')) { interior.eyeX -= fwdX * step; interior.eyeZ -= fwdZ * step }
+        if (heldWalk.has('KeyD')) { interior.eyeX += rightX * step; interior.eyeZ += rightZ * step }
+        if (heldWalk.has('KeyA')) { interior.eyeX -= rightX * step; interior.eyeZ -= rightZ * step }
+        const env = floorEnvelope(active.level)
+        interior.eyeX = clamp(interior.eyeX, env.minX, env.maxX)
+        interior.eyeZ = clamp(interior.eyeZ, env.minZ, env.maxZ)
+        const crossed = findRoomAt(interior.eyeX, interior.eyeZ, active.level)
+        if (crossed && crossed !== active) {
+          active = target = crossed
+          interior.eyeY = clamp(interior.eyeY, crossed.elev + 0.35, crossed.elev + crossed.data.height - 0.18)
+          onRoomCross?.(crossed.data.id, 'walk')
+        }
+        const minY = active.elev + 0.35
+        const maxY = active.elev + active.data.height - 0.18
+        if (heldWalk.has('KeyE')) {
+          interior.eyeY = Math.min(maxY, interior.eyeY + 1.25 * dt)
+          if (interior.eyeY >= maxY - 0.02 && now >= floorHold.cooldownUntil) {
+            if (floorHold.dir !== 1) { floorHold.dir = 1; floorHold.since = now }
+            else if (now - floorHold.since > 260) stepFloor(1)
+          }
+        } else if (heldWalk.has('KeyQ')) {
+          interior.eyeY = Math.max(minY, interior.eyeY - 1.25 * dt)
+          if (interior.eyeY <= minY + 0.02 && now >= floorHold.cooldownUntil) {
+            if (floorHold.dir !== -1) { floorHold.dir = -1; floorHold.since = now }
+            else if (now - floorHold.since > 260) stepFloor(-1)
+          }
+        } else {
+          floorHold.dir = 0
+        }
       } else {
         const panStep = Math.max(3.5, extent * 0.25) * dt / orbit.zoom
         const fwdX = -Math.sin(orbit.yaw), fwdZ = -Math.cos(orbit.yaw)
@@ -783,7 +951,8 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       const visibleFloor = active ? true : (state.level == null || room.level <= state.level)
       room.root.visible = visibleFloor
       const isLowerStory = !active && room.level < topLevel
-      room.section(room === active ? travel : 0, isLowerStory)
+      // 进入室内漫游时同步升起所有房间的墙体与天花，穿门/跨区漫游无割裂感
+      room.section(active ? travel : 0, isLowerStory)
       let hidden = !visibleFloor || !!active || Boolean(state.route) || room.level !== topLevel
       if (!hidden) {
         const pos = room.center.clone().project(camera)
@@ -795,7 +964,8 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       room.marker.style.display = hidden ? 'none' : ''
     }
     renderer.render(scene, camera)
-    if (blending || movement || relight || heldWalk.size) redraw()
+    const fieldSettling = Boolean(active && travel >= 0.98 && Math.abs(interior.field - idealField(active) / interior.zoom) > 0.002)
+    if (blending || movement || relight || glide || heldWalk.size || fieldSettling) redraw()
   }
 
   function tick(now) {
@@ -939,21 +1109,36 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1
     zoom(Math.exp(-clamp(e.deltaY * scale, -170, 170) * 0.0016))
   })
-  const walkCodes = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'])
   listen(window, 'keydown', e => {
     if (host.hidden || e.altKey || e.ctrlKey || e.metaKey) return
     const tag = document.activeElement?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return
     if (document.querySelector('dialog[open]')) return
     const code = e.code
-    // 使用 e.code 保证 macOS 中文输入法状态下按 WASD / QE / R 依然丝滑响应，且无需先点画布聚焦
+    // 使用 e.code 保证 macOS 中文输入法状态下按 WASD / QE / FC / [] / R 依然丝滑响应，且无需先点画布聚焦
     if (walkCodes.has(code)) {
       e.preventDefault()
-      if (!heldWalk.has(code)) {
-        heldWalk.add(code)
-        lastWalkTime = performance.now()
-        redraw()
-      }
+      setWalkKey(code, true)
+      return
+    }
+    if (code === 'KeyF' || code === 'PageUp') {
+      e.preventDefault()
+      if (!e.repeat) stepFloor(1)
+      return
+    }
+    if (code === 'KeyC' || code === 'PageDown') {
+      e.preventDefault()
+      if (!e.repeat) stepFloor(-1)
+      return
+    }
+    if (code === 'BracketLeft') {
+      e.preventDefault()
+      if (!e.repeat) stepRoom(-1)
+      return
+    }
+    if (code === 'BracketRight') {
+      e.preventDefault()
+      if (!e.repeat) stepRoom(1)
       return
     }
     if (movement) return
@@ -974,11 +1159,13 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     }
   })
   listen(window, 'keyup', e => {
-    if (heldWalk.delete(e.code) && !heldWalk.size) lastWalkTime = 0
+    setWalkKey(e.code, false)
   })
   listen(window, 'blur', () => {
     heldWalk.clear()
     lastWalkTime = 0
+    floorHold.dir = 0
+    onKeysChange?.(heldWalk)
   })
   listen(canvas, 'webglcontextlost', e => {
     e.preventDefault()
@@ -1068,13 +1255,11 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     active = target = hostRoom
     travel = 1
     movement = null
-    const b = hostRoom.bounds
-    const baseEyeX = hostRoom.center.x
-    const baseEyeZ = b.z + b.depth - Math.min(0.23, b.depth * 0.18)
-    const baseEyeY = hostRoom.elev + Math.min(1.55, hostRoom.data.height * 0.58)
-    interior.walkX = px - baseEyeX
-    interior.walkZ = pz - baseEyeZ
-    interior.eyeDelta = py - baseEyeY
+    glide = null
+    interior.eyeX = px
+    interior.eyeY = py
+    interior.eyeZ = pz
+    interior.field = idealField(hostRoom)
     const dx = tx - px, dy = ty - py, dz = tz - pz
     interior.yaw = Math.atan2(-dx, -dz)
     interior.tilt = clamp(Math.atan2(-dy, Math.max(0.05, Math.hypot(dx, dz))), -0.62, 0.65)
@@ -1083,5 +1268,5 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     return hostRoom.data.id
   }
 
-  return { update, registerMaterial, updateItemTransform, captureCamera, jumpToCamera, snapshot, dispose }
+  return { update, registerMaterial, updateItemTransform, captureCamera, jumpToCamera, setWalkKey, stepFloor, stepRoom, snapshot, dispose }
 }

@@ -53,6 +53,31 @@
         </div>
         <div id="view"></div>
         <div id="plan" hidden></div>
+        <div id="walk-hud" class="walk-hud" hidden aria-label="3D 漫游与跨层步进按键">
+          <div class="walk-hud-head">
+            <span id="walk-hud-loc" class="walk-hud-loc">全屋鸟瞰</span>
+            <button type="button" id="walk-hud-hide" class="walk-hud-close" title="隐藏按键面板">隐藏 ×</button>
+          </div>
+          <div class="walk-keys">
+            <button type="button" class="wkey" data-wkey="KeyQ" title="降低视高（触底续按自动下楼）/ 鸟瞰缩小"><kbd>Q</kbd><span data-lbl-in="降高" data-lbl-out="缩小">降高</span></button>
+            <button type="button" class="wkey" data-wkey="KeyW" title="向前步进（可直穿门洞跨区域）/ 鸟瞰上移"><kbd>W</kbd><span data-lbl-in="前进" data-lbl-out="上移">前进</span></button>
+            <button type="button" class="wkey" data-wkey="KeyE" title="升高视高（触顶续按自动上楼）/ 鸟瞰放大"><kbd>E</kbd><span data-lbl-in="升高" data-lbl-out="放大">升高</span></button>
+            <button type="button" class="wkey" data-wkey="KeyA" title="向左步进"><kbd>A</kbd><span data-lbl-in="左移" data-lbl-out="左移">左移</span></button>
+            <button type="button" class="wkey" data-wkey="KeyS" title="向后步进"><kbd>S</kbd><span data-lbl-in="后退" data-lbl-out="下移">后退</span></button>
+            <button type="button" class="wkey" data-wkey="KeyD" title="向右步进"><kbd>D</kbd><span data-lbl-in="右移" data-lbl-out="右移">右移</span></button>
+          </div>
+          <div class="walk-steps">
+            <button type="button" class="wstep" id="walk-floor-up" title="步进到上一楼层 (F / PageUp)"><kbd>F</kbd><span>▲ 上一层</span></button>
+            <button type="button" class="wstep" id="walk-floor-down" title="步进到下一楼层 (C / PageDown)"><kbd>C</kbd><span>▼ 下一层</span></button>
+            <button type="button" class="wstep" id="walk-room-prev" title="步进到上一区域 ([)"><kbd>[</kbd><span>◀ 上区域</span></button>
+            <button type="button" class="wstep" id="walk-room-next" title="步进到下一区域 (])"><kbd>]</kbd><span>▶ 下区域</span></button>
+          </div>
+          <div class="walk-hud-foot">
+            <button type="button" class="wstep walk-enter-btn" id="walk-enter-toggle">🚶 进入房间漫游</button>
+            <small id="walk-hud-tip">拖动环视 · 步入邻区自动切换 · Esc 返回</small>
+          </div>
+        </div>
+        <button type="button" id="walk-hud-show" class="walk-hud-pill" hidden title="显示 3D 漫游与跨层按键指引">⌨ 漫游按键</button>
         <p id="status" role="status">正在加载空间…</p>
       </div>
       <aside aria-label="查看工具" inert>
@@ -133,8 +158,10 @@
       <div class="history-row"><strong>Ctrl / Cmd + Z</strong><small>全局撤销（最多 40 步）</small></div>
       <div class="history-row"><strong>Ctrl / Cmd + Shift + Z</strong><small>重做操作</small></div>
       <div class="history-row"><strong>Ctrl / Cmd + S</strong><small>一键保存到本地项目</small></div>
-      <div class="history-row"><strong>W / A / S / D</strong><small>3D 房间内自由漫游走动</small></div>
-      <div class="history-row"><strong>Q / E</strong><small>3D 漫游时降低 / 升高视点高度</small></div>
+      <div class="history-row"><strong>W / A / S / D</strong><small>3D 自由漫游走动（可无缝跨房间/区域）或鸟瞰平移</small></div>
+      <div class="history-row"><strong>Q / E</strong><small>降低 / 升高视高（触顶/触底按住可自动上/下楼）</small></div>
+      <div class="history-row"><strong>F / C（或 PageUp / PageDown）</strong><small>一键跨楼层步进（B1 ↔ 1F ↔ 2F ↔ 3F）</small></div>
+      <div class="history-row"><strong>[ / ]</strong><small>平滑步进切换到上一 / 下一房间区域</small></div>
       <div class="history-row"><strong>R / Delete</strong><small>3D 选中家具旋转 90° / 删除</small></div>
       <div class="history-row"><strong>2D 滚轮 / 拖空白 / 测距</strong><small>2D 平面无级缩放、平移与两点量距</small></div>
       <div class="history-row"><strong>Esc / ?</strong><small>返回全屋或收起工具 / 打开本速查</small></div>

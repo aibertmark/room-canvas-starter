@@ -739,7 +739,7 @@ export async function createViewer({ root = here, example = false } = {}) {
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'Read only')
-    if (url === '/') return send(200, html, '.html')
+    if (url === '/') return send(200, await readFile(path.join(here, 'index.html')), '.html')
     if (url === '/api/project') {
       try {
         current = await loadProject({ root, example })

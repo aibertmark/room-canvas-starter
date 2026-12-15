@@ -144,6 +144,49 @@ function start({ project, source }) {
     furnSource: ''
   }
 
+  const WALK_HUD_KEY = 'room_canvas_walk_hud_hidden_v1'
+  let walkHudHidden = false
+  try { walkHudHidden = localStorage.getItem(WALK_HUD_KEY) === '1' } catch { /* ignore */ }
+
+  function syncWalkHud() {
+    const hud = $('#walk-hud')
+    const pill = $('#walk-hud-show')
+    if (!hud || !pill) return
+    const planar = mode === 'plan'
+    if (planar) {
+      hud.hidden = true
+      pill.hidden = true
+      return
+    }
+    hud.hidden = walkHudHidden
+    pill.hidden = !walkHudHidden
+    const curRoom = room ? getRoom(room) : null
+    const loc = $('#walk-hud-loc')
+    if (loc) {
+      if (curRoom) {
+        const lvTag = formatLevel(roomLevel(curRoom))
+        loc.textContent = curRoom.name.startsWith(lvTag) ? curRoom.name : `${lvTag} · ${curRoom.name}`
+      } else {
+        loc.textContent = `全屋鸟瞰 · ${level == null ? '全部楼层' : formatLevel(level)}`
+      }
+    }
+    for (const span of all('.wkey span[data-lbl-in]')) {
+      span.textContent = curRoom ? span.dataset.lblIn : span.dataset.lblOut
+    }
+    const enterBtn = $('#walk-enter-toggle')
+    if (enterBtn) enterBtn.textContent = curRoom ? '🏠 退出漫游回全屋 (Esc)' : '🚶 进入房间第一人称漫游'
+    const tip = $('#walk-hud-tip')
+    if (tip) {
+      tip.textContent = curRoom
+        ? '拖动环视 · 步入邻区自动切换 · F/C 跨层'
+        : '点房间或上方按钮进室内 · 拖动旋转'
+    }
+    const levels = distinctLevels()
+    const upBtn = $('#walk-floor-up'), dnBtn = $('#walk-floor-down')
+    if (upBtn) upBtn.disabled = levels.length <= 1
+    if (dnBtn) dnBtn.disabled = levels.length <= 1
+  }
+
   function distinctLevels() {
     return [...new Set(project.rooms.map(roomLevel))].sort((a, b) => a - b)
   }
@@ -2560,6 +2603,7 @@ function start({ project, source }) {
     $('#rooms').value = room || ''
     $('#view').hidden = planar
     $('#plan').hidden = !planar
+    syncWalkHud()
     $('#time').hidden = mode !== 'real'
     $('#schemes').hidden = mode !== 'real'
     $('#snapshot').disabled = planar
@@ -2581,8 +2625,8 @@ function start({ project, source }) {
     $('#hint').textContent = tool === 'edit' ? '编辑模式：点选/拖角点 · 校准底图 · 画房间加门窗' :
       tool === 'furniture' && planar ? '2D 家具布置：按住家具拖移 · 滚轮缩放画布 · 右侧调 W/D/H 与旋转' :
       tool === 'furniture' ? '3D 家具布置：按住家具拖移 · R 键旋转 90° · Delete 删除 · WASD 走动' :
-      planar ? '点房间查看尺寸和图纸 · 滚轮缩放 · 拖动空白平移' : room ? 'WASD 自由漫游走动 · Q/E 调视高 · 拖动环视 · 滚轮变焦 · Esc 返回' :
-      route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · WASD 平移 · Q/E 缩放 · 拖动旋转 · 滚轮缩放'
+      planar ? '点房间查看尺寸和图纸 · 滚轮缩放 · 拖动空白平移' : room ? 'WASD 跨区漫游 · Q/E 调视高 · F/C 跨楼层 · [/] 切区域 · Esc 返回' :
+      route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · WASD 平移 · Q/E 缩放 · F/C 切楼层 · 拖动旋转'
     $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
       tool === 'calibrate' ? '测绘尺寸联动校正' :
       tool === 'cad' ? 'CAD 施工图中心（含水电）' :
@@ -2613,6 +2657,43 @@ function start({ project, source }) {
       try {
         scene = createScene($('#view'), project, {
           onRoom: enter,
+          onRoomCross: (newRoomId, reason) => {
+            const rm = getRoom(newRoomId)
+            if (!rm) return
+            room = newRoomId
+            const lv = roomLevel(rm)
+            if (level != null && level !== lv) {
+              level = lv
+              $('#levels').value = String(lv)
+            }
+            $('#rooms').value = newRoomId
+            $('#title').textContent = rm.name
+            $('#source').textContent = '返回全屋 · Esc'
+            $('#back').hidden = false
+            syncWalkHud()
+            const tag = formatLevel(lv)
+            if (reason === 'floor-up') notify(`▲ 已步进上楼至：${tag} · ${rm.name}`)
+            else if (reason === 'floor-down') notify(`▼ 已步进下楼至：${tag} · ${rm.name}`)
+            else if (reason === 'walk') notify(`已步入邻近区域：${tag} · ${rm.name}`)
+            else notify(`已切换至：${tag} · ${rm.name}`)
+            if (tool === 'finish' || tool === 'sheet') render()
+          },
+          onLevelStep: delta => {
+            const levels = distinctLevels()
+            if (levels.length <= 1) return notify('当前项目只有 1 个楼层。')
+            const seq = [...levels, null]
+            const idx = seq.indexOf(level)
+            const nextIdx = (idx + delta + seq.length) % seq.length
+            level = seq[nextIdx]
+            $('#levels').value = level == null ? '' : String(level)
+            if (room && level != null && roomLevel(getRoom(room)) !== level) room = null
+            notify(`已切换楼层视图：${level == null ? '全部楼层' : formatLevel(level)}`)
+            render()
+          },
+          onNotice: msg => notify(msg),
+          onKeysChange: held => {
+            for (const b of all('.wkey')) b.classList.toggle('active', held.has(b.dataset.wkey))
+          },
           onError: notify,
           onItemMove: (id, x, z) => {
             const it = (project.items || []).find(i => i.id === id)
@@ -2676,6 +2757,38 @@ function start({ project, source }) {
   $('#keys-close').onclick = () => $('#keys-dialog').close()
   for (const b of all('[data-guide]')) b.onclick = () => show(b.dataset.guide)
   $('#guide-hide').onclick = () => { $('#guide-bar').hidden = true }
+  $('#walk-hud-hide').onclick = () => {
+    walkHudHidden = true
+    try { localStorage.setItem(WALK_HUD_KEY, '1') } catch { /* ignore */ }
+    syncWalkHud()
+  }
+  $('#walk-hud-show').onclick = () => {
+    walkHudHidden = false
+    try { localStorage.setItem(WALK_HUD_KEY, '0') } catch { /* ignore */ }
+    syncWalkHud()
+  }
+  for (const b of all('.wkey')) {
+    const code = b.dataset.wkey
+    const stopKey = () => scene?.setWalkKey(code, false)
+    b.addEventListener('pointerdown', e => {
+      e.preventDefault()
+      b.setPointerCapture?.(e.pointerId)
+      scene?.setWalkKey(code, true)
+    })
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'pointerleave']) {
+      b.addEventListener(ev, stopKey)
+    }
+  }
+  $('#walk-floor-up').onclick = e => { scene?.stepFloor(1); e.currentTarget.blur() }
+  $('#walk-floor-down').onclick = e => { scene?.stepFloor(-1); e.currentTarget.blur() }
+  $('#walk-room-prev').onclick = e => { scene?.stepRoom(-1); e.currentTarget.blur() }
+  $('#walk-room-next').onclick = e => { scene?.stepRoom(1); e.currentTarget.blur() }
+  $('#walk-enter-toggle').onclick = e => {
+    e.currentTarget.blur()
+    if (room) return home()
+    const preferred = level != null ? project.rooms.find(r => roomLevel(r) === level) : project.rooms[0]
+    if (preferred) enter(preferred.id)
+  }
   $('#reduce').onclick = () => { reduced = !reduced; render() }
   for (const b of all('[data-mode]')) b.onclick = () => switchMode(b.dataset.mode)
   for (const b of all('[data-light]')) b.onclick = () => { lighting = b.dataset.light; render() }
