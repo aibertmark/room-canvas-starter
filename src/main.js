@@ -2582,7 +2582,7 @@ function start({ project, source }) {
       tool === 'furniture' && planar ? '2D 家具布置：按住家具拖移 · 滚轮缩放画布 · 右侧调 W/D/H 与旋转' :
       tool === 'furniture' ? '3D 家具布置：按住家具拖移 · R 键旋转 90° · Delete 删除 · WASD 走动' :
       planar ? '点房间查看尺寸和图纸 · 滚轮缩放 · 拖动空白平移' : room ? 'WASD 自由漫游走动 · Q/E 调视高 · 拖动环视 · 滚轮变焦 · Esc 返回' :
-      route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · 拖动旋转 · 滚轮缩放'
+      route ? '拖动查看走向 · Esc 收起线路' : '点房间进入 · WASD 平移 · Q/E 缩放 · 拖动旋转 · 滚轮缩放'
     $('#heading').textContent = tool === 'edit' ? '平面图与户型编辑' :
       tool === 'calibrate' ? '测绘尺寸联动校正' :
       tool === 'cad' ? 'CAD 施工图中心（含水电）' :
@@ -2648,9 +2648,13 @@ function start({ project, source }) {
   $('#levels').onchange = e => {
     level = e.target.value === '' ? null : Number(e.target.value)
     if (room && level != null && roomLevel(getRoom(room)) !== level) room = null
+    e.target.blur()
     render()
   }
-  $('#rooms').onchange = e => enter(e.target.value)
+  $('#rooms').onchange = e => {
+    enter(e.target.value)
+    e.target.blur()
+  }
   $('#back').onclick = home
   $('#edit').onclick = () => show('edit')
   $('#calibrate').onclick = () => show('calibrate')

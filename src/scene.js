@@ -542,8 +542,10 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   let light = 1
   let movement = null
   let relight = null
-  const orbit = { yaw: 0.5, tilt: 0.83, zoom: 1 }
+  const orbit = { yaw: 0.5, tilt: 0.83, zoom: 1, panX: 0, panZ: 0 }
   const interior = { yaw: 0, tilt: 0.2, zoom: 1, walkX: 0, walkZ: 0, eyeDelta: 0 }
+  const heldWalk = new Set()
+  let lastWalkTime = 0
   let selectedItemId = null
   const selHelper = new THREE.BoxHelper(new THREE.Object3D(), 0xc15f35)
   selHelper.visible = false
@@ -579,6 +581,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       }
     }
     if (active === next && next) Object.assign(interior, { yaw: 0, tilt: 0.2, zoom: 1, walkX: 0, walkZ: 0, eyeDelta: 0 })
+    if (!next) { orbit.panX = 0; orbit.panZ = 0 }
   }
 
   function update(patch) {
@@ -667,20 +670,27 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     const depth = (size.x * s + size.z * c) * Math.sin(orbit.tilt) + Math.min(size.y, 1.8) * Math.cos(orbit.tilt)
     const half = Math.max(across, depth) * 0.59 / orbit.zoom
     const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(-orbit.tilt, orbit.yaw, 0, 'YXZ'))
+    const panTarget = new THREE.Vector3(center.x + orbit.panX, center.y, center.z + orbit.panZ)
     if (!active || travel < 0.002) {
       camera = ortho
       Object.assign(camera, { left: -half * aspect, right: half * aspect, top: half, bottom: -half, near: 0.01, far: extent * 5 })
       camera.quaternion.copy(rotation)
-      camera.position.set(0, 0, extent * 2).applyQuaternion(rotation).add(center)
+      camera.position.set(0, 0, extent * 2).applyQuaternion(rotation).add(panTarget)
     } else {
       camera = lens
       const r = active.data
       const b = active.bounds
       const look = new THREE.Quaternion().setFromEuler(new THREE.Euler(-interior.tilt, interior.yaw, 0, 'YXZ'))
       const distance = b.depth * 0.59
-      const eyeX = clamp(active.center.x + interior.walkX, b.x + 0.22, b.maxX - 0.22)
-      const eyeZ = clamp(b.z + b.depth - Math.min(0.23, b.depth * 0.18) + interior.walkZ, b.z + 0.22, b.maxZ - 0.22)
-      const eyeY = clamp(active.elev + Math.min(1.55, r.height * 0.58) + interior.eyeDelta, active.elev + 0.4, active.elev + r.height - 0.25)
+      const baseEyeX = active.center.x
+      const baseEyeZ = b.z + b.depth - Math.min(0.35, b.depth * 0.18)
+      const baseEyeY = active.elev + Math.min(1.55, r.height * 0.58)
+      const eyeX = clamp(baseEyeX + interior.walkX, b.x + 0.2, b.maxX - 0.2)
+      const eyeZ = clamp(baseEyeZ + interior.walkZ, b.z + 0.2, b.maxZ - 0.2)
+      const eyeY = clamp(baseEyeY + interior.eyeDelta, active.elev + 0.4, active.elev + r.height - 0.22)
+      interior.walkX = eyeX - baseEyeX
+      interior.walkZ = eyeZ - baseEyeZ
+      interior.eyeDelta = eyeY - baseEyeY
       const eye = new THREE.Vector3(eyeX, eyeY, eyeZ)
       const focus = new THREE.Vector3(0, 0, -distance).applyQuaternion(look).add(eye)
       const field = clamp(2 * Math.atan(0.62 * b.width / (aspect * distance)), 1.08, 1.67) / interior.zoom
@@ -690,7 +700,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       const range = span / Math.tan(angle / 2)
       camera.quaternion.slerpQuaternions(rotation, look, travel)
       camera.position.set(0, 0, range).applyQuaternion(camera.quaternion)
-      camera.position.add(center.clone().lerp(focus, smoothstep(travel, 0, 0.88)))
+      camera.position.add(panTarget.clone().lerp(focus, smoothstep(travel, 0, 0.88)))
       camera.fov = THREE.MathUtils.radToDeg(angle)
       camera.aspect = aspect
       camera.near = Math.max(0.022, range - extent * 2)
@@ -735,6 +745,36 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       light = value(relight)
       if (light === relight.to) relight = null
     }
+    if (heldWalk.size && !movement) {
+      const dt = Math.min(0.05, lastWalkTime ? Math.max(0.004, (now - lastWalkTime) / 1000) : 0.016)
+      lastWalkTime = now
+      if (active && travel > 0.5) {
+        const step = 2.8 * dt
+        const fwdX = -Math.sin(interior.yaw), fwdZ = -Math.cos(interior.yaw)
+        const rightX = Math.cos(interior.yaw), rightZ = -Math.sin(interior.yaw)
+        if (heldWalk.has('KeyW')) { interior.walkX += fwdX * step; interior.walkZ += fwdZ * step }
+        if (heldWalk.has('KeyS')) { interior.walkX -= fwdX * step; interior.walkZ -= fwdZ * step }
+        if (heldWalk.has('KeyD')) { interior.walkX += rightX * step; interior.walkZ += rightZ * step }
+        if (heldWalk.has('KeyA')) { interior.walkX -= rightX * step; interior.walkZ -= rightZ * step }
+        if (heldWalk.has('KeyE')) interior.eyeDelta += 1.1 * dt
+        if (heldWalk.has('KeyQ')) interior.eyeDelta -= 1.1 * dt
+      } else {
+        const panStep = Math.max(3.5, extent * 0.25) * dt / orbit.zoom
+        const fwdX = -Math.sin(orbit.yaw), fwdZ = -Math.cos(orbit.yaw)
+        const rightX = Math.cos(orbit.yaw), rightZ = -Math.sin(orbit.yaw)
+        if (heldWalk.has('KeyW')) { orbit.panX += fwdX * panStep; orbit.panZ += fwdZ * panStep }
+        if (heldWalk.has('KeyS')) { orbit.panX -= fwdX * panStep; orbit.panZ -= fwdZ * panStep }
+        if (heldWalk.has('KeyD')) { orbit.panX += rightX * panStep; orbit.panZ += rightZ * panStep }
+        if (heldWalk.has('KeyA')) { orbit.panX -= rightX * panStep; orbit.panZ -= rightZ * panStep }
+        if (heldWalk.has('KeyE')) zoom(1 + 0.9 * dt)
+        if (heldWalk.has('KeyQ')) zoom(1 / (1 + 0.9 * dt))
+        const maxPan = extent * 0.75
+        orbit.panX = clamp(orbit.panX, -maxPan, maxPan)
+        orbit.panZ = clamp(orbit.panZ, -maxPan, maxPan)
+      }
+    } else {
+      lastWalkTime = 0
+    }
     const blending = surfaces.advance(now, state.reduced)
     placeCamera()
     illuminate()
@@ -755,7 +795,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       room.marker.style.display = hidden ? 'none' : ''
     }
     renderer.render(scene, camera)
-    if (blending || movement || relight) redraw()
+    if (blending || movement || relight || heldWalk.size) redraw()
   }
 
   function tick(now) {
@@ -899,28 +939,30 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1
     zoom(Math.exp(-clamp(e.deltaY * scale, -170, 170) * 0.0016))
   })
-  listen(canvas, 'keydown', e => {
-    if (movement || e.altKey || e.ctrlKey || e.metaKey) return
-    const k = e.key.toLowerCase()
-    if (active && travel > 0.5 && ['w', 'a', 's', 'd', 'q', 'e'].includes(k)) {
+  const walkCodes = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'])
+  listen(window, 'keydown', e => {
+    if (host.hidden || e.altKey || e.ctrlKey || e.metaKey) return
+    const tag = document.activeElement?.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return
+    if (document.querySelector('dialog[open]')) return
+    const code = e.code
+    // 使用 e.code 保证 macOS 中文输入法状态下按 WASD / QE / R 依然丝滑响应，且无需先点画布聚焦
+    if (walkCodes.has(code)) {
       e.preventDefault()
-      const step = 0.35
-      const fwdX = -Math.sin(interior.yaw), fwdZ = -Math.cos(interior.yaw)
-      const rightX = Math.cos(interior.yaw), rightZ = -Math.sin(interior.yaw)
-      if (k === 'w') { interior.walkX += fwdX * step; interior.walkZ += fwdZ * step }
-      if (k === 's') { interior.walkX -= fwdX * step; interior.walkZ -= fwdZ * step }
-      if (k === 'd') { interior.walkX += rightX * step; interior.walkZ += rightZ * step }
-      if (k === 'a') { interior.walkX -= rightX * step; interior.walkZ -= rightZ * step }
-      if (k === 'e') interior.eyeDelta = clamp(interior.eyeDelta + 0.12, -0.8, 0.8)
-      if (k === 'q') interior.eyeDelta = clamp(interior.eyeDelta - 0.12, -0.8, 0.8)
-      redraw()
+      if (!heldWalk.has(code)) {
+        heldWalk.add(code)
+        lastWalkTime = performance.now()
+        redraw()
+      }
       return
     }
-    if (state.dragItems && selectedItemId && (k === 'r' || e.key === 'Delete' || e.key === 'Backspace')) {
+    if (movement) return
+    if (state.dragItems && selectedItemId && (code === 'KeyR' || e.key === 'Delete' || e.key === 'Backspace')) {
       e.preventDefault()
-      onItemKeyAction?.(selectedItemId, k === 'r' ? 'rotate' : 'delete')
+      onItemKeyAction?.(selectedItemId, code === 'KeyR' ? 'rotate' : 'delete')
       return
     }
+    if (document.activeElement !== canvas) return
     const keys = {
       ArrowLeft: () => rotate(-0.09, 0), ArrowRight: () => rotate(0.09, 0),
       ArrowUp: () => rotate(0, -0.07), ArrowDown: () => rotate(0, 0.07),
@@ -930,6 +972,13 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       e.preventDefault()
       keys[e.key]()
     }
+  })
+  listen(window, 'keyup', e => {
+    if (heldWalk.delete(e.code) && !heldWalk.size) lastWalkTime = 0
+  })
+  listen(window, 'blur', () => {
+    heldWalk.clear()
+    lastWalkTime = 0
   })
   listen(canvas, 'webglcontextlost', e => {
     e.preventDefault()
