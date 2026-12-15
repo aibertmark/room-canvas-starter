@@ -464,6 +464,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const roomsLayer = add(svg, 'g')
   const dimsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const openingsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
+  const customWallsLayer = add(svg, 'g', { class: 'plan-custom-walls' })
   const furnitureLayer = add(svg, 'g', { class: 'plan-furniture' })
   const mepLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const cameraLayer = add(svg, 'g', { class: 'plan-cameras', 'pointer-events': 'none' })
@@ -551,6 +552,45 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     ]
   }
 
+  function renderCustomWalls() {
+    customWallsLayer.replaceChildren()
+    const list = (project.walls || []).filter(w => level == null || (Number.isInteger(w.level) ? w.level : 1) === level)
+    const canPick = Boolean(edit && edit.mode === 'select')
+    for (const cw of list) {
+      const [ax, ay] = toScreen(cw.a[0], cw.a[1])
+      const [bx, by] = toScreen(cw.b[0], cw.b[1])
+      const len = Math.hypot(cw.b[0] - cw.a[0], cw.b[1] - cw.a[1])
+      const isSel = edit?.selectedCustomWallId === cw.id
+      const isGlass = cw.material === 'glass'
+      const thickPx = Math.max(4, (cw.thickness || 0.12) * view.scale)
+      const g = add(customWallsLayer, 'g', { 'data-custom-wall': cw.id, cursor: canPick ? 'pointer' : 'default' })
+      add(g, 'title', {}, `${cw.name || '隔墙'} · 长 ${len.toFixed(2)}m · 高 ${(cw.height || 2.8).toFixed(2)}m`)
+      add(g, 'line', {
+        x1: ax, y1: ay, x2: bx, y2: by,
+        stroke: isSel ? highlight : (isGlass ? '#3588b8' : '#26342f'),
+        'stroke-width': isGlass ? Math.max(3, thickPx * 0.6) : thickPx,
+        'stroke-linecap': 'square',
+        'stroke-dasharray': isGlass ? '6 3' : ''
+      })
+      if (canPick) {
+        const hitLine = add(g, 'line', {
+          x1: ax, y1: ay, x2: bx, y2: by,
+          stroke: 'transparent', 'stroke-width': Math.max(16, thickPx + 8)
+        })
+        hitLine.addEventListener('click', e => {
+          e.stopPropagation()
+          edit.onSelectCustomWall?.(cw.id)
+        })
+      }
+      const mx = (ax + bx) / 2, my = (ay + by) / 2
+      add(g, 'text', {
+        x: mx, y: my - Math.max(10, thickPx / 2 + 7),
+        fill: isSel ? highlight : '#354840',
+        'font-size': 11, 'font-weight': 700, 'pointer-events': 'none'
+      }, `${len.toFixed(2)}m`)
+    }
+  }
+
   function renderOverlay() {
     overlayLayer.replaceChildren()
     hoverLayer.replaceChildren()
@@ -579,7 +619,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
       })
     }
 
-    // 2. 正在绘制的多边形草稿
+    // 2. 正在绘制的多边形草稿 或 新隔墙起点
     if (edit.mode === 'draw' && edit.draftPoints?.length) {
       const pts = edit.draftPoints.map(([wx, wz]) => toScreen(wx, wz))
       add(overlayLayer, 'polyline', {
@@ -593,11 +633,195 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
         })
       })
     }
+    if (edit.mode === 'wall' && edit.wallStart) {
+      const [sx, sy] = toScreen(edit.wallStart[0], edit.wallStart[1])
+      add(overlayLayer, 'circle', { cx: sx, cy: sy, r: 6.5, fill: highlight, stroke: 'white', 'stroke-width': 2 })
+      add(overlayLayer, 'text', { x: sx, y: sy - 14, fill: highlight, 'font-size': 12, 'font-weight': 700 }, '起点 A')
+    }
 
-    // 3. 选中房间的可拖拽角点手柄
+    // 3. 选择模式下：所有门窗可直接点击选中修改（点哪个物件改哪个物件）
+    if (edit.mode === 'select' && edit.onSelectOpening) {
+      for (const room of rooms) {
+        const wallsList = roomWalls(room)
+        for (const o of room.openings || []) {
+          const w = wallsList[o.wall]
+          if (!w) continue
+          const [ux, uz] = w.dir
+          const ax = w.a[0] + ux * o.offset, az = w.a[1] + uz * o.offset
+          const bx = w.a[0] + ux * (o.offset + o.width), bz = w.a[1] + uz * (o.offset + o.width)
+          const [p1x, p1y] = toScreen(ax, az)
+          const [p2x, p2y] = toScreen(bx, bz)
+          const isSelOp = edit.selectedOpening?.roomId === room.id && edit.selectedOpening?.openingId === o.id
+          if (isSelOp) {
+            add(overlayLayer, 'line', {
+              x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+              stroke: highlight, 'stroke-width': 7, 'stroke-linecap': 'round', opacity: 0.72, 'pointer-events': 'none'
+            })
+            add(overlayLayer, 'text', {
+              x: (p1x + p2x) / 2, y: (p1y + p2y) / 2 - 14,
+              fill: highlight, 'font-size': 11.5, 'font-weight': 700, 'pointer-events': 'none'
+            }, `${o.kind === 'door' ? '门' : o.kind === 'window' ? '窗' : '门洞'} ${o.width}×${o.height}m`)
+          }
+          const hit = add(overlayLayer, 'line', {
+            x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+            stroke: 'transparent', 'stroke-width': 16, cursor: 'pointer', class: 'plan-opening-hit'
+          })
+          add(hit, 'title', {}, `点击编辑${o.kind === 'door' ? '门' : o.kind === 'window' ? '窗' : '门洞'}（${o.width}×${o.height}m）`)
+          hit.addEventListener('click', e => {
+            e.stopPropagation()
+            edit.onSelectOpening(room.id, o.id)
+          })
+        }
+      }
+    }
+
+    // 4. 选中自定义隔墙的 A / 中点 / B 三手柄（拖端点拉长缩短，拖中点整墙平移）
+    if (edit.mode === 'select' && edit.selectedCustomWallId && edit.onUpdateCustomWall) {
+      const cw = (project.walls || []).find(w => w.id === edit.selectedCustomWallId)
+      if (cw && (level == null || (Number.isInteger(cw.level) ? cw.level : 1) === level)) {
+        const [ax, ay] = toScreen(cw.a[0], cw.a[1])
+        const [bx, by] = toScreen(cw.b[0], cw.b[1])
+        const mx = (ax + bx) / 2, my = (ay + by) / 2
+        const dragLine = add(overlayLayer, 'line', {
+          x1: ax, y1: ay, x2: bx, y2: by,
+          stroke: highlight, 'stroke-width': 4, 'stroke-dasharray': '5 3', 'pointer-events': 'none'
+        })
+        const lenLbl = add(overlayLayer, 'text', {
+          x: mx, y: my - 16, fill: highlight, 'font-size': 12, 'font-weight': 700, 'pointer-events': 'none'
+        }, '')
+        const bindEndpoint = (which, pt, otherPt) => {
+          const [sx, sy] = toScreen(pt[0], pt[1])
+          const h = add(overlayLayer, 'circle', {
+            cx: sx, cy: sy, r: 7, fill: 'white', stroke: highlight, 'stroke-width': 2.6,
+            cursor: 'grab', class: 'plan-custom-wall-end'
+          })
+          add(h, 'title', {}, '拖动端点将隔墙变长/变短或旋转')
+          let drag = false
+          let cur = [...pt]
+          h.addEventListener('pointerdown', e => {
+            e.stopPropagation(); drag = true
+            h.setPointerCapture(e.pointerId); h.setAttribute('cursor', 'grabbing')
+          })
+          h.addEventListener('pointermove', e => {
+            if (!drag) return
+            const [rx, rz] = toWorld(e.clientX, e.clientY)
+            cur = snapWorld(rooms, rx, rz, otherPt)
+            const [nx, ny] = toScreen(cur[0], cur[1])
+            const [ox, oy] = toScreen(otherPt[0], otherPt[1])
+            h.setAttribute('cx', nx); h.setAttribute('cy', ny)
+            attrs(dragLine, which === 'a' ? { x1: nx, y1: ny, x2: ox, y2: oy } : { x1: ox, y1: oy, x2: nx, y2: ny })
+            const dLen = Math.hypot(cur[0] - otherPt[0], cur[1] - otherPt[1])
+            attrs(lenLbl, { x: (nx + ox) / 2, y: (ny + oy) / 2 - 16 })
+            lenLbl.textContent = dLen.toFixed(2) + ' m'
+          })
+          const done = e => {
+            if (!drag) return
+            drag = false; h.setAttribute('cursor', 'grab'); lenLbl.textContent = ''
+            if (e.type === 'pointerup' && (cur[0] !== pt[0] || cur[1] !== pt[1])) {
+              edit.onUpdateCustomWall(cw.id, which === 'a' ? cur : cw.a, which === 'b' ? cur : cw.b)
+            }
+          }
+          h.addEventListener('pointerup', done); h.addEventListener('pointercancel', done)
+        }
+        bindEndpoint('a', cw.a, cw.b)
+        bindEndpoint('b', cw.b, cw.a)
+        const midH = add(overlayLayer, 'rect', {
+          x: mx - 6, y: my - 6, width: 12, height: 12, rx: 3,
+          fill: highlight, stroke: 'white', 'stroke-width': 2, cursor: 'move', class: 'plan-custom-wall-mid'
+        })
+        add(midH, 'title', {}, '拖动中点平移整面隔墙')
+        let dragMid = false, startW = null, nextA = [...cw.a], nextB = [...cw.b]
+        midH.addEventListener('pointerdown', e => {
+          e.stopPropagation(); dragMid = true
+          startW = toWorld(e.clientX, e.clientY)
+          midH.setPointerCapture(e.pointerId)
+        })
+        midH.addEventListener('pointermove', e => {
+          if (!dragMid) return
+          const [rx, rz] = toWorld(e.clientX, e.clientY)
+          const dx = Math.round((rx - startW[0]) * 20) / 20
+          const dz = Math.round((rz - startW[1]) * 20) / 20
+          nextA = [Number((cw.a[0] + dx).toFixed(2)), Number((cw.a[1] + dz).toFixed(2))]
+          nextB = [Number((cw.b[0] + dx).toFixed(2)), Number((cw.b[1] + dz).toFixed(2))]
+          const [nax, nay] = toScreen(nextA[0], nextA[1])
+          const [nbx, nby] = toScreen(nextB[0], nextB[1])
+          attrs(dragLine, { x1: nax, y1: nay, x2: nbx, y2: nby })
+          attrs(midH, { x: (nax + nbx) / 2 - 6, y: (nay + nby) / 2 - 6 })
+        })
+        const doneMid = e => {
+          if (!dragMid) return
+          dragMid = false
+          if (e.type === 'pointerup' && (nextA[0] !== cw.a[0] || nextA[1] !== cw.a[1])) {
+            edit.onUpdateCustomWall(cw.id, nextA, nextB)
+          }
+        }
+        midH.addEventListener('pointerup', doneMid); midH.addEventListener('pointercancel', doneMid)
+      }
+    }
+
+    // 5. 选中房间的可拖拽整墙平移手柄 + 点击选墙段 + 角点手柄
     if (edit.mode === 'select' && selected && edit.onMoveVertex) {
       const room = rooms.find(r => r.id === selected)
       if (room) {
+        const wallsList = roomWalls(room)
+        wallsList.forEach((w, wIdx) => {
+          const [ax, ay] = toScreen(w.a[0], w.a[1])
+          const [bx, by] = toScreen(w.b[0], w.b[1])
+          const mx = (ax + bx) / 2, my = (ay + by) / 2
+          const isSelWall = edit.selectedRoomWall?.roomId === room.id && edit.selectedRoomWall?.wallIndex === wIdx
+          if (isSelWall) {
+            add(overlayLayer, 'line', {
+              x1: ax, y1: ay, x2: bx, y2: by,
+              stroke: highlight, 'stroke-width': 5.5, 'stroke-linecap': 'round', opacity: 0.78, 'pointer-events': 'none'
+            })
+          }
+          // 墙段中点手柄：点击选中该墙（精确改长/拆分/全墙敞开），按住拖动可整面墙内外推拉
+          const wh = add(overlayLayer, 'rect', {
+            x: mx - 5.5, y: my - 5.5, width: 11, height: 11, rx: 3,
+            fill: isSelWall ? highlight : '#ffffff',
+            stroke: isSelWall ? '#ffffff' : accent,
+            'stroke-width': 2, cursor: 'move', class: 'plan-wall-edge'
+          })
+          add(wh, 'title', {}, `墙 #${wIdx + 1}（${w.length.toFixed(2)}m）：点击精确改墙长/拆墙，拖动整面墙内外推拉`)
+          let dragW = false, movedW = false, startW = null, curDelta = 0
+          let ghostLine = null, deltaLbl = null
+          wh.addEventListener('pointerdown', e => {
+            e.stopPropagation(); dragW = true; movedW = false; curDelta = 0
+            startW = toWorld(e.clientX, e.clientY)
+            wh.setPointerCapture(e.pointerId)
+          })
+          wh.addEventListener('pointermove', e => {
+            if (!dragW || !edit.onMoveWallEdge) return
+            const [rx, rz] = toWorld(e.clientX, e.clientY)
+            const rawN = (rx - startW[0]) * w.inward[0] + (rz - startW[1]) * w.inward[1]
+            const snapped = Math.round(rawN * 20) / 20
+            if (Math.abs(snapped) >= 0.05) movedW = true
+            curDelta = snapped
+            const nax = w.a[0] + w.inward[0] * curDelta, naz = w.a[1] + w.inward[1] * curDelta
+            const nbx = w.b[0] + w.inward[0] * curDelta, nbz = w.b[1] + w.inward[1] * curDelta
+            const [s1x, s1y] = toScreen(nax, naz), [s2x, s2y] = toScreen(nbx, nbz)
+            if (!ghostLine) {
+              ghostLine = add(overlayLayer, 'line', { stroke: highlight, 'stroke-width': 3, 'stroke-dasharray': '5 3', 'pointer-events': 'none' })
+              deltaLbl = add(overlayLayer, 'text', { fill: highlight, 'font-size': 12, 'font-weight': 700, 'pointer-events': 'none' }, '')
+            }
+            attrs(ghostLine, { x1: s1x, y1: s1y, x2: s2x, y2: s2y })
+            attrs(wh, { x: (s1x + s2x) / 2 - 5.5, y: (s1y + s2y) / 2 - 5.5 })
+            attrs(deltaLbl, { x: (s1x + s2x) / 2, y: (s1y + s2y) / 2 - 14 })
+            deltaLbl.textContent = (curDelta >= 0 ? '内缩 ' : '外扩 ') + Math.abs(curDelta).toFixed(2) + ' m'
+          })
+          const doneW = e => {
+            if (!dragW) return
+            dragW = false
+            ghostLine?.remove(); ghostLine = null
+            deltaLbl?.remove(); deltaLbl = null
+            if (e.type === 'pointerup') {
+              if (movedW && Math.abs(curDelta) >= 0.04) edit.onMoveWallEdge?.(room.id, wIdx, curDelta)
+              else edit.onSelectRoomWall?.(room.id, wIdx)
+            }
+          }
+          wh.addEventListener('pointerup', doneW); wh.addEventListener('pointercancel', doneW)
+        })
+
         const contour = roomContour(room)
         contour.forEach(([wx, wz], idx) => {
           const [sx, sy] = toScreen(wx, wz)
@@ -658,6 +882,18 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
           cx: sx, cy: sy, r: closing ? 9 : 4.5,
           fill: closing ? 'none' : accent, stroke: closing ? highlight : 'white', 'stroke-width': 2
         })
+      } else if (edit.mode === 'wall') {
+        const start = edit.wallStart || null
+        const [wx, wz] = snapWorld(rooms, rawX, rawZ, start)
+        const [sx, sy] = toScreen(wx, wz)
+        if (start) {
+          const [px, py] = toScreen(start[0], start[1])
+          add(hoverLayer, 'line', { x1: px, y1: py, x2: sx, y2: sy, stroke: highlight, 'stroke-width': 4, 'stroke-dasharray': '6 3' })
+          const len = Math.hypot(wx - start[0], wz - start[1])
+          add(hoverLayer, 'text', { x: (px + sx) / 2, y: (py + sy) / 2 - 12, fill: highlight, 'font-size': 12.5, 'font-weight': 700 },
+            len.toFixed(2) + ' m')
+        }
+        add(hoverLayer, 'circle', { cx: sx, cy: sy, r: 5, fill: highlight, stroke: 'white', 'stroke-width': 2 })
       } else if (['door', 'window', 'archway'].includes(edit.mode)) {
         const hit = nearestWallHit(rooms, rawX, rawZ, 0.45)
         if (hit) {
@@ -677,6 +913,10 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
         const first = edit.draftPoints?.[0]
         const closing = !!(first && edit.draftPoints.length >= 3 && Math.hypot(wx - first[0], wz - first[1]) < 0.28)
         edit.onDrawPoint?.(wx, wz, closing)
+      } else if (edit.mode === 'wall') {
+        const start = edit.wallStart || null
+        const [wx, wz] = snapWorld(rooms, rawX, rawZ, start)
+        edit.onWallPoint?.(wx, wz)
       } else if (['door', 'window', 'archway'].includes(edit.mode)) {
         const hit = nearestWallHit(rooms, rawX, rawZ, 0.45)
         if (hit) edit.onPlaceOpening?.(hit.room.id, hit.wall.index, hit.offset)
@@ -845,6 +1085,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id))
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
+    renderCustomWalls()
     drawFurniture2d(furnitureLayer, project.items || [], rooms, x, y, left, top, scale, toWorld, furnitureView)
     drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, toWorld, mepView)
     renderCameras2d()

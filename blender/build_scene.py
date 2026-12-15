@@ -1338,6 +1338,27 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
         total_walls += wc
         total_openings += oc
 
+    for cw in project.get("walls", []):
+        ax, az = float(cw["a"][0]), float(cw["a"][1])
+        bx, bz = float(cw["b"][0]), float(cw["b"][1])
+        length = math.hypot(bx - ax, bz - az)
+        if length <= 0.1:
+            continue
+        wh = float(cw.get("height", 2.8))
+        wt = float(cw.get("thickness", 0.12))
+        welev = float(cw.get("elevation", 0.0))
+        wlv = int(cw.get("level", 1))
+        lv_tag = f"B{abs(wlv)}" if wlv < 0 else f"{wlv}F"
+        col_lv = ensure_collection(f"RC_Level_{lv_tag}", col_arch)
+        angle_z = math.atan2(-(bz - az), bx - ax)
+        wmat_id = cw.get("material")
+        is_glass = wmat_id == "glass"
+        wmat = palette["glass"] if is_glass else (mats.get(wmat_id) or palette["trim"])
+        create_box(f"RC_CustomWall_{cw['id']}", (ax + bx) * 0.5, -(az + bz) * 0.5, welev + wh * 0.5, length, 0.025 if is_glass else wt, wh, angle_z, wmat, col_lv)
+        if not is_glass:
+            create_box(f"RC_CustomWallBase_{cw['id']}", (ax + bx) * 0.5, -(az + bz) * 0.5, welev + 0.03, length + 0.008, wt + 0.012, 0.06, angle_z, palette["brass"], col_lv)
+        total_walls += 1
+
     imported_items, slot_items, furnished_rooms = build_items(project, assets_dir, mats, palette, col_furniture)
     setup_world_and_lights(project, col_lights, assets_dir)
     cam_count = setup_cameras(project, col_cameras)

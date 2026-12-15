@@ -162,7 +162,7 @@ export function validateProject(value) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['items', 'cameras', 'floorplan', 'render'] : [])
+    v2 ? ['items', 'cameras', 'floorplan', 'render', 'walls'] : [])
   text(value.title, 'title', 100)
 
   const materials = group(value.materials, 'materials', 3, 256,
@@ -305,6 +305,26 @@ export function validateProject(value) {
         if (Object.hasOwn(item, 'source')) choice(item.source, at + '.source', ['blenderkit', 'polyhaven', 'local', 'procedural'])
         if (Object.hasOwn(item, 'sourceId')) text(item.sourceId, at + '.sourceId', 120)
       })
+  }
+
+  if (v2 && Object.hasOwn(value, 'walls')) {
+    group(value.walls, 'walls', 0, 256, ['a', 'b', 'height'], ['level', 'elevation', 'thickness', 'material'], (w, at) => {
+      vec(w.a, at + '.a', 2, -1000, 1000, '，单位为米')
+      vec(w.b, at + '.b', 2, -1000, 1000, '，单位为米')
+      const len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1])
+      if (len < 0.2 - EPS || len > 100 + EPS) fail(at + '.b', '墙体长度应在 0.2 至 100 米之间')
+      range(w.height, at + '.height', 0.2, 20)
+      if (Object.hasOwn(w, 'thickness')) range(w.thickness, at + '.thickness', 0.02, 1.5)
+      if (Object.hasOwn(w, 'level')) {
+        integer(w.level, at + '.level', -5, 50)
+        if (w.level === 0) fail(at + '.level', '楼层编号请使用负整数（地下）或正整数（地上），不含 0')
+      }
+      if (Object.hasOwn(w, 'elevation')) range(w.elevation, at + '.elevation', -30, 200)
+      if (Object.hasOwn(w, 'material') && w.material !== 'glass') {
+        const m = materials.get(w.material)
+        if (!m || !['wall', 'wood'].includes(m.surface)) fail(at + '.material', '仅支持 glass 或已定义的墙面/木饰面材质')
+      }
+    })
   }
 
   if (v2 && Object.hasOwn(value, 'cameras')) {

@@ -590,6 +590,52 @@ export function createScene(host, project, {
     listen(room.marker, 'click', () => onRoom(room.data.id))
   }
   const routes = new Map()
+  // 用户自定义室内隔墙 / 实体墙 / 玻璃隔断渲染（支持楼层显隐、灰模模式与漫游剖切联动）
+  const customWalls = []
+  for (const w of project.walls || []) {
+    const dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1]
+    const len = Math.hypot(dx, dz)
+    if (len < 0.1) continue
+    const wLevel = Number.isInteger(w.level) ? w.level : 1
+    const wElev = typeof w.elevation === 'number' ? w.elevation : 0
+    const h = w.height || 2.8
+    const thick = w.thickness || 0.12
+    const isGlass = w.material === 'glass'
+    const grp = new THREE.Group()
+    grp.position.set((w.a[0] + w.b[0]) / 2, wElev, (w.a[1] + w.b[1]) / 2)
+    grp.rotation.y = -Math.atan2(dz, dx)
+    let mat = palette.glass
+    if (!isGlass) {
+      const mDef = project.materials.find(m => m.id === w.material) || project.materials.find(m => m.surface === 'wall')
+      mat = surfaces.create(mDef?.surface === 'wood' ? 'wood' : 'wall')
+      if (mDef) surfaces.select(mat, mDef.id, false)
+    }
+    const meshes = []
+    const body = new THREE.Mesh(new THREE.BoxGeometry(len, 1, isGlass ? Math.min(thick, 0.03) : thick), mat)
+    body.scale.y = h
+    body.position.y = h / 2
+    body.castShadow = !isGlass
+    body.receiveShadow = !isGlass
+    if (isGlass) body.userData.isGlass = true
+    grp.add(body)
+    meshes.push([body, mat])
+    if (isGlass) {
+      for (const sx of [-len / 2 + 0.02, len / 2 - 0.02]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.036, 1, Math.max(0.04, thick)), palette.frame)
+        post.scale.y = h; post.position.set(sx, h / 2, 0)
+        grp.add(post); meshes.push([post, palette.frame])
+      }
+      const railB = new THREE.Mesh(new THREE.BoxGeometry(len, 0.05, Math.max(0.04, thick)), palette.frame)
+      railB.position.y = 0.025
+      grp.add(railB); meshes.push([railB, palette.frame])
+    } else {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(len + 0.008, 0.06, thick + 0.014), palette.trim)
+      base.position.y = 0.03
+      grp.add(base); meshes.push([base, palette.trim])
+    }
+    scene.add(grp)
+    customWalls.push({ data: w, level: wLevel, height: h, root: grp, body, meshes, isGlass })
+  }
   const receiver = new THREE.Mesh(new THREE.PlaneGeometry(extent * 4, extent * 4), new THREE.ShadowMaterial({ opacity: 0.16 }))
   receiver.position.set(center.x, minY - 0.14, center.z)
   receiver.rotation.x = -Math.PI / 2
@@ -1048,6 +1094,14 @@ export function createScene(host, project, {
         }
       }
     }
+    if (!initialized || state.mode !== before.mode) {
+      const grey = state.mode === 'model'
+      for (const cw of customWalls) {
+        for (const [m, origMat] of cw.meshes) {
+          m.material = grey ? (m.userData.isGlass ? palette.glassGrey : palette.clay) : origMat
+        }
+      }
+    }
     const routeSel = state.route
     const mepActive = Boolean(routeSel)
     const kindFilter = typeof routeSel === 'string' && routeSel.startsWith('__kind__:') ? routeSel.slice(9) : null
@@ -1287,6 +1341,17 @@ export function createScene(host, project, {
       }
       room.marker.hidden = hidden
       room.marker.style.display = hidden ? 'none' : ''
+    }
+    for (const cw of customWalls) {
+      const vis = active ? true : (state.level == null || cw.level <= state.level)
+      cw.root.visible = vis
+      if (vis) {
+        const isLower = !active && cw.level < topLevel
+        const sillCut = Math.min(0.72, cw.height * 0.45)
+        const cutH = (isLower || active) ? lerp(sillCut, cw.height, isLower ? 1 : smoothstep(travel, 0.55, 0.94)) : sillCut
+        cw.body.scale.y = Math.max(0.05, cutH)
+        cw.body.position.y = cw.body.scale.y / 2
+      }
     }
     const showPortals = Boolean(active && travel > 0.85 && !state.route && !state.dragItems)
     if (showPortals && portalForRoomId !== active.data.id) rebuildPortals(active)

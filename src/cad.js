@@ -371,6 +371,28 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
       texts.push({ layer: 'A-ANNO-TEXT', x: tx, y: ty + 140, h: 210, text: room.name, align: 'center' })
       texts.push({ layer: 'A-ANNO-TEXT', x: tx, y: ty - 110, h: 145, text: `${area}m²  H=${Math.round(room.height * 1000)}  标高${elevTag}`, align: 'center' })
     }
+    // 用户自定义室内隔墙（project.walls）同步绘制到 CAD A-WALL 图层与尺寸标注
+    for (const cw of (project.walls || []).filter(w => (Number.isInteger(w.level) ? w.level : 1) === lv)) {
+      const [ax, ay] = toCad(cw.a[0], cw.a[1])
+      const [bx, by] = toCad(cw.b[0], cw.b[1])
+      const dx = bx - ax, dy = by - ay
+      const lenMm = Math.hypot(dx, dy)
+      if (lenMm < 50) continue
+      const ux = dx / lenMm, uy = dy / lenMm
+      const nx = -uy, ny = ux
+      const halfT = mm(cw.thickness || 0.12) * 0.5
+      const lay = cw.material === 'glass' ? 'A-WIND' : 'A-WALL'
+      addLine(lay, ax + nx * halfT, ay + ny * halfT, bx + nx * halfT, by + ny * halfT)
+      addLine(lay, ax - nx * halfT, ay - ny * halfT, bx - nx * halfT, by - ny * halfT)
+      addLine(lay, ax + nx * halfT, ay + ny * halfT, ax - nx * halfT, ay - ny * halfT)
+      addLine(lay, bx + nx * halfT, by + ny * halfT, bx - nx * halfT, by - ny * halfT)
+      if (showDims && lenMm >= 400) {
+        let rot = Math.atan2(uy, ux) * 180 / Math.PI
+        if (rot > 90) rot -= 180
+        if (rot < -90) rot += 180
+        texts.push({ layer: 'A-DIMS', x: (ax + bx) * 0.5 + nx * (halfT + 180), y: (ay + by) * 0.5 + ny * (halfT + 180), h: 120, text: String(Math.round(lenMm)), rot, align: 'center' })
+      }
+    }
   }
 
   // 3. 平面家具布置图元
