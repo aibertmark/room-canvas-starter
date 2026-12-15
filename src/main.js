@@ -3,7 +3,7 @@ import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrat
 import { createEditor } from './editor.js'
 import { decomposeDefaultFurniture } from './furnish.js'
 import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel } from './geometry.js'
-import { generateArchitecturalMep } from './mep.js'
+import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 import { drawPlan } from './plan.js'
 import { createScene } from './scene.js'
 
@@ -126,6 +126,16 @@ function start({ project, source }) {
     paperScale: 50,
     wallThicknessMm: 180,
     theme: 'light'
+  }
+  const aiPlanState = {
+    mepBrief: '',
+    mepBusy: false,
+    mepNotes: [],
+    mepSource: '',
+    furnBrief: '',
+    furnBusy: false,
+    furnNotes: [],
+    furnSource: ''
   }
 
   function distinctLevels() {
@@ -1159,6 +1169,62 @@ function start({ project, source }) {
       panel.append(convBox)
     }
 
+    // AI 需求规划软装布局（自然语言输入 -> AI/规则生成不挡门窗、防重叠的独立家具并支持 3D/2D 微调）
+    const aiFurnBox = el('section', '', 'detail edit-form')
+    const fTa = el('textarea')
+    fTa.rows = 3
+    fTa.placeholder = '输入软装需求，如：主卧床靠东墙摆，增加书桌、意式休闲单人椅、球形落地灯和橄榄绿植；或客厅要8人餐桌+大沙发+去电视化'
+    fTa.value = aiPlanState.furnBrief
+    fTa.oninput = () => { aiPlanState.furnBrief = fTa.value }
+    const fChips = el('div', '', 'preset-grid')
+    for (const [label, text] of [
+      ['主卧套房(床+书桌+休闲椅)', '主卧套房布局，保留大床和床头柜，增加意式胡桃木书桌、休闲单人椅、球形落地灯和橄榄绿植'],
+      ['床靠东墙+极简布局', '把双人床改为靠东墙摆放，配双侧床头柜、高定衣柜和球形落地灯'],
+      ['客厅8人餐桌+大沙发', '升级8人奢石大餐桌、大尺寸模块化沙发、双拼圆茶几、落地灯和橄榄景树'],
+      ['书房双人办公+整墙书柜', '双人办公大书桌、整墙胡桃木书柜、午休休闲单人沙发和落地灯']
+    ]) {
+      fChips.append(button('+ ' + label, () => {
+        aiPlanState.furnBrief = aiPlanState.furnBrief ? (aiPlanState.furnBrief + '；' + text) : text
+        render()
+      }))
+    }
+    const runAiFurn = button(aiPlanState.furnBusy ? 'AI 正在规划当前房间软装…' : 'AI 需求规划当前房间家具布局', async () => {
+      if (aiPlanState.furnBusy) return
+      aiPlanState.furnBusy = true
+      notify(`正在为「${targetRoom.name}」进行 AI 软装动线与家具布局规划…`, true)
+      render()
+      try {
+        const res = await fetch('/api/furniture/plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomId: targetRoom.id, brief: aiPlanState.furnBrief, project })
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || 'AI 软装规划失败。')
+        project.version = 2
+        targetRoom.customFurnished = true
+        project.items = [...(project.items || []).filter(it => it.room !== targetRoom.id), ...(data.items || [])]
+        aiPlanState.furnNotes = data.notes || []
+        aiPlanState.furnSource = data.source === 'gemini' ? `Gemini AI (${data.model})` : data.source === 'openai' ? `OpenAI (${data.model})` : '本地智能软装引擎'
+        notify(`已通过 ${aiPlanState.furnSource} 为「${targetRoom.name}」规划 ${data.count} 件独立家具，可直接在 3D/2D 拖移微调！`)
+        rebuildSceneNow()
+      } catch (err) {
+        notify(err.message || 'AI 家具规划失败。', true)
+      } finally {
+        aiPlanState.furnBusy = false
+        render()
+      }
+    }, 'primary')
+    runAiFurn.disabled = aiPlanState.furnBusy
+    aiFurnBox.append(el('small', '快速填入常见需求（可多选组合）或自由输入：'), fChips, fTa, runAiFurn)
+    if (aiPlanState.furnNotes.length) {
+      const nBox = el('div', '', 'cal-ok')
+      nBox.append(el('strong', `✓ 规划引擎：${aiPlanState.furnSource}`))
+      for (const n of aiPlanState.furnNotes) nBox.append(el('p', '• ' + n))
+      aiFurnBox.append(nBox)
+    }
+    panel.append(el('h3', 'AI 需求规划软装布局'), aiFurnBox)
+
     const b = roomBounds(targetRoom)
     const addItemToRoom = (preset, assetFile = '') => {
       project.version = 2
@@ -1449,9 +1515,84 @@ function start({ project, source }) {
       el('small', '分层查看'), lvSel,
       el('small', '分房间查看（或在 2D 平面图直接点击房间）'), rmSel,
       el('small', '按系统筛选'), kindTabs,
-      button('按全屋布局一键生成横平竖直水电方案', autoGenerateMepRoutes, 'primary')
+      button('按全屋布局一键生成标准横平竖直水电方案', autoGenerateMepRoutes, 'muted full')
     )
     panel.append(filterBox)
+
+    // AI 需求规划水电 + 本地正交布线（自然语言 -> 点位/线径/空开 -> 零穿墙 3D/2D 正交管路）
+    const aiMepBox = el('section', '', 'detail edit-form')
+    const mTa = el('textarea')
+    mTa.rows = 3
+    mTa.placeholder = '输入个性化水电需求，如：主卧和客厅加电动窗帘盒插座与双控，B1影音室预埋7.1.2全景声与投影电源，厨房4平方洗碗机/蒸烤箱独立回路+净水，露台加IP65户外防水插座'
+    mTa.value = aiPlanState.mepBrief
+    mTa.oninput = () => { aiPlanState.mepBrief = mTa.value }
+    const mChips = el('div', '', 'preset-grid')
+    for (const [label, text] of [
+      ['电动窗帘+智能双控', '全屋卧室与客厅增加电动窗帘盒插座，并配智能双控开关与线性灯带预留零线'],
+      ['厨房4mm²洗碗机+净水', '厨房蒸烤箱与洗碗机配4平方独立大功率专线与C25A漏保，并增配净水直饮冷热水角阀'],
+      ['B1影音室全景声+投影', 'B1地下室影音室预埋7.1.2杜比全景声音箱暗管、HDMI2.1管与顶装投影电源'],
+      ['露台防水插座+庭院灯', '庭院与3F露台增设IP65户外防水插座、防冻水龙头及独立漏保庭院景观灯'],
+      ['地暖分水器+中央空调6mm²', '全屋增加地暖分集水器主管位，中央空调与新风配6平方独立回路与C32A空开']
+    ]) {
+      mChips.append(button('+ ' + label, () => {
+        aiPlanState.mepBrief = aiPlanState.mepBrief ? (aiPlanState.mepBrief + '；' + text) : text
+        render()
+      }))
+    }
+    const runAiMep = button(aiPlanState.mepBusy ? 'AI 正在规划点位并生成正交水电…' : 'AI 需求规划 + 生成正交水电与配电箱方案', async () => {
+      if (aiPlanState.mepBusy) return
+      aiPlanState.mepBusy = true
+      notify('正在解析个性化水电需求并计算全屋正交管路与配电箱回路…', true)
+      render()
+      try {
+        const res = await fetch('/api/mep/plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ brief: aiPlanState.mepBrief, project })
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || 'AI 水电规划失败。')
+        project.routes = data.routes || []
+        mepKind = 'all'
+        mepRoomId = ''
+        route = '__all__'
+        aiPlanState.mepNotes = data.notes || []
+        aiPlanState.mepSource = data.source === 'gemini' ? `Gemini AI (${data.model}) + 本地正交引擎`
+          : data.source === 'openai' ? `OpenAI (${data.model}) + 本地正交引擎` : '本地工程语义 + 正交布线引擎'
+        notify(`已生成 ${project.routes.length} 路正交水电方案（含 ${data.extraCount || 0} 项定制增补点位）并更新配电箱负荷表！`)
+        rebuildSceneNow()
+      } catch (err) {
+        notify(err.message || 'AI 水电规划失败。', true)
+      } finally {
+        aiPlanState.mepBusy = false
+        render()
+      }
+    }, 'primary')
+    runAiMep.disabled = aiPlanState.mepBusy
+    aiMepBox.append(el('small', '快速选择豪宅水电升级包或自由描述需求：'), mChips, mTa, runAiMep)
+    if (aiPlanState.mepNotes.length) {
+      const nBox = el('div', '', 'cal-ok')
+      nBox.append(el('strong', `✓ ${aiPlanState.mepSource}`))
+      for (const n of aiPlanState.mepNotes) nBox.append(el('p', '• ' + n))
+      aiMepBox.append(nBox)
+    }
+    panel.append(el('h3', 'AI 个性化水电需求规划'), aiMepBox)
+
+    // 配电箱系统与空开/线径负荷表（自动同步至 CAD 施工图）
+    const brk = buildBreakerSchedule(project)
+    const brkBox = el('section', '', 'detail edit-form')
+    brkBox.append(
+      el('strong', `装机总功率 ${brk.totalInstalledKw} kW · 计算负荷 ${brk.demandKw} kW`),
+      el('small', `推荐入户总开：${brk.recommendedMain}`)
+    )
+    const brkList = el('div', '', 'cad-sched')
+    for (const r of brk.rows) {
+      const row = el('div', '', 'cad-sched-row')
+      row.append(el('span', `${r.code} ${r.name.slice(0, 14)}`), el('span', `${r.wire.replace('WDZ-BYJ-', '')} · ${r.breaker}`))
+      brkList.append(row)
+    }
+    brkBox.append(brkList)
+    panel.append(el('h3', `配电箱回路与线径/空开表（${brk.rows.length} 路）`), brkBox)
 
     const filterRoomObj = mepRoomId ? getRoom(mepRoomId) : null
     const lvRooms = level == null ? null : project.rooms.filter(r => roomLevel(r) === level)
@@ -1774,11 +1915,14 @@ function start({ project, source }) {
     const form = el('section', '', 'detail edit-form')
     const sheetSel = el('select')
     for (const [k, label] of [
-      ['all', '全套施工图合集（建施尺寸+家具布置+水电+总表）'],
-      ['arch', '01 建筑平面尺寸与墙体定位图（含轴网与毫米尺寸链）'],
-      ['furn', '02 平面家具布置图（含独立家具与默认软装轮廓）'],
-      ['mep', '03 给排水与强弱电综合水电施工图（含回路表与图例）'],
-      ['combined', '单图四专业叠加总图（墙体+尺寸+家具+水电）']
+      ['all', '全套六专业施工图合集（建施+布置+吊顶+灯控+水电+立面+总表）'],
+      ['arch', '01 建筑平面尺寸与墙体定位图（轴网+双道毫米尺寸链）'],
+      ['furn', '02 平面家具布置图（独立家具+朝向轮廓）'],
+      ['ceiling', '03 天花吊顶布置图（二级吊顶+反光灯槽+空调风口+筒灯）'],
+      ['switch', '04 开关灯具控制虚线图（单/双控开关+弧形控制虚线）'],
+      ['mep', '05 给排水与强弱电综合水电图（含配电箱系统总表）'],
+      ['elevation', '06 室内主要墙面展开立面图（A/B/C/D向+门窗/造型/插座标高）'],
+      ['combined', '单图综合总图（墙体+尺寸+家具+水电叠加）']
     ]) sheetSel.add(new Option(label, k))
     sheetSel.value = cadOpts.sheet
     sheetSel.onchange = () => { cadOpts.sheet = sheetSel.value; render() }
@@ -1833,9 +1977,11 @@ function start({ project, source }) {
 
     // 施工统计摘要（房间面积、门窗、水电回路）
     const statBox = el('section', '', 'detail edit-form')
+    const brk = sched.breakerSchedule
     statBox.append(
       el('strong', `本次施工图包含：${sched.rooms.length} 个空间 · ${sched.totalArea} m² · ${sched.openings.reduce((s, o) => s + o.count, 0)} 樘门窗 · ${sched.mep.length} 路水电`),
-      el('small', '标准 CAD 图层：A-WALL(双线墙) · A-DOOR(门弧) · A-WIND(窗) · A-GRID(轴网) · A-DIMS(毫米尺寸链) · A-FURN(家具) · M-WATER(给水) · E-POWER(强电) · E-LIGHT(照明) · E-NET(弱电) · A-TITLE(图框图签)')
+      el('small', `配电箱负荷：装机 ${brk.totalInstalledKw}kW / 计算 ${brk.demandKw}kW · ${brk.recommendedMain}`),
+      el('small', '17 个标准 CAD 图层：A-WALL(双线墙) · A-DOOR(门弧) · A-WIND(窗) · A-GRID(轴网) · A-DIMS(毫米尺寸链) · A-FURN(家具) · A-CEIL/COVE(吊顶灯槽) · E-SW-LINK(灯控虚线) · A-ELEV(立面) · M-WATER/E-POWER/E-LIGHT/E-NET(水电) · A-TITLE(图框图签)')
     )
     const mepList = el('div', '', 'cad-sched')
     for (const m of sched.mep) {

@@ -12,7 +12,7 @@ test('generateCadDxf 导出合法 AutoCAD R12 毫米级施工图，包含建筑�
   const dxf = generateCadDxf(proj, { sheet: 'all', paperScale: 50 })
   assert.ok(dxf.includes('AC1009'), '应声明 R12 标准版本 AC1009')
   assert.ok(dxf.includes('$INSUNITS\r\n70\r\n4'), '应设置为毫米单位 ($INSUNITS=4)')
-  for (const layer of ['A-WALL', 'A-GRID', 'A-DIMS', 'A-FURN', 'M-WATER', 'E-POWER', 'E-LIGHT', 'E-NET', 'A-TITLE']) {
+  for (const layer of ['A-WALL', 'A-GRID', 'A-DIMS', 'A-FURN', 'A-CEIL', 'A-CEIL-COVE', 'A-ELEV', 'E-SW-LINK', 'M-WATER', 'E-POWER', 'E-LIGHT', 'E-NET', 'A-TITLE']) {
     assert.ok(dxf.includes(`\r\n${layer}\r\n`), `DXF 应包含标准图层 ${layer}`)
   }
   assert.ok(dxf.includes('\r\nLINE\r\n'))
@@ -40,5 +40,14 @@ test('generateCadSvg 与 collectCadSchedules 生成完整矢量施工蓝图、�
 
   const svgBlue = generateCadSvg(proj, { sheet: 'all', theme: 'blueprint' })
   assert.ok(svgBlue.includes('#0d2847'))
-  assert.ok(svgBlue.includes('全屋建筑与水电施工明细总表'))
+  assert.ok(svgBlue.includes('配电箱水电施工明细总表'))
+
+  // 验证天花吊顶图、开关灯控虚线图与室内立面展开图均正常出图
+  for (const sheet of ['ceiling', 'switch', 'elevation']) {
+    const s = generateCadSvg(proj, { sheet })
+    assert.ok(s.startsWith('<svg ') && s.includes('</svg>'), `图纸 ${sheet} 应生成合法 SVG`)
+    const d = generateCadDxf(proj, { sheet })
+    assert.ok(d.includes('AC1009') && d.trim().endsWith('EOF'), `图纸 ${sheet} 应生成合法 DXF`)
+  }
+  assert.ok(sched.breakerSchedule.rows.length >= 4)
 })

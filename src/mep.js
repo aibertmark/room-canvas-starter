@@ -78,11 +78,12 @@ function findRoomAt(lvRooms, x, z) {
 }
 
 /**
- * 按全屋真实房间布局、门洞位置、厨卫洁具、灯具与家具点位，
+ * 按全屋真实房间布局、门洞位置、厨卫洁具、灯具、家具点位，以及可选的 AI/个性化需求点位清单，
  * 生成严格「横平竖直、走顶/走地、沿墙上下返」的建筑级水电三维走线方案。
  */
-export function generateArchitecturalMep(project) {
-  const rooms = (project?.rooms || []).filter(r => !['courtyard', 'terrace'].includes(r.kind))
+export function generateArchitecturalMep(project, customPlan = null) {
+  const allRooms = project?.rooms || []
+  const rooms = allRooms.filter(r => !['courtyard', 'terrace'].includes(r.kind))
   if (!rooms.length) return []
   const items = project?.items || []
   const byLevel = new Map()
@@ -423,11 +424,230 @@ export function generateArchitecturalMep(project) {
       id: nextId('mep_network_backbone'),
       name: '全屋千兆光纤、影音网口与分层吸顶 AP 弱电方案',
       kind: 'network',
-      room: entryRoom.id,
+      room: findRoomAt(f1Rooms, itX, itZ).id,
       detail: `从 1F 玄关弱电箱（0.50m，与强电箱错开 45cm）横平竖直布线至：${netDesc.join('；')}。`,
       points: cleanNet
     })
   }
 
+  // ======================== 5. AI/个性化定制专项点位与独立回路（严格正交布线 + 房间内限位） ========================
+  const extraEndpoints = Array.isArray(customPlan?.extraEndpoints) ? customPlan.extraEndpoints : []
+  if (extraEndpoints.length) {
+    const roomById = new Map(allRooms.map(r => [r.id, r]))
+    const resolveEndpointPos = (r, ep) => {
+      const b = roomBounds(r)
+      const elev = roomElevation(r)
+      const contour = roomContour(r)
+      const along = Math.max(0.16, Math.min(0.84, Number(ep.along ?? 0.5)))
+      const inset = 0.14
+      let tx = b.x + b.width * 0.5
+      let tz = b.z + b.depth * 0.5
+      if (ep.wall === 'north') { tx = b.x + b.width * along; tz = b.z + inset }
+      else if (ep.wall === 'south') { tx = b.x + b.width * along; tz = b.maxZ - inset }
+      else if (ep.wall === 'west') { tx = b.x + inset; tz = b.z + b.depth * along }
+      else if (ep.wall === 'east') { tx = b.maxX - inset; tz = b.z + b.depth * along }
+      if (!pointInPolygon(tx, tz, contour, 0.02)) {
+        tx = b.x + b.width * 0.5
+        tz = b.z + b.depth * 0.5
+      }
+      const rawH = Number(ep.heightM)
+      const relH = Number.isFinite(rawH)
+        ? Math.max(0.12, Math.min(r.height - 0.08, rawH))
+        : (ep.kind === 'light' ? r.height - 0.10 : ep.kind === 'water' ? 0.55 : 0.45)
+      return { tx: round3(tx), ty: round3(elev + relH), tz: round3(tz), elev, height: r.height }
+    }
+
+    const groups = new Map()
+    for (const ep of extraEndpoints) {
+      const r = roomById.get(ep.roomId)
+      if (!r || !['water', 'power', 'light', 'network'].includes(ep.kind)) continue
+      const lv = roomLevel(r)
+      const dedicated = Boolean(ep.dedicated || /4mm|6mm|专线|独立|地暖|空调|充电|影音/.test(`${ep.wireSpec || ''} ${ep.label || ''}`))
+      const key = dedicated ? `${lv}:${ep.kind}:ded:${r.id}:${ep.label || 'x'}` : `${lv}:${ep.kind}:shared`
+      if (!groups.has(key)) groups.set(key, { lv, kind: ep.kind, dedicated, items: [] })
+      groups.get(key).items.push({ room: r, ep })
+    }
+
+    for (const grp of groups.values()) {
+      const tag = grp.lv < 0 ? `B${Math.abs(grp.lv)}` : `${grp.lv}F`
+      const lvIndoor = byLevel.get(grp.lv) || [grp.items[0].room]
+      const anchorHost = grp.kind === 'network'
+        ? findRoomAt(lvIndoor, itX, itZ)
+        : findRoomAt(lvIndoor, dbX, dbZ)
+      const anchorElev = roomElevation(anchorHost)
+      const isOutdoorOnly = grp.items.every(x => ['courtyard', 'terrace'].includes(x.room.kind))
+      const firstPos = resolveEndpointPos(grp.items[0].room, grp.items[0].ep)
+      const runY = grp.kind === 'water' || grp.kind === 'light'
+        ? round3(anchorElev + Math.min(anchorHost.height, grp.items[0].room.height) - 0.12)
+        : round3(anchorElev + 0.08)
+
+      const pts = isOutdoorOnly
+        ? [[firstPos.tx, round3(firstPos.elev + 0.12), firstPos.tz]]
+        : grp.kind === 'network'
+          ? [[itX, round3(anchorElev + 0.50), itZ], [itX, runY, itZ]]
+          : [[dbX, round3(anchorElev + 1.55), dbZ], [dbX, runY, dbZ]]
+
+      const labels = []
+      let specWire = ''
+      let specBreaker = ''
+      let specPower = ''
+
+      for (const { room: r, ep } of grp.items) {
+        const pos = resolveEndpointPos(r, ep)
+        const targetRunY = grp.kind === 'water' || grp.kind === 'light'
+          ? round3(pos.elev + pos.height - 0.12)
+          : round3(pos.elev + 0.08)
+        const lastP = pts[pts.length - 1]
+        if (Math.abs(lastP[1] - targetRunY) > 0.05) {
+          const rb = roomBounds(r)
+          const trX = lastP[0] < rb.x ? rb.x : lastP[0] > rb.maxX ? rb.maxX : lastP[0]
+          const trZ = lastP[2] < rb.z ? rb.z : lastP[2] > rb.maxZ ? rb.maxZ : lastP[2]
+          if (Math.abs(trX - lastP[0]) > 0.02) pts.push([trX, lastP[1], lastP[2]])
+          if (Math.abs(trZ - lastP[2]) > 0.02) pts.push([trX, lastP[1], trZ])
+          pts.push([trX, targetRunY, trZ])
+        }
+        addDropBranch(pts, pos.tx, pos.tz, targetRunY, pos.ty, 'xz')
+        labels.push(`${r.name}${ep.label || '定制点位'}(${(pos.ty - pos.elev).toFixed(2)}m)`)
+        if (!specWire && ep.wireSpec) specWire = ep.wireSpec
+        if (!specBreaker && ep.breaker) specBreaker = ep.breaker
+        if (!specPower && ep.powerKw) specPower = `${ep.powerKw}kW`
+      }
+
+      const cleaned = cleanPoints(pts)
+      if (cleaned.length >= 2) {
+        const defaultSpec = grp.kind === 'water'
+          ? 'PPR-DN20 | 角阀/止回阀'
+          : grp.kind === 'light'
+            ? 'BV-3×1.5mm² | 空开:C10A | 负荷:0.8kW'
+            : grp.kind === 'network'
+              ? 'Cat6A/音频专线 | PVC20'
+              : grp.dedicated
+                ? 'BV-3×4mm² | 空开:C25A漏保 | 负荷:4.5kW'
+                : 'BV-3×2.5mm² | 空开:C16A漏保 | 负荷:2.5kW'
+        const specTag = specWire || specBreaker
+          ? `[规格:${specWire || 'BV-3×2.5mm²'}|空开:${specBreaker || 'C16A'}|负荷:${specPower || '2.5kW'}]`
+          : `[规格:${defaultSpec}]`
+        const title = grp.dedicated
+          ? `${tag} ${grp.items[0].room.name}·${grp.items[0].ep.label || '专项回路'}`
+          : `${tag} 定制${grp.kind === 'water' ? '给水' : grp.kind === 'power' ? '强电' : grp.kind === 'light' ? '照明' : '弱电'}增补回路`
+        const detail = `${specTag} AI定制正交走线：${labels.join('；')}。`.slice(0, 295)
+        routes.push({
+          id: nextId(`mep_ai_${grp.kind}_${tag.toLowerCase()}`),
+          name: title.slice(0, 76),
+          kind: grp.kind,
+          room: grp.items[0].room.id,
+          detail,
+          points: cleaned
+        })
+      }
+    }
+  }
+
   return routes
+}
+
+/**
+ * 基于当前水电回路生成符合国标 GB/T 50054 的「配电箱系统、线径/管径、空开漏保与负荷配置表」，
+ * 同时供前端「水电」面板与「CAD 施工图」明细总表使用。
+ */
+export function buildBreakerSchedule(project) {
+  const routes = Array.isArray(project?.routes) && project.routes.length
+    ? project.routes
+    : generateArchitecturalMep(project)
+  const rows = []
+  let wlIdx = 1
+  let wmIdx = 1
+  let itIdx = 1
+  let totalKw = 0
+
+  for (const rt of routes) {
+    const pts = rt.points || []
+    let len = 0
+    for (let i = 0; i < pts.length - 1; i++) {
+      len += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], pts[i + 1][2] - pts[i][2])
+    }
+    const detail = String(rt.detail || '')
+    const name = String(rt.name || '')
+    const tagMatch = detail.match(/\[规格:([^\]]+)\]/)
+
+    let code = ''
+    let wire = ''
+    let conduit = 'PVC20'
+    let breaker = ''
+    let powerKw = 0
+
+    if (rt.kind === 'water') {
+      code = `JS${wmIdx++}`
+      wire = /主立管/.test(name) ? 'PPR-DN25 抗菌热熔管' : 'PPR-DN20 冷热水双管'
+      conduit = '保温套管'
+      breaker = /主立管/.test(name) ? '总闸阀+前置过滤' : '分路球阀+角阀'
+    } else if (rt.kind === 'network') {
+      code = `IT${itIdx++}`
+      wire = /影音|全景声/.test(name + detail) ? '无氧铜发烧音箱线+HDMI2.1+Cat6A' : '超六类 Cat6A 屏蔽网线+光纤'
+      conduit = 'PVC20(距强电≥48cm)'
+      breaker = '千兆 PoE 弱电箱模块'
+    } else if (rt.kind === 'light') {
+      code = `WL${wlIdx++}`
+      wire = 'WDZ-BYJ-3×1.5mm²'
+      conduit = 'PVC16'
+      breaker = '1P+N C10A 微断'
+      powerKw = 0.8
+    } else {
+      if (/主干/.test(name)) {
+        code = 'AL-0'
+        wire = 'YJV-5×10mm²(三相入户)'
+        conduit = 'SC32 镀锌钢管'
+        breaker = 'C63A 总开关+SPD浪涌'
+        powerKw = 0
+      } else if (/厨卫|大功率|蒸烤|洗碗|地暖|空调|4mm|6mm|充电/.test(name + detail)) {
+        code = `WL${wlIdx++}`
+        const is6 = /6mm|充电/.test(name + detail)
+        wire = is6 ? 'WDZ-BYJ-3×6mm²' : 'WDZ-BYJ-3×4mm²'
+        conduit = is6 ? 'PVC25' : 'PVC20'
+        breaker = is6 ? '2P C32A 30mA漏保' : '1P+N C25A 30mA漏保'
+        powerKw = is6 ? 7.0 : 4.5
+      } else {
+        code = `WL${wlIdx++}`
+        wire = 'WDZ-BYJ-3×2.5mm²'
+        conduit = 'PVC20'
+        breaker = '1P+N C16A 30mA漏保'
+        powerKw = 2.5
+      }
+    }
+
+    if (tagMatch) {
+      const segs = tagMatch[1].split('|').map(s => s.trim())
+      for (const seg of segs) {
+        if (/^空开[:：]/.test(seg)) breaker = seg.replace(/^空开[:：]/, '').trim()
+        else if (/^负荷[:：]/.test(seg)) {
+          const n = Number(seg.replace(/[^0-9.]/g, ''))
+          if (Number.isFinite(n) && n > 0) powerKw = n
+        } else if (seg && !wire.includes(seg)) {
+          wire = seg.replace(/^规格[:：]/, '').trim()
+        }
+      }
+    }
+
+    totalKw += powerKw
+    rows.push({
+      code,
+      id: rt.id,
+      kind: rt.kind,
+      name: rt.name,
+      wire,
+      conduit,
+      breaker,
+      powerKw: Number(powerKw.toFixed(1)),
+      lengthM: Number(len.toFixed(1))
+    })
+  }
+
+  const demandKw = Number((totalKw * 0.65).toFixed(1))
+  const recommendedMain = demandKw > 12 ? '三相 380V · C63A 总空开（入户 YJV-5×10mm²）' : '单相 220V · C50A 总空开（入户 BV-3×10mm²）'
+  return {
+    rows,
+    totalInstalledKw: Number(totalKw.toFixed(1)),
+    demandKw,
+    recommendedMain
+  }
 }

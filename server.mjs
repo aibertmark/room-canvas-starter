@@ -7,10 +7,12 @@ import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } 
 import { generateCadDxf, generateCadSvg } from './src/cad.js'
 import { calibrateProjectDimensions } from './src/calibrate.js'
 import { parseDxf } from './src/dxf.js'
+import { planFurnitureWithAI } from './src/furniture-ai.js'
 import {
   importBlenderKitModel, importPolyHavenHdri, importPolyHavenModel,
   importPolyHavenTexture, searchBlenderKit, searchPolyHaven
 } from './src/library.js'
+import { planMepWithAI } from './src/mep-ai.js'
 import { getPublicCloudConfig, saveCloudConfig } from './src/render/config.js'
 import { enhanceRenderWithAI } from './src/render/enhance.js'
 import { createRenderManager } from './src/render/manager.js'
@@ -469,6 +471,41 @@ export async function createViewer({ root = here, example = false } = {}) {
         return send(resObj.ok ? 200 : 404, JSON.stringify(resObj), '.json')
       } catch (err) {
         return send(400, JSON.stringify({ error: err.message || '取消任务失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/mep/plan') {
+      try {
+        const raw = (await readBuffer(req, maxProjectBytes)).toString('utf8').trim()
+        const payload = raw ? JSON.parse(raw) : {}
+        const targetProj = payload.project && Array.isArray(payload.project.rooms) ? payload.project : current.project
+        const result = await planMepWithAI({
+          root,
+          project: targetProj,
+          brief: String(payload.brief || ''),
+          preferAI: payload.preferAI !== false
+        })
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || 'AI 水电规划失败。' }), '.json')
+      }
+    }
+
+    if (req.method === 'POST' && url === '/api/furniture/plan') {
+      try {
+        const raw = (await readBuffer(req, maxProjectBytes)).toString('utf8').trim()
+        const payload = raw ? JSON.parse(raw) : {}
+        const targetProj = payload.project && Array.isArray(payload.project.rooms) ? payload.project : current.project
+        const result = await planFurnitureWithAI({
+          root,
+          project: targetProj,
+          roomId: String(payload.roomId || ''),
+          brief: String(payload.brief || ''),
+          preferAI: payload.preferAI !== false
+        })
+        return send(200, JSON.stringify(result), '.json')
+      } catch (err) {
+        return send(err.status || 400, JSON.stringify({ error: err.message || 'AI 家具布局规划失败。' }), '.json')
       }
     }
 
