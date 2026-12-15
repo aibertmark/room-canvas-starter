@@ -775,6 +775,38 @@ function buildDemolitionSheet(project, floorRooms, options = {}) {
         newLen += w.length; newArea += w.length * w.h
       }
     }
+    // 3. 门窗洞口拆改对比（封堵旧门窗 / 新开门洞）
+    const collectOpeningsWorld = list => {
+      const res = []
+      for (const r of list) {
+        const ws = roomWalls(r)
+        for (const o of r.openings || []) {
+          const w = ws[o.wall]
+          if (!w) continue
+          const cx = w.a[0] + w.dir[0] * (o.offset + o.width * 0.5)
+          const cz = w.a[1] + w.dir[1] * (o.offset + o.width * 0.5)
+          res.push({ o, w, cx, cz })
+        }
+      }
+      return res
+    }
+    const oldOps = collectOpeningsWorld(baseRooms)
+    const curOps = collectOpeningsWorld(floorRooms)
+    const hasMatchOp = (item, list) => list.some(x => x.o.kind === item.o.kind && Math.hypot(x.cx - item.cx, x.cz - item.cz) < 0.28)
+    for (const item of oldOps) {
+      if (hasMatchOp(item, curOps)) continue
+      const [oxC, oyC] = toCad(item.cx, item.cz)
+      const ow = mm(item.o.width) * 0.5
+      addRect('A-DEMO', oxC - ow * 0.5, oyC - 110, ow, 220, true)
+      texts.push({ layer: 'A-DEMO', x: oxC, y: oyC + 170, h: 105, text: `封堵${item.o.kind === 'window' ? '窗' : '门'}`, align: 'center' })
+    }
+    for (const item of curOps) {
+      if (hasMatchOp(item, oldOps)) continue
+      const [oxC, oyC] = toCad(item.cx, item.cz)
+      const ow = mm(item.o.width) * 0.5
+      addRect('A-NEW-WALL', oxC - ow * 0.5, oyC - 110, ow, 220)
+      texts.push({ layer: 'A-NEW-WALL', x: oxC, y: oyC - 170, h: 105, text: `新开${item.o.kind === 'window' ? '窗' : '门洞'}`, align: 'center' })
+    }
   } else {
     for (const w of curWalls) {
       const [ax, ay] = toCad(w.a[0], w.a[1])
@@ -948,6 +980,31 @@ function buildElevationSheet(project, floorRooms, options = {}) {
       }
     }
 
+    // 真实独立家具投影（将贴近该墙 1.25m 内的 project.items 按实测坐标与宽高投影到立面）
+    const roomItems = (project.items || []).filter(it => it.room === p.room.id)
+    if (roomItems.length) {
+      const rb = roomBounds(p.room)
+      const [ux, uz] = p.wall.dir
+      const [nx, nz] = p.wall.inward
+      for (const it of roomItems) {
+        const wx = rb.x + it.position[0], wz = rb.z + it.position[2]
+        const dx = wx - p.wall.a[0], dz = wz - p.wall.a[1]
+        const distIn = dx * nx + dz * nz
+        const along = dx * ux + dz * uz
+        if (distIn < -0.15 || distIn > 1.25 || along < -0.2 || along > p.wall.length + 0.2) continue
+        const [sw, sh, sd] = it.size || [0.9, 0.8, 0.9]
+        const [sx, sy, sz] = it.scale || [1, 1, 1]
+        const ry = it.rotation?.[1] || 0
+        const fw = Math.abs(Math.cos(ry) * ux - Math.sin(ry) * uz) * (sw * sx) + Math.abs(Math.sin(ry) * ux + Math.cos(ry) * uz) * (sd * sz)
+        const fWMm = Math.min(wMm - 100, mm(fw) * scaleX)
+        const fHMm = Math.min(hMm - coveH - 40, mm(sh * sy))
+        const fX = Math.max(ox + 20, Math.min(ox + wMm - fWMm - 20, ox + mm(along) * scaleX - fWMm / 2))
+        addRect('A-FURN', fX, oy, fWMm, fHMm)
+        const lbl = it.name.length > 8 ? it.name.slice(0, 7) + '…' : it.name
+        texts.push({ layer: 'A-FURN', x: fX + fWMm / 2, y: oy + fHMm * 0.5, h: Math.min(115, Math.max(80, fHMm * 0.16)), text: `${lbl} H=${Math.round(sh * sy * 1000)}`, align: 'center' })
+      }
+    }
+
     // 墙面水电安装高度点位标记（插座 H=450、开关 H=1300）
     circles.push({ layer: 'E-POWER', cx: ox + Math.min(520, wMm * 0.25), cy: oy + 450, r: 65 })
     texts.push({ layer: 'E-POWER', x: ox + Math.min(520, wMm * 0.25) + 95, y: oy + 450, h: 105, text: '插座 H=450', align: 'left' })
@@ -1071,7 +1128,9 @@ function collectSheets(project, options = {}) {
     ? [...new Set(allRooms.map(roomLevel))].sort((a, b) => a - b)
     : [Number(options.level)]
 
-  const kinds = sheetMode === 'all' ? ['arch', 'furn', 'ceiling', 'switch', 'mep', 'elevation'] : [sheetMode]
+  const kinds = sheetMode === 'all'
+    ? (options.baseline?.rooms?.length ? ['demolition', 'arch', 'furn', 'ceiling', 'switch', 'mep', 'elevation'] : ['arch', 'furn', 'ceiling', 'switch', 'mep', 'elevation'])
+    : [sheetMode]
   const rows = []
   for (const lv of levels) {
     const lvRooms = allRooms.filter(r => roomLevel(r) === lv)
@@ -1300,13 +1359,25 @@ export function generateBoqCsv(project, { level = null } = {}) {
   row('一、房间硬装主材工程量（含 5% 地面/墙面施工损耗参考）')
   row('楼层', '房间名称', '地面材质', '地面净面积(m²)', '含5%损耗(m²)', '墙面材质', '墙面扣洞净面积(m²)', '踢脚线周长(m)', '吊顶面积(m²)')
   let sumFloor = 0, sumWall = 0, sumBase = 0, sumCeil = 0
+  const accentRows = []
   for (const r of rooms) {
     const floorA = round2(roomArea(r))
     const walls = roomWalls(r)
+    let mainWallNet = 0
+    for (const w of walls) {
+      const wOps = (r.openings || []).filter(o => o.wall === w.index)
+      const opA = wOps.reduce((s, o) => s + o.width * o.height, 0)
+      const wNet = round2(Math.max(0, w.length * r.height - opA))
+      const wfId = r.wallFinishes?.[String(w.index)]
+      if (wfId) {
+        accentRows.push({ level: formatLevel(roomLevel(r)), room: r.name, wallNo: `第${w.index + 1}面背景墙`, mat: matName(wfId), area: wNet })
+      } else {
+        mainWallNet += wNet
+      }
+    }
     const perim = walls.reduce((s, w) => s + w.length, 0)
-    const openArea = (r.openings || []).reduce((s, o) => s + o.width * o.height, 0)
     const doorW = (r.openings || []).filter(o => o.kind !== 'window').reduce((s, o) => s + o.width, 0)
-    const wallNet = round2(Math.max(0, perim * r.height - openArea))
+    const wallNet = round2(mainWallNet)
     const baseLen = round2(Math.max(0, perim - doorW))
     const isOut = ['courtyard', 'terrace'].includes(r.kind)
     const ceilA = isOut ? 0 : floorA
@@ -1314,6 +1385,13 @@ export function generateBoqCsv(project, { level = null } = {}) {
     row(formatLevel(roomLevel(r)), r.name, matName(r.finishes?.floor), floorA, round2(floorA * 1.05), matName(r.finishes?.wall), wallNet, isOut ? 0 : baseLen, ceilA)
   }
   row('合计', `${rooms.length} 间`, '', round2(sumFloor), round2(sumFloor * 1.05), '', round2(sumWall), round2(sumBase), round2(sumCeil))
+
+  if (accentRows.length) {
+    row('')
+    row('一（附）、单面特色背景墙 / 护墙板独立主材面积')
+    row('楼层', '房间名称', '墙面位置', '背景墙材质', '净面积(m²)', '含5%损耗(m²)')
+    for (const a of accentRows) row(a.level, a.room, a.wallNo, a.mat, a.area, round2(a.area * 1.05))
+  }
 
   row('')
   row('二、门窗洞口采购统计表')
@@ -1327,5 +1405,52 @@ export function generateBoqCsv(project, { level = null } = {}) {
     row(b.code, b.name, MEP_META[b.kind]?.label || b.kind, b.wire, b.conduit, b.breaker, b.powerKw, b.lengthM, round2(b.lengthM * 1.1))
   }
   row('配电箱总计', sched.breakerSchedule.recommendedMain, '', '', '', '', `装机${sched.breakerSchedule.totalInstalledKw}kW / 计算${sched.breakerSchedule.demandKw}kW`, '', '')
+
+  // 四、水电点位与排水辅材开料统计（底盒/开关/插座/地漏/角阀/DN110排污）
+  const routes = getEffectiveRoutes(project)
+  let swCount = 0, sockCount = 0, valveCount = 0, apCount = 0
+  for (const rt of routes) {
+    const pts = rt.points || []
+    for (let i = 0; i < pts.length - 1; i++) {
+      const hD = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][2] - pts[i][2])
+      const vD = Math.abs(pts[i + 1][1] - pts[i][1])
+      if (hD <= 0.02 && vD > 0.15 && vD <= 1.8) {
+        if (rt.kind === 'light') swCount++
+        else if (rt.kind === 'power') sockCount++
+        else if (rt.kind === 'water') valveCount++
+        else if (rt.kind === 'network') apCount++
+      }
+    }
+  }
+  const bathCnt = rooms.filter(r => r.kind === 'bath').length
+  const kitCnt = rooms.filter(r => r.kind === 'kitchen' || r.kind === 'open_hall').length
+  const utilCnt = rooms.filter(r => /家政|洗衣/.test(r.name)).length
+  const drainFloorCnt = bathCnt * 2 + utilCnt
+  const box86Cnt = Math.max(rooms.length * 2, Math.ceil((swCount + sockCount + apCount) * 0.5))
+  row('')
+  row('四、水电点位与排水辅材开料估算（施工采购参考）')
+  row('材料名称', '规格/说明', '估算数量', '单位')
+  row('86 型暗装接线底盒', '阻燃 PVC 深化底盒', box86Cnt, '个')
+  row('照明开关面板（单/双/三控）', '含卧室床头双控', Math.max(rooms.length, Math.ceil(swCount * 0.5)), '个')
+  row('五孔/大功率/防水插座面板', '含厨卫防溅盒', Math.max(rooms.length * 2, Math.ceil(sockCount * 0.5)), '个')
+  row('冷热水三角阀与内丝弯头', '全铜防爆角阀', Math.max((bathCnt * 4 + kitCnt * 3), Math.ceil(valveCount * 0.5)), '套')
+  row('全铜防臭深水封地漏', 'DN50 干区/湿区/洗衣机', drainFloorCnt, '个')
+  row('DN110 静音排污管 / DN50 排水管', '含存水弯与 1.5% 坡度配件', round2(bathCnt * 4.5 + kitCnt * 2.5), '米')
+
+  // 五、软装家具采购清单 (FF&E Schedule)
+  const roomIds = new Set(rooms.map(r => r.id))
+  const roomMap = new Map(rooms.map(r => [r.id, r]))
+  const furnItems = (project.items || []).filter(it => roomIds.has(it.room))
+  if (furnItems.length) {
+    row('')
+    row('五、软装家具与 3D 模型采购清单 (FF&E Schedule)')
+    row('楼层', '所在房间', '家具名称', '宽 W(m)', '深 D(m)', '高 H(m)', '来源/资产')
+    for (const it of furnItems) {
+      const rm = roomMap.get(it.room)
+      const [sw, sh, sd] = it.size || [0.9, 0.8, 0.9]
+      const [sx, sy, sz] = it.scale || [1, 1, 1]
+      row(formatLevel(roomLevel(rm)), rm?.name || it.room, it.name, round2(sw * sx), round2(sd * sz), round2(sh * sy), it.asset || it.source || 'procedural')
+    }
+  }
   return '\uFEFF' + lines.join('\r\n') + '\r\n'
 }

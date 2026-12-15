@@ -200,6 +200,40 @@ function start({ project, source }) {
     }
   }
 
+  const DRAFT_KEY = 'room_canvas_draft_v1'
+  let draftTimer = 0
+  function saveLocalDraft() {
+    clearTimeout(draftTimer)
+    draftTimer = setTimeout(() => {
+      try {
+        if (!historyStack.dirty) return
+        localStorage.setItem(DRAFT_KEY, JSON.stringify({ ts: Date.now(), title: project.title, json: historyStack.lastJson }))
+      } catch { /* quota ignore */ }
+    }, 600)
+  }
+  function clearLocalDraft() {
+    clearTimeout(draftTimer)
+    try { localStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
+    const banner = $('#draft-banner')
+    if (banner) banner.hidden = true
+  }
+  function checkLocalDraftOnBoot() {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY)
+      if (!raw) return
+      const parsed = JSON.parse(raw)
+      if (!parsed?.json || parsed.json === historyStack.lastJson) return clearLocalDraft()
+      const banner = $('#draft-banner')
+      if (!banner) return
+      banner.hidden = false
+      $('#draft-restore').onclick = () => {
+        applySnapshotJson(parsed.json, '已恢复上次未保存的浏览器本地草稿！')
+        banner.hidden = true
+      }
+      $('#draft-ignore').onclick = () => clearLocalDraft()
+    } catch { clearLocalDraft() }
+  }
+
   function recordIfMutated() {
     if (historyStack.restoring) return
     const nowJson = captureSnapshot()
@@ -209,6 +243,7 @@ function start({ project, source }) {
     historyStack.redo.length = 0
     historyStack.lastJson = nowJson
     historyStack.dirty = true
+    saveLocalDraft()
     syncHistoryUI()
   }
 
@@ -400,6 +435,7 @@ function start({ project, source }) {
       document.body.dataset.source = body.source || 'private'
       historyStack.lastJson = captureSnapshot()
       historyStack.dirty = false
+      clearLocalDraft()
       syncHistoryUI()
       notify('已保存到 private/project.json（自动保留历史备份）。')
       return true
@@ -661,7 +697,36 @@ function start({ project, source }) {
     camSel.add(new Option('默认主相机', ''))
     for (const c of project.cameras || []) camSel.add(new Option(c.name, c.id))
     camSel.value = renderOpts.camera
-    camSel.onchange = () => { renderOpts.camera = camSel.value }
+    camSel.onchange = () => { renderOpts.camera = camSel.value; render() }
+
+    const camActRow = el('div', '', 'edit-row')
+    const activeCamObj = (project.cameras || []).find(c => c.id === renderOpts.camera)
+    const jumpCamBtn = button('飞至该机位', () => {
+      if (!activeCamObj) return notify('请先在上方选择一个已保存机位。')
+      if (mode === 'plan') mode = 'real'
+      const rmId = scene?.jumpToCamera(activeCamObj)
+      if (rmId) { room = rmId; notify(`已飞至渲染机位「${activeCamObj.name}」，可微调后重存。`) }
+      else notify('请先切至 3D 视图再预览机位。')
+    }, 'mini')
+    const renameCamBtn = button('重命名', () => {
+      if (!activeCamObj) return
+      const nextName = window.prompt('输入新的机位名称：', activeCamObj.name)
+      if (!nextName || !nextName.trim()) return
+      activeCamObj.name = nextName.trim().slice(0, 60)
+      notify(`已将机位重命名为「${activeCamObj.name}」。`)
+      render()
+    }, 'mini')
+    const delCamBtn = button('删除机位', () => {
+      if (!activeCamObj) return
+      project.cameras = (project.cameras || []).filter(c => c.id !== activeCamObj.id)
+      renderOpts.camera = project.cameras[0]?.id || ''
+      notify(`已删除机位「${activeCamObj.name}」（可按 Ctrl+Z 撤销）。`)
+      render()
+    }, 'mini')
+    jumpCamBtn.disabled = !activeCamObj
+    renameCamBtn.disabled = !activeCamObj
+    delCamBtn.disabled = !activeCamObj
+    camActRow.append(jumpCamBtn, renameCamBtn, delCamBtn)
 
     const engineSel = el('select')
     engineSel.add(new Option('Cycles 光追（推荐）', 'cycles'))
@@ -745,7 +810,7 @@ function start({ project, source }) {
     form.append(
       el('small', '渲染算力方案（可插拔）'), backendSel,
       el('p', activeBackend?.reason || ''),
-      el('small', '相机机位'), camSel, captureCamBtn,
+      el('small', '相机机位（支持飞回预览/重命名/删除）'), camSel, camActRow, captureCamBtn,
       el('small', '渲染引擎'), engineSel,
       el('small', '输出分辨率'), resSel,
       el('small', '采样数'), smpSel,
@@ -1570,9 +1635,11 @@ function start({ project, source }) {
     }
     panel.append(glbInput, button('上传自定义 3D 家具模型 (.glb / .gltf)', () => glbInput.click(), 'muted full'))
 
-    // 在线 3D 家具与灯具库（BlenderKit + Poly Haven CC0，一键下载真实 .glb 放入当前房间）
-    panel.append(el('h3', '在线 3D 家具与灯具库（BlenderKit / Poly Haven）'))
-    const libBox = el('section', '', 'detail edit-form')
+    // 在线 3D 家具与灯具库（收纳在折叠面板中，保持侧边栏清爽易读）
+    const libFold = el('details', '', 'fold')
+    if (libState.modelItems.length || libState.modelBusy) libFold.open = true
+    libFold.append(el('summary', '在线 3D 家具与灯具库（BlenderKit / Poly Haven CC0）'))
+    const libBox = el('section', '', 'edit-form')
     const srcTabs = el('div', '', 'tabs categories')
     for (const [sid, slabel] of [['blenderkit', 'BlenderKit 家具/灯具'], ['polyhaven', 'Poly Haven CC0 模型']]) {
       const sb = button(slabel, () => { libState.modelSource = sid; libState.modelItems = []; render() })
@@ -1641,7 +1708,8 @@ function start({ project, source }) {
       }
       libBox.append(oGrid)
     }
-    panel.append(libBox)
+    libFold.append(libBox)
+    panel.append(libFold)
 
     const roomItems = project.items.filter(it => it.room === targetRoom.id)
     panel.append(el('h3', `当前房间已添家具（${roomItems.length}）`))
@@ -1885,13 +1953,13 @@ function start({ project, source }) {
     }
     panel.append(el('h3', 'AI 个性化水电需求规划'), aiMepBox)
 
-    // 配电箱系统与空开/线径负荷表（自动同步至 CAD 施工图）
+    // 配电箱系统与空开/线径负荷表（折叠收纳，自动同步至 CAD 施工图）
     const brk = buildBreakerSchedule(project)
-    const brkBox = el('section', '', 'detail edit-form')
-    brkBox.append(
-      el('strong', `装机总功率 ${brk.totalInstalledKw} kW · 计算负荷 ${brk.demandKw} kW`),
-      el('small', `推荐入户总开：${brk.recommendedMain}`)
-    )
+    const brkFold = el('details', '', 'fold')
+    brkFold.open = true
+    brkFold.append(el('summary', `配电箱回路与线径/空开表（${brk.rows.length} 路 · 装机 ${brk.totalInstalledKw}kW / 计算 ${brk.demandKw}kW）`))
+    const brkBox = el('section', '', 'edit-form')
+    brkBox.append(el('small', `推荐入户总开：${brk.recommendedMain}`))
     const brkList = el('div', '', 'cad-sched')
     for (const r of brk.rows) {
       const row = el('div', '', 'cad-sched-row')
@@ -1899,7 +1967,8 @@ function start({ project, source }) {
       brkList.append(row)
     }
     brkBox.append(brkList)
-    panel.append(el('h3', `配电箱回路与线径/空开表（${brk.rows.length} 路）`), brkBox)
+    brkFold.append(brkBox)
+    panel.append(brkFold)
 
     const filterRoomObj = mepRoomId ? getRoom(mepRoomId) : null
     const lvRooms = level == null ? null : project.rooms.filter(r => roomLevel(r) === level)
@@ -2307,9 +2376,10 @@ function start({ project, source }) {
     const boqBtn = button('导出主材与水电工程量清单 (.csv / Excel)', () => {
       const csv = generateBoqCsv(project, { level: currentCadOptions().level })
       downloadText(`room-canvas-boq-${currentCadOptions().level == null ? 'all' : formatLevel(currentCadOptions().level)}.csv`, csv, 'text/csv;charset=utf-8')
-      notify('已导出含 5% 主材损耗与 10% 水电余量的 BOQ 工程量清单（Excel 直接打开不乱码）！')
+      notify('已导出含 5% 主材损耗、单面背景墙、软装表与水电开料数的 BOQ 清单！')
     }, 'muted full')
-    panel.append(previewBtn, dxfBtn, svgBtn, boqBtn)
+    const briefBtn = button('一键生成整案设计交底书 / 客户汇报 PDF', openBriefingDialog, 'muted full')
+    panel.append(previewBtn, dxfBtn, svgBtn, boqBtn, briefBtn)
 
     // 施工统计摘要（房间面积、门窗、水电回路）
     const statBox = el('section', '', 'detail edit-form')
@@ -2328,6 +2398,42 @@ function start({ project, source }) {
     statBox.append(el('small', `水电施工回路明细（共 ${sched.mep.length} 路，总估长 ${sched.mep.reduce((s, m) => s + m.lengthM, 0).toFixed(1)} m）：`), mepList)
     panel.append(el('h3', '施工明细与水电回路统计'), statBox,
       el('p', '提示：导出的 .dxf 采用通用 AutoCAD R12 (AC1009) 毫米标准，可直接用 AutoCAD、天正建筑、中望 CAD、LibreCAD 或 SketchUp 打开继续深化出图。'))
+  }
+
+  function openBriefingDialog() {
+    const sched = collectCadSchedules(project, { level: currentCadOptions().level })
+    const brk = sched.breakerSchedule
+    const matName = id => (project.materials || []).find(m => m.id === id)?.name || id
+    const dlg = $('#brief-dialog')
+    const body = $('#brief-body')
+    $('#brief-title').textContent = `${project.title} · 整案设计交底与施工汇报书`
+    const roomRowsHtml = sched.rooms.map(r => {
+      const rm = getRoom(r.id)
+      return `<tr><td>${r.levelLabel}</td><td>${r.name}</td><td>${r.widthMm}×${r.depthMm}×${r.heightMm}</td><td>${r.area} m²</td><td>${matName(rm?.finishes?.floor)} / ${matName(rm?.finishes?.wall)}</td></tr>`
+    }).join('')
+    const brkRowsHtml = brk.rows.map(b =>
+      `<tr><td>${b.code}</td><td>${b.name}</td><td>${b.wire}</td><td>${b.breaker}</td><td>${b.powerKw > 0 ? b.powerKw + ' kW' : '-'}</td><td>${b.lengthM} m</td></tr>`
+    ).join('')
+    const furnRowsHtml = (project.items || []).map(it => {
+      const rm = getRoom(it.room)
+      const [sw, sh, sd] = it.size || [0.9, 0.8, 0.9]
+      const [sx, sy, sz] = it.scale || [1, 1, 1]
+      return `<tr><td>${rm?.name || it.room}</td><td>${it.name}</td><td>${(sw * sx).toFixed(2)}×${(sd * sz).toFixed(2)}×${(sh * sy).toFixed(2)} m</td><td>${it.asset || it.source || 'procedural'}</td></tr>`
+    }).join('')
+    body.innerHTML = `
+      <p><strong>项目名称：</strong>${project.title}　|　<strong>总空间数：</strong>${sched.rooms.length} 间　|　<strong>总面积：</strong>${sched.totalArea} m²　|　<strong>日期：</strong>${new Date().toISOString().slice(0, 10)}</p>
+      <h3>一、各楼层空间尺寸与主材配置</h3>
+      <table class="brief-table"><thead><tr><th>楼层</th><th>房间名称</th><th>宽×深×高 (mm)</th><th>面积</th><th>地面 / 墙面主材</th></tr></thead><tbody>${roomRowsHtml}</tbody></table>
+      <h3>二、配电箱系统与给排水回路表（装机 ${brk.totalInstalledKw} kW · 计算负荷 ${brk.demandKw} kW · ${brk.recommendedMain}）</h3>
+      <table class="brief-table"><thead><tr><th>编号</th><th>回路名称</th><th>线缆/管径</th><th>空开/阀门</th><th>负荷</th><th>估长</th></tr></thead><tbody>${brkRowsHtml}</tbody></table>
+      ${furnRowsHtml ? `<h3>三、独立软装家具与 3D 资产清单（共 ${(project.items || []).length} 件）</h3><table class="brief-table"><thead><tr><th>所在房间</th><th>家具名称</th><th>宽×深×高</th><th>资产来源</th></tr></thead><tbody>${furnRowsHtml}</tbody></table>` : ''}
+      <h3>四、施工技术交底要点</h3>
+      <p>1. 所有给水走顶保温下返，强弱电分槽间距 ≥ 480 mm；卫生间设 DN110 排污立管、305 mm 马桶坑距与 i=1.5% 坡度防臭地漏。</p>
+      <p>2. 本交底书可配合「施工图」导出的标准毫米级 AutoCAD DXF 与 BOQ Excel 清单同步移交施工队与主材供应商。</p>
+    `
+    $('#brief-print').onclick = () => window.print()
+    $('#brief-close').onclick = () => dlg.close()
+    dlg.showModal()
   }
 
   function sheet() {
@@ -2379,18 +2485,38 @@ function start({ project, source }) {
           kind: mepKind,
           roomId: mepRoomId || null,
           routeId: (route && route !== '__all__' && !route.startsWith('__kind__:')) ? route : null,
-          onMovePoint: (rtId, ptIdx, nx, nz) => {
+          onMovePoint: (rtId, ptIdx, rawX, rawZ) => {
             const rt = (project.routes || []).find(x => x.id === rtId)
             if (!rt || !rt.points?.[ptIdx]) return
-            const oldX = rt.points[ptIdx][0], oldZ = rt.points[ptIdx][2]
-            // 同步移动末端立管上下两点（保持垂直上下返与正交对齐）
-            for (const idx of [ptIdx - 1, ptIdx, ptIdx + 1]) {
-              if (rt.points[idx] && Math.abs(rt.points[idx][0] - oldX) < 0.03 && Math.abs(rt.points[idx][2] - oldZ) < 0.03) {
-                rt.points[idx][0] = nx
-                rt.points[idx][2] = nz
+            const oldX = rt.points[ptIdx][0], oldZ = rt.points[ptIdx][2], oldY = rt.points[ptIdx][1]
+            const ownerRoom = project.rooms.find(rm => {
+              const b = roomBounds(rm), ev = roomElevation(rm)
+              return oldX >= b.x - 0.15 && oldX <= b.maxX + 0.15 && oldZ >= b.z - 0.15 && oldZ <= b.maxZ + 0.15 && oldY >= ev - 0.2 && oldY <= ev + rm.height + 0.2
+            }) || getRoom(rt.room)
+            let nx = rawX, nz = rawZ
+            if (ownerRoom) {
+              const b = roomBounds(ownerRoom)
+              nx = Number(Math.max(b.x + 0.12, Math.min(b.maxX - 0.12, rawX)).toFixed(2))
+              nz = Number(Math.max(b.z + 0.12, Math.min(b.maxZ - 0.12, rawZ)).toFixed(2))
+            }
+            let s = ptIdx, e = ptIdx
+            while (s > 0 && Math.abs(rt.points[s - 1][0] - oldX) < 0.03 && Math.abs(rt.points[s - 1][2] - oldZ) < 0.03) s--
+            while (e < rt.points.length - 1 && Math.abs(rt.points[e + 1][0] - oldX) < 0.03 && Math.abs(rt.points[e + 1][2] - oldZ) < 0.03) e++
+            for (let k = s; k <= e; k++) { rt.points[k][0] = nx; rt.points[k][2] = nz }
+            if (s > 0) {
+              const prev = rt.points[s - 1]
+              if (Math.abs(prev[0] - nx) > 0.02 && Math.abs(prev[2] - nz) > 0.02) {
+                rt.points.splice(s, 0, [nx, prev[1], prev[2]])
+                e++
               }
             }
-            notify(`已在 2D 平面微调「${rt.name}」末端点位至 X=${nx}m, Z=${nz}m（支持 Ctrl+Z 撤销）。`)
+            if (e < rt.points.length - 1) {
+              const after = rt.points[e + 1]
+              if (Math.abs(after[0] - nx) > 0.02 && Math.abs(after[2] - nz) > 0.02) {
+                rt.points.splice(e + 1, 0, [after[0], after[1], nz])
+              }
+            }
+            notify(`已正交微调「${rt.name}」末端点位至 X=${nx}m, Z=${nz}m（支持 Ctrl+Z 撤销）。`)
             rebuildSceneNow()
           }
         }
@@ -2542,6 +2668,8 @@ function start({ project, source }) {
   $('#projects-close').onclick = () => $('#projects-dialog').close()
   $('#history-btn').onclick = openHistoryDialog
   $('#history-close').onclick = () => $('#history-dialog').close()
+  $('#keys-btn').onclick = () => $('#keys-dialog').showModal()
+  $('#keys-close').onclick = () => $('#keys-dialog').close()
   for (const b of all('[data-guide]')) b.onclick = () => show(b.dataset.guide)
   $('#guide-hide').onclick = () => { $('#guide-bar').hidden = true }
   $('#reduce').onclick = () => { reduced = !reduced; render() }
@@ -2581,7 +2709,13 @@ function start({ project, source }) {
       redoAction()
       return
     }
-    if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open || $('#cad-dialog')?.open || $('#history-dialog')?.open || $('#projects-dialog')?.open) return
+    if (!typing && e.key === '?') {
+      e.preventDefault()
+      const kd = $('#keys-dialog')
+      if (kd) kd.open ? kd.close() : kd.showModal()
+      return
+    }
+    if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open || $('#cad-dialog')?.open || $('#history-dialog')?.open || $('#projects-dialog')?.open || $('#keys-dialog')?.open || $('#brief-dialog')?.open) return
     if (tool === 'edit' && editor.isBusy()) return editor.cancelActive()
     if (room && tool !== 'edit') home()
     else if (tool) show('')
@@ -2595,6 +2729,7 @@ function start({ project, source }) {
   window.addEventListener('pagehide', e => { if (!e.persisted) scene?.dispose() })
   document.body.dataset.source = source
   notify('')
+  checkLocalDraftOnBoot()
   render()
 }
 

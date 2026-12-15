@@ -72,4 +72,14 @@ test('generateCadSvg 与 collectCadSchedules 生成完整矢量施工蓝图、�
   bathProj.rooms[0].kind = 'bath'
   const drainSvg = generateCadSvg(bathProj, { sheet: 'mep' })
   assert.ok(drainSvg.includes('DN110污立管') && drainSvg.includes('坑距305') && drainSvg.includes('DL地漏'))
+
+  // P3: 验证立面图真实投影 project.items、拆改图门窗新开/封堵、BOQ 单面背景墙 + 软装表 + 辅材开料
+  const richProj = structuredClone(proj)
+  richProj.version = 2
+  richProj.rooms[0].wallFinishes = { '0': 'cocoa' }
+  richProj.items = [{ id: 'it_ward_1', name: '高定胡桃木衣柜', room: richProj.rooms[0].id, position: [2.0, 0, 0.35], size: [2.0, 2.35, 0.58] }]
+  const elevWithFurn = generateCadSvg(richProj, { sheet: 'elevation', elevationRoomId: richProj.rooms[0].id })
+  assert.ok(elevWithFurn.includes('高定胡桃木衣柜'), '立面图应投影贴墙独立家具')
+  const richBoq = generateBoqCsv(richProj)
+  assert.ok(richBoq.includes('单面特色背景墙') && richBoq.includes('86 型暗装接线底盒') && richBoq.includes('软装家具与 3D 模型采购清单'))
 })

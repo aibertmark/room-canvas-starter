@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { furnish } from './furnish.js'
 import { openingSill, pointInPolygon, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
@@ -428,7 +429,17 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
   renderer.toneMapping = THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure = 1.04
+  renderer.toneMappingExposure = 1.06
+  let envRT = null
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer)
+    const roomEnv = new RoomEnvironment()
+    envRT = pmrem.fromScene(roomEnv, 0.04)
+    scene.environment = envRT.texture
+    scene.environmentIntensity = 0.45
+    roomEnv.dispose()
+    pmrem.dispose()
+  } catch { /* fallback without IBL */ }
   const canvas = renderer.domElement
   Object.assign(canvas.style, { display: 'block', width: '100%', height: '100%', touchAction: 'none', cursor: 'grab' })
   canvas.tabIndex = 0
@@ -637,7 +648,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     }
     const next = mepActive ? null : lookup.get(state.room) || null
     if (!initialized || next !== target || (movement && instant)) aim(next, instant)
-    const sunlight = state.lighting === 'day' ? 1 : 0
+    const sunlight = state.lighting === 'night' ? 0 : 1
     if (instant) {
       light = sunlight
       relight = null
@@ -690,15 +701,21 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   }
 
   function illuminate() {
-    scene.background.copy(night).lerp(day, light)
-    sky.intensity = lerp(1.05, 2.15, light)
-    sun.color.copy(warm).lerp(neutral, light)
-    sun.intensity = lerp(1.4, 1.96, light)
+    const modeL = state.lighting || 'day'
+    const bgDay = modeL === 'warm2700' ? new THREE.Color(0xf3ece2) : modeL === 'cool4000' ? new THREE.Color(0xf0f4f8) : day
+    const sunDay = modeL === 'warm2700' ? new THREE.Color(0xffdba8) : modeL === 'cool4000' ? new THREE.Color(0xf5f9ff) : neutral
+    const lampCol = modeL === 'warm2700' ? 0xffc682 : modeL === 'cool4000' ? 0xfff8f0 : 0xffdfb8
+    scene.background.copy(night).lerp(bgDay, light)
+    if (envRT) scene.environmentIntensity = lerp(0.18, modeL === 'warm2700' ? 0.38 : 0.48, light)
+    sky.intensity = lerp(1.05, modeL === 'warm2700' ? 1.85 : 2.15, light)
+    sun.color.copy(warm).lerp(sunDay, light)
+    sun.intensity = lerp(1.4, modeL === 'warm2700' ? 1.82 : 1.96, light)
+    lamp.color.setHex(lampCol)
     lamp.intensity = 0
     if (active) {
       lamp.position.copy(active.center)
       lamp.position.y = active.elev + active.data.height - 0.18
-      lamp.intensity = lerp(3.9, 0.65, light) * smoothstep(travel, 0.45, 1)
+      lamp.intensity = lerp(4.0, modeL === 'warm2700' ? 2.2 : 0.75, light) * smoothstep(travel, 0.45, 1)
     }
   }
 
@@ -830,8 +847,18 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       setRayFromEvent(e)
       if (ray.ray.intersectPlane(dragPlane, dragHit)) {
         const { entry, offsetX, offsetZ } = draggingItem
-        const lx = clamp(dragHit.x + offsetX - entry.bounds.x, 0.15, Math.max(0.2, entry.bounds.width - 0.15))
-        const lz = clamp(dragHit.z + offsetZ - entry.bounds.z, 0.15, Math.max(0.2, entry.bounds.depth - 0.15))
+        const baseSz = entry.item.size || [0.9, 0.8, 0.9]
+        const sc = entry.item.scale || [1, 1, 1]
+        const ry = entry.item.rotation?.[1] || 0
+        const hx = Math.min(entry.bounds.width * 0.46, (Math.abs(Math.cos(ry)) * baseSz[0] * sc[0] + Math.abs(Math.sin(ry)) * baseSz[2] * sc[2]) * 0.5 + 0.04)
+        const hz = Math.min(entry.bounds.depth * 0.46, (Math.abs(Math.sin(ry)) * baseSz[0] * sc[0] + Math.abs(Math.cos(ry)) * baseSz[2] * sc[2]) * 0.5 + 0.04)
+        let lx = clamp(dragHit.x + offsetX - entry.bounds.x, hx, Math.max(hx, entry.bounds.width - hx))
+        let lz = clamp(dragHit.z + offsetZ - entry.bounds.z, hz, Math.max(hz, entry.bounds.depth - hz))
+        // 距墙 16cm 内自动贴墙磁吸对齐
+        if (Math.abs(lx - hx) < 0.16) lx = hx
+        else if (Math.abs(lx - (entry.bounds.width - hx)) < 0.16) lx = entry.bounds.width - hx
+        if (Math.abs(lz - hz) < 0.16) lz = hz
+        else if (Math.abs(lz - (entry.bounds.depth - hz)) < 0.16) lz = entry.bounds.depth - hz
         entry.holder.position.x = lx
         entry.holder.position.z = lz
         entry.item.position[0] = Number(lx.toFixed(2))
@@ -941,6 +968,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     }
     for (const texture of textures) texture.dispose()
     modelCache.clear()
+    if (envRT) { envRT.dispose(); envRT = null }
     surfaces.dispose()
     sun.shadow.dispose()
     renderer.dispose()
@@ -978,5 +1006,33 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     }
   }
 
-  return { update, registerMaterial, updateItemTransform, captureCamera, snapshot, dispose }
+  function jumpToCamera(cam) {
+    if (disposed || !cam || !Array.isArray(cam.position) || !Array.isArray(cam.target)) return false
+    const [px, py, pz] = cam.position
+    const [tx, ty, tz] = cam.target
+    const hostRoom = rooms.find(rm =>
+      px >= rm.bounds.x - 0.25 && px <= rm.bounds.maxX + 0.25 &&
+      pz >= rm.bounds.z - 0.25 && pz <= rm.bounds.maxZ + 0.25 &&
+      py >= rm.elev - 0.25 && py <= rm.elev + rm.data.height + 0.25
+    ) || rooms[0]
+    if (!hostRoom) return false
+    active = target = hostRoom
+    travel = 1
+    movement = null
+    const b = hostRoom.bounds
+    const baseEyeX = hostRoom.center.x
+    const baseEyeZ = b.z + b.depth - Math.min(0.23, b.depth * 0.18)
+    const baseEyeY = hostRoom.elev + Math.min(1.55, hostRoom.data.height * 0.58)
+    interior.walkX = px - baseEyeX
+    interior.walkZ = pz - baseEyeZ
+    interior.eyeDelta = py - baseEyeY
+    const dx = tx - px, dy = ty - py, dz = tz - pz
+    interior.yaw = Math.atan2(-dx, -dz)
+    interior.tilt = clamp(Math.atan2(-dy, Math.max(0.05, Math.hypot(dx, dz))), -0.62, 0.65)
+    interior.zoom = 1
+    redraw()
+    return hostRoom.data.id
+  }
+
+  return { update, registerMaterial, updateItemTransform, captureCamera, jumpToCamera, snapshot, dispose }
 }

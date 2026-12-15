@@ -466,7 +466,9 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const openingsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const furnitureLayer = add(svg, 'g', { class: 'plan-furniture' })
   const mepLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
+  const cameraLayer = add(svg, 'g', { class: 'plan-cameras', 'pointer-events': 'none' })
   const overlayLayer = add(svg, 'g')
+  const measureLayer = add(svg, 'g', { class: 'plan-measure', 'pointer-events': 'none' })
   const hoverLayer = add(svg, 'g', { 'pointer-events': 'none' })
 
   const interactiveSelect = !edit || edit.mode === 'select'
@@ -682,9 +684,65 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     })
   }
 
-  const pz = panZoomStore.get(host) || { k: 1, tx: 0, ty: 0 }
+  const pz = panZoomStore.get(host) || { k: 1, tx: 0, ty: 0, measuring: false, measurePts: [] }
   panZoomStore.set(host, pz)
   let lastSize = { w: 0, h: 0 }
+
+  function renderMeasure() {
+    measureLayer.replaceChildren()
+    const pts = pz.measurePts || []
+    if (!pts.length) return
+    const sc = pts.map(([wx, wz]) => toScreen(wx, wz))
+    if (sc.length === 2) {
+      add(measureLayer, 'line', {
+        x1: sc[0][0], y1: sc[0][1], x2: sc[1][0], y2: sc[1][1],
+        stroke: highlight, 'stroke-width': 2.4, 'stroke-dasharray': '6 4'
+      })
+      const dist = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+      const mx = (sc[0][0] + sc[1][0]) / 2, my = (sc[0][1] + sc[1][1]) / 2 - 14
+      const lbl = `${dist.toFixed(2)} m（${Math.round(dist * 1000)} mm）`
+      const bw = lbl.length * 7.5 + 16
+      add(measureLayer, 'rect', { x: mx - bw / 2, y: my - 11, width: bw, height: 22, rx: 11, fill: '#fff4eb', stroke: highlight, 'stroke-width': 1.2 })
+      add(measureLayer, 'text', { x: mx, y: my, fill: highlight, 'font-size': 11.5, 'font-weight': 700 }, lbl)
+    }
+    for (const [sx, sy] of sc) {
+      add(measureLayer, 'circle', { cx: sx, cy: sy, r: 5, fill: highlight, stroke: 'white', 'stroke-width': 2 })
+    }
+  }
+
+  function renderCameras2d() {
+    cameraLayer.replaceChildren()
+    const cams = project.cameras || []
+    if (!cams.length || !rooms.length) return
+    const elevMin = Math.min(...rooms.map(roomElevation)) - 0.3
+    const elevMax = Math.max(...rooms.map(r => roomElevation(r) + r.height)) + 0.3
+    for (const cam of cams) {
+      if (!Array.isArray(cam.position) || !Array.isArray(cam.target)) continue
+      const [px, py, pzC] = cam.position
+      if (py < elevMin || py > elevMax) continue
+      const [tx, , tz] = cam.target
+      const [cx, cy] = toScreen(px, pzC)
+      const ang = Math.atan2(tz - pzC, tx - px)
+      const coneLen = Math.max(24, Math.min(48, view.scale * 0.9))
+      const halfFov = ((Number(cam.fov || 50) * Math.PI) / 180) * 0.42
+      const p1x = cx + Math.cos(ang - halfFov) * coneLen, p1y = cy + Math.sin(ang - halfFov) * coneLen
+      const p2x = cx + Math.cos(ang + halfFov) * coneLen, p2y = cy + Math.sin(ang + halfFov) * coneLen
+      const g = add(cameraLayer, 'g')
+      add(g, 'path', { d: `M${cx} ${cy} L${p1x} ${p1y} L${p2x} ${p2y} Z`, fill: '#2a7b6f', 'fill-opacity': 0.18, stroke: '#2a7b6f', 'stroke-width': 1, 'stroke-dasharray': '3 2' })
+      add(g, 'circle', { cx, cy, r: 4.5, fill: '#2a7b6f', stroke: 'white', 'stroke-width': 1.5 })
+      add(g, 'text', { x: cx, y: cy - 10, fill: '#215d54', 'font-size': 9.5, 'font-weight': 600 }, cam.name.slice(0, 10))
+    }
+  }
+
+  svg.addEventListener('click', e => {
+    if (!pz.measuring) return
+    e.stopPropagation()
+    const [wx, wz] = toWorld(e.clientX, e.clientY)
+    const pt = [Number((Math.round(wx * 20) / 20).toFixed(2)), Number((Math.round(wz * 20) / 20).toFixed(2))]
+    if (!pz.measurePts || pz.measurePts.length >= 2) pz.measurePts = [pt]
+    else pz.measurePts.push(pt)
+    renderMeasure()
+  }, true)
 
   // 滚轮缩放（围绕鼠标指针无级缩放 0.6× ~ 6×）与背景拖拽平移
   svg.addEventListener('wheel', e => {
@@ -735,10 +793,20 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   zReset.type = 'button'; zReset.textContent = Math.round(pz.k * 100) + '%'; zReset.title = '重置平面图缩放与平移'
   const zIn = host.ownerDocument.createElement('button')
   zIn.type = 'button'; zIn.textContent = '+'; zIn.title = '放大平面图'
+  const zMeasure = host.ownerDocument.createElement('button')
+  zMeasure.type = 'button'; zMeasure.textContent = '测距'; zMeasure.title = '点击两点测量净距 (m / mm)'
+  zMeasure.setAttribute('aria-pressed', String(Boolean(pz.measuring)))
   zOut.onclick = () => { pz.k = Math.max(0.6, pz.k / 1.25); if (lastSize.w) layout(lastSize.w, lastSize.h) }
   zIn.onclick = () => { pz.k = Math.min(6, pz.k * 1.25); if (lastSize.w) layout(lastSize.w, lastSize.h) }
   zReset.onclick = () => { pz.k = 1; pz.tx = 0; pz.ty = 0; if (lastSize.w) layout(lastSize.w, lastSize.h) }
-  zoomBar.append(zOut, zReset, zIn)
+  zMeasure.onclick = () => {
+    pz.measuring = !pz.measuring
+    if (!pz.measuring) pz.measurePts = []
+    zMeasure.setAttribute('aria-pressed', String(pz.measuring))
+    svg.style.cursor = pz.measuring ? 'crosshair' : (edit && edit.mode !== 'select' ? 'crosshair' : '')
+    renderMeasure()
+  }
+  zoomBar.append(zOut, zReset, zIn, zMeasure)
   host.append(zoomBar)
 
   function layout(w, h) {
@@ -779,6 +847,8 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
     drawFurniture2d(furnitureLayer, project.items || [], rooms, x, y, left, top, scale, toWorld, furnitureView)
     drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, toWorld, mepView)
+    renderCameras2d()
+    renderMeasure()
     if (rooms.some(r => flaggedIds.has(r.id))) {
       const badge = add(guides, 'g', { transform: 'translate(16 18)' })
       add(badge, 'rect', { x: 0, y: 0, width: 248, height: 26, rx: 13, fill: '#fff4e5', stroke: highlight, 'stroke-width': 1 })

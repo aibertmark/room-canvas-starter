@@ -187,6 +187,7 @@ const modules = new Map([
   ...['three.module.js', 'three.core.js']
     .map(name => ['/vendor/' + name, 'node_modules/three/build/' + name]),
   ['/vendor/addons/geometries/RoundedBoxGeometry.js', 'node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js'],
+  ['/vendor/addons/environments/RoomEnvironment.js', 'node_modules/three/examples/jsm/environments/RoomEnvironment.js'],
   ['/vendor/addons/loaders/GLTFLoader.js', 'node_modules/three/examples/jsm/loaders/GLTFLoader.js'],
   ['/vendor/addons/utils/BufferGeometryUtils.js', 'node_modules/three/examples/jsm/utils/BufferGeometryUtils.js']
 ])

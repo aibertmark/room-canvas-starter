@@ -46,6 +46,11 @@
           <button data-guide="render">⑤ 3D/AI 出图</button>
           <button id="guide-hide" class="square" aria-label="收起流程指引" title="收起流程指引">×</button>
         </div>
+        <div id="draft-banner" class="draft-banner" hidden>
+          <span>检测到上次未保存草稿</span>
+          <button id="draft-restore" class="mini save-now">恢复草稿</button>
+          <button id="draft-ignore" class="mini">忽略</button>
+        </div>
         <div id="view"></div>
         <div id="plan" hidden></div>
         <p id="status" role="status">正在加载空间…</p>
@@ -75,11 +80,12 @@
         <select id="levels" aria-label="楼层" hidden></select>
         <select id="rooms" aria-label="房间"></select>
         <button id="reduce" title="跟随系统或手动减少动态效果">减少动效</button>
+        <button id="keys-btn" class="square" title="快捷键速查 (?)" aria-label="快捷键速查">?</button>
       </div>
       <span id="hint"></span>
       <div class="right">
-        <div id="time" class="tabs" role="group" aria-label="光照">
-          <button data-light="day">白天</button><button data-light="night">夜晚</button>
+        <div id="time" class="tabs" role="group" aria-label="光照色温">
+          <button data-light="warm2700">2700K</button><button data-light="day">白天</button><button data-light="cool4000">4000K</button><button data-light="night">夜晚</button>
         </div>
         <div id="schemes" class="tabs" role="group" aria-label="材质方案">
           <button data-scheme="A">方案 A</button><button data-scheme="B">方案 B</button>
@@ -117,6 +123,32 @@
       <button id="projects-close">关闭</button>
     </div>
     <div id="projects-body" class="history-list"></div>
+  </dialog>
+  <dialog id="keys-dialog" class="history-dialog" aria-label="快捷键速查">
+    <div class="cad-bar">
+      <strong>快捷键与高频操作速查</strong>
+      <button id="keys-close">关闭</button>
+    </div>
+    <div class="keys-grid">
+      <div class="history-row"><strong>Ctrl / Cmd + Z</strong><small>全局撤销（最多 40 步）</small></div>
+      <div class="history-row"><strong>Ctrl / Cmd + Shift + Z</strong><small>重做操作</small></div>
+      <div class="history-row"><strong>Ctrl / Cmd + S</strong><small>一键保存到本地项目</small></div>
+      <div class="history-row"><strong>W / A / S / D</strong><small>3D 房间内自由漫游走动</small></div>
+      <div class="history-row"><strong>Q / E</strong><small>3D 漫游时降低 / 升高视点高度</small></div>
+      <div class="history-row"><strong>R / Delete</strong><small>3D 选中家具旋转 90° / 删除</small></div>
+      <div class="history-row"><strong>2D 滚轮 / 拖空白 / 测距</strong><small>2D 平面无级缩放、平移与两点量距</small></div>
+      <div class="history-row"><strong>Esc / ?</strong><small>返回全屋或收起工具 / 打开本速查</small></div>
+    </div>
+  </dialog>
+  <dialog id="brief-dialog" class="cad-dialog" aria-label="整案设计交底与客户汇报书">
+    <div class="cad-bar">
+      <strong id="brief-title">整案设计交底书</strong>
+      <div class="cad-actions">
+        <button id="brief-print" class="primary">打印 / 另存 PDF</button>
+        <button id="brief-close">关闭</button>
+      </div>
+    </div>
+    <div id="brief-body" class="brief-body"></div>
   </dialog>
   <noscript>需要在浏览器中启用 JavaScript。</noscript>
 </body>
