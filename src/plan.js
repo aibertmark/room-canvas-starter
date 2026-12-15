@@ -153,13 +153,13 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   observers.get(host)?.disconnect()
   host.replaceChildren()
   const { materials } = project
-  const rooms = level == null ? project.rooms : project.rooms.filter(r => roomLevel(r) === level)
-  if (!rooms.length) return
+  const hideRooms = Boolean(edit?.hideRooms && project.floorplan)
+  const rooms = hideRooms ? [] : (level == null ? project.rooms : project.rooms.filter(r => roomLevel(r) === level))
   const boxes = rooms.map(roomBounds)
-  let left = Math.min(...boxes.map(b => b.x))
-  let top = Math.min(...boxes.map(b => b.z))
-  let right = Math.max(...boxes.map(b => b.maxX))
-  let bottom = Math.max(...boxes.map(b => b.maxZ))
+  let left = boxes.length ? Math.min(...boxes.map(b => b.x)) : Infinity
+  let top = boxes.length ? Math.min(...boxes.map(b => b.z)) : Infinity
+  let right = boxes.length ? Math.max(...boxes.map(b => b.maxX)) : -Infinity
+  let bottom = boxes.length ? Math.max(...boxes.map(b => b.maxZ)) : -Infinity
   const fp = project.floorplan
   if (fp && fp.widthPx && fp.heightPx && fp.pixelsPerMeter > 0) {
     const [ox, oz] = fp.origin || [0, 0]
@@ -170,6 +170,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     right = Math.max(right, ox + fw)
     bottom = Math.max(bottom, oz + fh)
   }
+  if (!Number.isFinite(left)) return
   const width = Math.max(0.5, right - left)
   const depth = Math.max(0.5, bottom - top)
   const colors = new Map(materials.map(m => [m.id, m.color]))
@@ -421,7 +422,8 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
       const img = add(underlay, 'image', {
         href: '/assets/' + encodeURIComponent(fp.file),
         x: ix, y: iy, width: imgW, height: imgH,
-        opacity: fp.opacity ?? 0.4, preserveAspectRatio: 'none'
+        opacity: hideRooms ? Math.max(fp.opacity ?? 0.9, 0.85) : (fp.opacity ?? 0.45),
+        preserveAspectRatio: 'none'
       })
       if (fp.rotation) img.setAttribute('transform', `rotate(${fp.rotation} ${ix} ${iy})`)
     }

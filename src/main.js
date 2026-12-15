@@ -151,6 +151,9 @@ function start({ project, source }) {
     enter(null)
   }
   function switchMode(next) {
+    if (next !== 'plan' && !project.rooms.length) {
+      return notify('请先在平面底图上画出至少 1 个房间，再切回 3D 视图。')
+    }
     if (tool === 'edit') editor.reset()
     tool = ''
     route = null

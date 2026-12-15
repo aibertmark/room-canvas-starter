@@ -71,6 +71,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
   let draftPoints = []
   let pendingDxf = null
   let dirty = false
+  let hideRooms = false
 
   function markDirty() {
     dirty = true
@@ -119,6 +120,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     }
     project.rooms.push(room)
     draftPoints = []
+    hideRooms = false
     mode = 'select'
     dirty = true
     setRoom(id)
@@ -231,14 +233,16 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         file: safeName,
         pixelsPerMeter: Math.max(10, Math.round(dims.width / 10)),
         origin: [0, 0],
-        opacity: 0.45,
+        opacity: 0.92,
         widthPx: dims.width,
         heightPx: dims.height
       }
+      hideRooms = true
       dirty = true
       mode = 'calibrate'
       calibPoints = []
-      notify('底图已加载！请在图上点击已知长度的两端完成比例尺校准。')
+      setRoom(null)
+      notify('新底图已替换显示（已自动隐藏旧房间层）。点图上已知尺寸两端完成校准，或取消隐藏叠加描图。')
       onMutate()
     } catch (err) {
       notify(err.message || '上传平面图失败。')
@@ -297,6 +301,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
       mode,
       calibPoints,
       draftPoints,
+      hideRooms,
       onCalibPoint(wx, wz) {
         if (calibPoints.length >= 2) calibPoints = []
         calibPoints.push([wx, wz])
@@ -420,14 +425,38 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
           dirty = true
           onMutate()
         }
-        meta.append(opLabel, opRange)
+        const hideLabel = el('label', '', 'render-check')
+        const hideBox = el('input')
+        hideBox.type = 'checkbox'
+        hideBox.checked = hideRooms
+        hideBox.onchange = () => {
+          hideRooms = hideBox.checked
+          onMutate()
+        }
+        hideLabel.append(hideBox, document.createTextNode('仅看新底图（隐藏已有房间层）'))
+        meta.append(opLabel, opRange, hideLabel)
       }
-      meta.append(btn('移除底图引用', () => {
-        delete project.floorplan
-        pendingDxf = null
-        dirty = true
-        onMutate()
-      }, 'muted'))
+      meta.append(
+        btn('清空旧房间（从新底图重新画）', () => {
+          project.rooms = []
+          project.routes = []
+          if (project.items) project.items = []
+          if (project.cameras) project.cameras = []
+          hideRooms = false
+          setRoom(null)
+          dirty = true
+          mode = 'draw'
+          notify('已清空旧房间，现在可以直接点「画房间」沿新底图描边（画完至少 1 个房间后即可保存）。')
+          onMutate({ rebuildScene: true })
+        }, 'muted full'),
+        btn('移除底图引用', () => {
+          delete project.floorplan
+          pendingDxf = null
+          hideRooms = false
+          dirty = true
+          onMutate()
+        }, 'muted')
+      )
       panel.append(meta)
     }
 
