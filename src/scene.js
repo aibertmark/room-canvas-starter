@@ -100,7 +100,7 @@ function buildProceduralItem(item, palette, wood) {
   return grp
 }
 
-function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh, redraw) {
+function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh, redraw, itemHolders) {
   const contour = roomContour(data)
   const bounds = roomBounds(data)
   const centroid = roomCentroid(data)
@@ -266,25 +266,34 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     }
   }
 
-  // 2. 用户自定义摆放的家具与 .glb/.gltf 3D 资产（叠加显示，不清空底图软装）
+  // 2. 用户自定义摆放的家具与 .glb/.gltf 3D 资产（叠加显示，支持 3D 鼠标直接拖拽与滑块实时缩放）
   if (roomItems.length > 0) {
     for (const item of roomItems) {
       const holder = new THREE.Group()
       holder.position.set(...item.position)
       if (item.rotation) holder.rotation.set(...item.rotation)
       if (item.scale) holder.scale.set(...item.scale)
+      holder.userData.rcItemId = item.id
       furniture.add(holder)
 
+      const tagItem = obj => {
+        if (obj.isMesh) obj.userData.rcItemId = item.id
+      }
       const styled = buildProceduralItem(item, palette, materials.wood)
+      styled.traverse(tagItem)
       holder.add(styled)
+      itemHolders.set(item.id, { holder, item, roomId: data.id, bounds, elev })
 
       if (item.asset) {
         loadModel(item.asset).then(sceneObj => {
           if (!sceneObj) return
           styled.visible = false
           const clone = sceneObj.clone(true)
+          clone.traverse(o => {
+            tagItem(o)
+            registerMesh(o)
+          })
           holder.add(clone)
-          clone.traverse(registerMesh)
           redraw()
         })
       }
@@ -382,7 +391,7 @@ function fit(rooms) {
   return { center, size, minY, extent: Math.max(size.length(), 2) }
 }
 
-export function createScene(host, project, { onRoom = () => {}, onError = () => {} } = {}) {
+export function createScene(host, project, { onRoom = () => {}, onError = () => {}, onItemMove = null } = {}) {
   const scene = new THREE.Scene()
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.shadowMap.enabled = true
@@ -445,9 +454,10 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
 
   const { center, size, minY, extent } = fit(project.rooms)
   const hits = new Map()
+  const itemHolders = new Map()
   const rooms = project.rooms.map(room => buildRoom(
     room, surfaces, palette, itemsByRoom.get(room.id) || [], loadModel,
-    (mesh, roomId) => hits.set(mesh, roomId), redraw
+    (mesh, roomId) => hits.set(mesh, roomId), redraw, itemHolders
   ))
   const lookup = new Map(rooms.map(room => [room.data.id, room]))
   for (const room of rooms) {
@@ -482,7 +492,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   const neutral = new THREE.Color(0xfff6e5)
   scene.background = day.clone()
 
-  let state = { mode: 'real', lighting: 'day', finishes: {}, reduced: false, route: null, room: null, level: null }
+  let state = { mode: 'real', lighting: 'day', finishes: {}, reduced: false, route: null, room: null, level: null, dragItems: false }
   let initialized = false
   let active = null
   let target = null
@@ -681,18 +691,63 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     redraw()
   }
   const pointers = new Map()
+  let draggingItem = null
+  const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
+  const dragHit = new THREE.Vector3()
   const spacing = () => {
     const [a, b] = pointers.values()
     return Math.hypot(a.x - b.x, a.y - b.y)
   }
+  function setRayFromEvent(e) {
+    const b = canvas.getBoundingClientRect()
+    ray.setFromCamera(new THREE.Vector2(
+      2 * (e.clientX - b.left) / b.width - 1,
+      1 - 2 * (e.clientY - b.top) / b.height
+    ), camera)
+  }
   listen(canvas, 'pointerdown', e => {
     if (e.button !== 0 || movement) return
     canvas.setPointerCapture(e.pointerId)
+    if (state.dragItems && itemHolders.size && pointers.size === 0) {
+      setRayFromEvent(e)
+      const roots = [...itemHolders.values()].map(v => v.holder)
+      const hit = ray.intersectObjects(roots, true).find(({ object }) => object.visible && object.userData.rcItemId)
+      if (hit) {
+        const entry = itemHolders.get(hit.object.userData.rcItemId)
+        if (entry) {
+          dragPlane.constant = -entry.elev
+          if (ray.ray.intersectPlane(dragPlane, dragHit)) {
+            draggingItem = {
+              pointerId: e.pointerId,
+              entry,
+              offsetX: entry.bounds.x + entry.holder.position.x - dragHit.x,
+              offsetZ: entry.bounds.z + entry.holder.position.z - dragHit.z
+            }
+            canvas.style.cursor = 'move'
+            return
+          }
+        }
+      }
+    }
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, movement: 0 })
     if (pointers.size > 1) for (const p of pointers.values()) p.movement = Infinity
     canvas.style.cursor = 'grabbing'
   })
   listen(canvas, 'pointermove', e => {
+    if (draggingItem && draggingItem.pointerId === e.pointerId) {
+      setRayFromEvent(e)
+      if (ray.ray.intersectPlane(dragPlane, dragHit)) {
+        const { entry, offsetX, offsetZ } = draggingItem
+        const lx = clamp(dragHit.x + offsetX - entry.bounds.x, 0.15, Math.max(0.2, entry.bounds.width - 0.15))
+        const lz = clamp(dragHit.z + offsetZ - entry.bounds.z, 0.15, Math.max(0.2, entry.bounds.depth - 0.15))
+        entry.holder.position.x = lx
+        entry.holder.position.z = lz
+        entry.item.position[0] = Number(lx.toFixed(2))
+        entry.item.position[2] = Number(lz.toFixed(2))
+        redraw()
+      }
+      return
+    }
     const p = pointers.get(e.pointerId)
     if (!p || movement) return
     const gap = pointers.size === 2 ? spacing() : 0
@@ -705,6 +760,13 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     else if (pointers.size === 1 && p.movement > 4) rotate(dx * 0.006, dy * 0.006)
   })
   function release(e) {
+    if (draggingItem && draggingItem.pointerId === e.pointerId) {
+      const { entry } = draggingItem
+      draggingItem = null
+      canvas.style.cursor = 'grab'
+      onItemMove?.(entry.item.id, entry.item.position[0], entry.item.position[2])
+      return
+    }
     const p = pointers.get(e.pointerId)
     pointers.delete(e.pointerId)
     if (!pointers.size) canvas.style.cursor = 'grab'
@@ -776,5 +838,31 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
     if (!disposed) surfaces.register(item)
   }
 
-  return { update, registerMaterial, snapshot, dispose }
+  function updateItemTransform(item) {
+    if (disposed || !item) return
+    const entry = itemHolders.get(item.id)
+    if (!entry) return
+    entry.holder.position.set(...item.position)
+    if (item.rotation) entry.holder.rotation.set(...item.rotation)
+    if (item.scale) entry.holder.scale.set(...item.scale)
+    redraw()
+  }
+
+  function captureCamera() {
+    if (disposed) return null
+    placeCamera()
+    const pos = camera.position.clone()
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
+    const dist = active ? Math.max(2.5, active.bounds.depth * 0.55) : Math.max(6, pos.distanceTo(center))
+    const tgt = active ? pos.clone().addScaledVector(dir, dist) : center.clone()
+    const fov = camera.isPerspectiveCamera ? Math.round(camera.fov) : 48
+    return {
+      room: active?.data?.id || null,
+      position: [Number(pos.x.toFixed(2)), Number(pos.y.toFixed(2)), Number(pos.z.toFixed(2))],
+      target: [Number(tgt.x.toFixed(2)), Number(tgt.y.toFixed(2)), Number(tgt.z.toFixed(2))],
+      fov: clamp(fov, 24, 90)
+    }
+  }
+
+  return { update, registerMaterial, updateItemTransform, captureCamera, snapshot, dispose }
 }

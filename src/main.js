@@ -422,10 +422,35 @@ function start({ project, source }) {
     }, 'primary')
     submitBtn.disabled = running || !activeBackend?.available
 
+    const captureCamBtn = button('把当前 3D 视角存为新渲染机位', async () => {
+      const cap = scene?.captureCamera()
+      if (!cap) return notify('请先切换到「3D 实景」并转到您想要的拍摄角度。')
+      project.version = 2
+      if (!project.cameras) project.cameras = []
+      const idx = project.cameras.length + 1
+      const camId = 'cam_custom_' + Date.now().toString(36).slice(-4)
+      const roomLabel = cap.room ? (getRoom(cap.room)?.name || '') : '全屋透视'
+      const newCam = {
+        id: camId,
+        name: `自定义视角 ${idx}${roomLabel ? ' · ' + roomLabel : ''}`,
+        position: cap.position,
+        target: cap.target,
+        fov: cap.fov
+      }
+      if (cap.room) newCam.room = cap.room
+      project.cameras.push(newCam)
+      renderOpts.camera = camId
+      const ok = await persistProject({ ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) })
+      if (ok) {
+        notify(`已将当前 3D 角度保存为「${newCam.name}」，点击下方「开始渲染效果图」即可按此角度出图！`)
+        render()
+      }
+    }, 'muted full')
+
     form.append(
       el('small', '渲染算力方案（可插拔）'), backendSel,
       el('p', activeBackend?.reason || ''),
-      el('small', '相机机位'), camSel,
+      el('small', '相机机位'), camSel, captureCamBtn,
       el('small', '渲染引擎'), engineSel,
       el('small', '输出分辨率'), resSel,
       el('small', '采样数'), smpSel,
@@ -653,10 +678,83 @@ function start({ project, source }) {
       }
     }, 'muted full')
 
+    // Blender 底图构图参数（可直接在网页调整电梯坐标、楼梯缠绕方向、餐桌与电视墙朝向，一键重建 .blend 底图）
+    const lay = (project.render && project.render.layout) ? project.render.layout : {
+      elevatorX: 1.62,
+      elevatorZ: 6.27,
+      stairDirection: 'north-up',
+      elevatorStyle: 'bronze-cylinder',
+      diningAxis: 'west-facing',
+      tvWallSide: 'west'
+    }
+    const ensureLayout = () => {
+      project.version = 2
+      if (!project.render) project.render = {}
+      if (!project.render.layout) project.render.layout = { ...lay }
+      return project.render.layout
+    }
+    const compBox = el('section', '', 'detail edit-form')
+    const elevCoords = el('div', '', 'edit-row')
+    const exIn = el('input')
+    exIn.type = 'number'; exIn.step = '0.05'; exIn.value = String(lay.elevatorX ?? 1.62)
+    exIn.onchange = () => { const n = Number(exIn.value); if (Number.isFinite(n)) ensureLayout().elevatorX = n }
+    const ezIn = el('input')
+    ezIn.type = 'number'; ezIn.step = '0.05'; ezIn.value = String(lay.elevatorZ ?? 6.27)
+    ezIn.onchange = () => { const n = Number(ezIn.value); if (Number.isFinite(n)) ensureLayout().elevatorZ = n }
+    elevCoords.append(exIn, ezIn)
+
+    const stairSel = el('select')
+    stairSel.add(new Option('右(北)上二楼 · 左(南)下地库（对标样例图）', 'north-up'))
+    stairSel.add(new Option('左(南)上二楼 · 右(北)下地库（镜像反转）', 'south-up'))
+    stairSel.value = lay.stairDirection || 'north-up'
+    stairSel.onchange = () => { ensureLayout().stairDirection = stairSel.value }
+
+    const elevSel = el('select')
+    elevSel.add(new Option('拉丝古铜圆柱全景玻璃梯（样例同款）', 'bronze-cylinder'))
+    elevSel.add(new Option('极窄黑金四柱方形玻璃梯', 'square-glass'))
+    elevSel.value = lay.elevatorStyle || 'bronze-cylinder'
+    elevSel.onchange = () => { ensureLayout().elevatorStyle = elevSel.value }
+
+    const dinSel = el('select')
+    dinSel.add(new Option('餐桌正对电梯与弧梯主轴（样例同款）', 'west-facing'))
+    dinSel.add(new Option('餐桌贴东北侧北院落地推拉门', 'north-facing'))
+    dinSel.value = lay.diningAxis || 'west-facing'
+    dinSel.onchange = () => { ensureLayout().diningAxis = dinSel.value }
+
+    const tvSel = el('select')
+    tvSel.add(new Option('西墙罗马洞石电视墙 · 东侧大沙发（原图布局）', 'west'))
+    tvSel.add(new Option('东墙胡桃木格栅电视墙 · 西侧大沙发', 'east'))
+    tvSel.value = lay.tvWallSide || 'west'
+    tvSel.onchange = () => { ensureLayout().tvWallSide = tvSel.value }
+
+    const saveAndBuildBtn = button(blenderBusy ? 'Blender 处理中…' : '保存构图并立即重建 Blender 底图', async () => {
+      ensureLayout()
+      const ok = await persistProject({ ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) })
+      if (!ok) return
+      await runAction('/api/blender/build', { exportGlb: true }, '正在按新构图参数重建 Blender 5.2 底图…', data => {
+        const s = data.summary
+        return s
+          ? `底图构图已更新（${(data.durationMs / 1000).toFixed(1)}s）：${s.rooms} 房间 · ${s.cameras} 机位，去「渲染」面板即可按此构图出图。`
+          : 'Blender 底图已重建。'
+      })
+    }, 'primary')
+    saveAndBuildBtn.disabled = blenderBusy || !st?.available
+
+    compBox.append(
+      el('small', '电梯中心坐标 X / Z（米，可随时微调位置）'), elevCoords,
+      el('small', '弧形楼梯缠绕与上下方向'), stairSel,
+      el('small', '观光电梯造型'), elevSel,
+      el('small', '1F 餐桌与雪花石吊灯轴向'), dinSel,
+      el('small', '1F 客厅电视背景墙与沙发朝向'), tvSel,
+      saveAndBuildBtn
+    )
+
     panel.append(
+      el('h3', '底图构图与楼梯/电梯微调'),
+      compBox,
       el('h3', '建模与 MCP 联动'),
       buildBtn, openBtn, exportBtn, copyMcp,
-      el('p', '硬装墙体、门窗洞、踢脚线、吊顶与相机会按米制坐标自动生成；随后可交给大模型通过 Blender MCP 接入 BlenderKit / Poly Haven 软装并自检穿模。')
+      el('p', '提示：先调好上方底图构图或在「渲染」里保存当前 3D 视角，再出 Blender 底图与 AI 写实精修，成图会严格锁定您指定的空间构图。')
     )
   }
 
@@ -882,7 +980,9 @@ function start({ project, source }) {
     const roomItems = project.items.filter(it => it.room === targetRoom.id)
     panel.append(el('h3', `当前房间已添家具（${roomItems.length}）`))
     if (!roomItems.length) {
-      panel.append(el('p', '点上方家具按钮或上传 .glb 模型即可立刻放入三维空间。'))
+      panel.append(el('p', '点上方家具按钮或上传 .glb 模型即可立刻放入三维空间；放入后可在左侧 3D 画面直接鼠标按住拖动位置，或在下方滑块实时调大小与角度。'))
+    } else {
+      panel.append(el('p', '操作提示：在左侧 3D 视图中可直接按住家具用鼠标拖移位置，下方滑块实时微调角度与尺寸。'))
     }
     for (const item of roomItems) {
       const card = el('article', '', 'item-card')
@@ -901,11 +1001,11 @@ function start({ project, source }) {
         inp.min = String(min)
         inp.max = String(max)
         inp.value = String(val)
-        inp.onchange = () => {
+        inp.oninput = () => {
           const n = Number(inp.value)
           if (!Number.isFinite(n)) return
           onChg(n)
-          rebuildSceneNow()
+          scene?.updateItemTransform(item)
         }
         wrap.append(inp)
         return wrap
@@ -913,12 +1013,31 @@ function start({ project, source }) {
       const rotDeg = Math.round(((item.rotation?.[1] || 0) * 180) / Math.PI)
       const scl = Number((item.scale?.[0] || 1).toFixed(2))
       nums.append(
-        mkNum('X(m)', item.position[0], 0.1, 0, b.width, v => { item.position[0] = Number(v.toFixed(2)) }),
-        mkNum('Z(m)', item.position[2], 0.1, 0, b.depth, v => { item.position[2] = Number(v.toFixed(2)) }),
+        mkNum('X(m)', item.position[0], 0.1, 0.1, b.width, v => { item.position[0] = Number(v.toFixed(2)) }),
+        mkNum('Z(m)', item.position[2], 0.1, 0.1, b.depth, v => { item.position[2] = Number(v.toFixed(2)) }),
         mkNum('旋转°', rotDeg, 15, -360, 360, v => { item.rotation = [0, Number(((v * Math.PI) / 180).toFixed(4)), 0] }),
         mkNum('缩放', scl, 0.1, 0.2, 4, v => { item.scale = [v, v, v] })
       )
-      card.append(head, nums)
+      const sliders = el('div', '', 'edit-form')
+      const mkSlider = (label, val, min, max, step, unit, onSlide) => {
+        const lbl = el('small', `${label}：${val}${unit}`)
+        const r = el('input')
+        r.type = 'range'
+        r.min = String(min)
+        r.max = String(max)
+        r.step = String(step)
+        r.value = String(val)
+        r.oninput = () => {
+          const n = Number(r.value)
+          lbl.textContent = `${label}：${n}${unit}`
+          onSlide(n)
+          scene?.updateItemTransform(item)
+        }
+        sliders.append(lbl, r)
+      }
+      mkSlider('整体大小缩放', scl, 0.3, 2.5, 0.05, '×', v => { item.scale = [v, v, v] })
+      mkSlider('水平朝向旋转', rotDeg, 0, 360, 5, '°', v => { item.rotation = [0, Number(((v * Math.PI) / 180).toFixed(4)), 0] })
+      card.append(head, nums, sliders)
       panel.append(card)
     }
 
@@ -1145,14 +1264,21 @@ function start({ project, source }) {
     if (!canRender) return switchMode('plan')
     if (!scene) {
       try {
-        scene = createScene($('#view'), project, { onRoom: enter, onError: notify })
+        scene = createScene($('#view'), project, {
+          onRoom: enter,
+          onError: notify,
+          onItemMove: (id, x, z) => {
+            notify(`已拖动家具至 X=${x}m, Z=${z}m（点下方保存即可写入项目）。`)
+            if (tool === 'furniture') render()
+          }
+        })
       } catch {
         canRender = false
         notify('当前浏览器无法启动三维视图，请检查 WebGL 2。平面仍可用。', true)
         return switchMode('plan')
       }
     }
-    scene.update({ mode, room, lighting, finishes: plans[scheme], route, reduced: less, level })
+    scene.update({ mode, room, lighting, finishes: plans[scheme], route, reduced: less, level, dragItems: tool === 'furniture' })
   }
 
   syncRoomCatalog()

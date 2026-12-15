@@ -310,7 +310,7 @@ export function validateProject(value) {
 
   if (v2 && Object.hasOwn(value, 'render')) {
     const cfg = value.render
-    fields(cfg, 'render', [], ['backend', 'engine', 'samples', 'resolution', 'denoise', 'colabDriveDir'])
+    fields(cfg, 'render', [], ['backend', 'engine', 'samples', 'resolution', 'denoise', 'colabDriveDir', 'layout'])
     if (Object.hasOwn(cfg, 'backend')) choice(cfg.backend, 'render.backend', renderBackends)
     if (Object.hasOwn(cfg, 'engine')) choice(cfg.engine, 'render.engine', ['cycles', 'eevee'])
     if (Object.hasOwn(cfg, 'samples')) integer(cfg.samples, 'render.samples', 1, 4096)
@@ -327,6 +327,16 @@ export function validateProject(value) {
       if (/^[/\\]|\.\.|[<>:"|?*]/.test(cfg.colabDriveDir)) {
         fail('render.colabDriveDir', '应为安全的相对目录名')
       }
+    }
+    if (Object.hasOwn(cfg, 'layout')) {
+      const lay = cfg.layout
+      fields(lay, 'render.layout', [], ['elevatorX', 'elevatorZ', 'stairDirection', 'elevatorStyle', 'diningAxis', 'tvWallSide'])
+      if (Object.hasOwn(lay, 'elevatorX')) range(lay.elevatorX, 'render.layout.elevatorX', -100, 100, '，单位为米')
+      if (Object.hasOwn(lay, 'elevatorZ')) range(lay.elevatorZ, 'render.layout.elevatorZ', -100, 100, '，单位为米')
+      if (Object.hasOwn(lay, 'stairDirection')) choice(lay.stairDirection, 'render.layout.stairDirection', ['north-up', 'south-up'])
+      if (Object.hasOwn(lay, 'elevatorStyle')) choice(lay.elevatorStyle, 'render.layout.elevatorStyle', ['bronze-cylinder', 'square-glass'])
+      if (Object.hasOwn(lay, 'diningAxis')) choice(lay.diningAxis, 'render.layout.diningAxis', ['west-facing', 'north-facing'])
+      if (Object.hasOwn(lay, 'tvWallSide')) choice(lay.tvWallSide, 'render.layout.tvWallSide', ['west', 'east'])
     }
   }
 
