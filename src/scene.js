@@ -189,8 +189,11 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   for (const list of openingsByWall.values()) list.sort((a, b) => a.offset - b.offset)
 
   const walls = roomWalls(data)
+  const openWallSet = new Set(Array.isArray(data.openWalls) ? data.openWalls : [])
   const wallMaterials = new Map()
   for (const wall of walls) {
+    // 用户指定去掉的开放边界：完全不生成墙体与踢脚线（仅保留连续地板）
+    if (openWallSet.has(wall.index)) continue
     const wfId = data.wallFinishes?.[String(wall.index)]
     let wMat = materials.wall
     if (wfId) {

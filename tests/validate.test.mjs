@@ -372,4 +372,15 @@ test('v2 支持多层别墅结构（地下室 B1、1F 挑空客厅、2F 卧室�
   const badCustomWallMat = structuredClone(withWalls)
   badCustomWallMat.walls[0].material = 'honey'
   assert.throws(() => validateProject(badCustomWallMat), /walls\[0\]\.material/)
+
+  // 支持单面去墙 / 纯地板空间（openWalls）并拦截越界或重复索引
+  const openCorridor = structuredClone(villa)
+  openCorridor.rooms[0].openWalls = [1, 2]
+  assert.equal(validateProject(openCorridor), openCorridor)
+  const badOpenWall = structuredClone(villa)
+  badOpenWall.rooms[0].openWalls = [9]
+  assert.throws(() => validateProject(badOpenWall), /openWalls/)
+  const dupOpenWall = structuredClone(villa)
+  dupOpenWall.rooms[0].openWalls = [1, 1]
+  assert.throws(() => validateProject(dupOpenWall), /openWalls/)
 })

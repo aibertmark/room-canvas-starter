@@ -184,7 +184,7 @@ export function validateProject(value) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
@@ -255,6 +255,16 @@ export function validateProject(value) {
         if (!m || !['wall', 'wood'].includes(m.surface)) {
           fail(at + '.wallFinishes', '单面墙仅可引用已定义的墙面或木饰面材质')
         }
+      }
+    }
+    if (v2 && Object.hasOwn(room, 'openWalls')) {
+      list(room.openWalls, at + '.openWalls', 0, contour.length)
+      const seenOpen = new Set()
+      for (let i = 0; i < room.openWalls.length; i++) {
+        const idx = room.openWalls[i]
+        integer(idx, at + '.openWalls[' + i + ']', 0, contour.length - 1)
+        if (seenOpen.has(idx)) fail(at + '.openWalls[' + i + ']', '开放墙面索引重复')
+        seenOpen.add(idx)
       }
     }
     let n = 0

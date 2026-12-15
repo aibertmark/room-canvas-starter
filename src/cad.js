@@ -296,6 +296,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
       }
       for (const list of openingsByWall.values()) list.sort((a, b) => a.offset - b.offset)
 
+      const openWallSet = new Set(Array.isArray(room.openWalls) ? room.openWalls : [])
       for (const wall of walls) {
         const [ux, uz] = wall.dir
         const [nx, nz] = wall.inward
@@ -305,6 +306,11 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
         const [ax, ay] = toCad(wall.a[0], wall.a[1])
         const lenMm = mm(wall.length)
         const halfT = wallT * 0.5
+        if (openWallSet.has(wall.index)) {
+          // 去掉的敞开墙边：仅画虚线分区界线，不画实体墙
+          addLine('A-WALL-IN', ax, ay, ax + cux * lenMm, ay + cuy * lenMm)
+          continue
+        }
 
         const drawWallSeg = (u0, u1) => {
           if (u1 - u0 < 10) return

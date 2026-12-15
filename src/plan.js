@@ -483,7 +483,14 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     const box = boxes[idx]
     const centroid = roomCentroid(room)
     const area = roomArea(room).toFixed(2) + ' m²'
-    const wall = add(walls, 'polygon')
+    const openWallSet = new Set(Array.isArray(room.openWalls) ? room.openWalls : [])
+    const hasOpenWalls = openWallSet.size > 0
+    const wall = hasOpenWalls ? add(walls, 'g') : add(walls, 'polygon')
+    const wallLines = hasOpenWalls ? contour.map((_, i) => add(wall, 'line', {
+      stroke: openWallSet.has(i) ? '#98a69f' : ink,
+      'stroke-dasharray': openWallSet.has(i) ? '5 4' : '',
+      'stroke-linecap': openWallSet.has(i) ? 'round' : 'square'
+    })) : null
     const group = add(roomsLayer, 'g', {
       class: 'plan-room', 'data-room': room.id, role: 'button', tabindex: interactiveSelect ? 0 : -1,
       'aria-pressed': active, 'aria-label': room.name, 'aria-description': area,
@@ -493,7 +500,8 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     const base = add(group, 'polygon', {
       fill: '#fdfdfa',
       'fill-opacity': fp && edit ? 0.52 : 1,
-      stroke: flagged ? highlight : ink, 'stroke-width': flagged ? 2.4 : 1.6, 'stroke-linejoin': 'round'
+      stroke: flagged ? highlight : (hasOpenWalls ? 'none' : ink),
+      'stroke-width': flagged ? 2.4 : 1.6, 'stroke-linejoin': 'round'
     })
     const tint = add(group, 'polygon', { 'pointer-events': 'none' })
     const outline = add(group, 'polygon', { fill: 'none', stroke: flagged ? highlight : accent, 'pointer-events': 'none', 'stroke-linejoin': 'round' })
@@ -532,7 +540,18 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
       const cy = originY + (centroid[1] - top) * scale
       const font = Math.max(11, Math.min(size * 1.42, w / 4.5, h / 3))
       const both = h > font * 3 && w > size * (area.length * 0.62 + 1.3)
-      attrs(wall, { points: pts, 'stroke-width': size * 0.44 })
+      if (hasOpenWalls) {
+        for (let i = 0; i < contour.length; i++) {
+          const a = contour[i], b = contour[(i + 1) % contour.length]
+          attrs(wallLines[i], {
+            x1: originX + (a[0] - left) * scale, y1: originY + (a[1] - top) * scale,
+            x2: originX + (b[0] - left) * scale, y2: originY + (b[1] - top) * scale,
+            'stroke-width': openWallSet.has(i) ? 1.5 : size * 0.44
+          })
+        }
+      } else {
+        attrs(wall, { points: pts, 'stroke-width': size * 0.44 })
+      }
       attrs(base, { points: pts })
       attrs(tint, { points: pts })
       attrs(outline, { points: pts })

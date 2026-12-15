@@ -562,7 +562,10 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
 
     wall_count = 0
     opening_count = 0
+    open_wall_set = set(room.get("openWalls") or [])
     for wall in room_walls(room):
+        if wall["index"] in open_wall_set:
+            continue
         ux, uz = wall["dir"]
         nx, nz = wall["inward"]
         ax, az = wall["a"]

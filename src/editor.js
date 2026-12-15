@@ -5,7 +5,7 @@ import {
 import { generateArchitecturalMep } from './mep.js'
 
 const roomKinds = [
-  ['empty', '空房间（待布置）'],
+  ['empty', '过道 / 走廊 / 纯地板空间'],
   ['open_hall', '开放式客餐厨大厅'],
   ['lounge', '会客 / 客厅'],
   ['dining', '餐厅 / 水吧'],
@@ -163,6 +163,9 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     if (!room) return
     const wall = roomWalls(room)[wallIndex]
     if (!wall) return
+    if (Array.isArray(room.openWalls) && room.openWalls.includes(wallIndex)) {
+      return notify('该边已设为无墙敞开，请先在右侧恢复该面实体墙后再加门窗。')
+    }
     const preset = openingPresets[mode]
     if (!preset) return
     const width = Math.min(preset.width, Math.max(0.2, Number((wall.length - 0.1).toFixed(2))))
@@ -346,12 +349,20 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     const mx = Number(((w.a[0] + w.b[0]) / 2).toFixed(3))
     const mz = Number(((w.a[1] + w.b[1]) / 2).toFixed(3))
     const nextContour = [...contour.slice(0, wallIndex + 1), [mx, mz], ...contour.slice(wallIndex + 1)]
-    // 同步顺移受影响的后续墙索引
+    // 同步顺移受影响的后续墙索引与 openWalls
     for (const o of room.openings || []) {
       if (o.wall > wallIndex) o.wall += 1
       else if (o.wall === wallIndex && o.offset + o.width > w.length / 2) {
         return notify('该墙中点附近存在门窗，请先移动或删除门窗后再拆分墙段。')
       }
+    }
+    if (Array.isArray(room.openWalls) && room.openWalls.length) {
+      const nextOpen = []
+      for (const idx of room.openWalls) {
+        if (idx === wallIndex) nextOpen.push(idx, idx + 1)
+        else nextOpen.push(idx > wallIndex ? idx + 1 : idx)
+      }
+      room.openWalls = [...new Set(nextOpen)].sort((a, b) => a - b)
     }
     project.version = 2
     room.contour = nextContour
@@ -361,26 +372,57 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     onMutate({ rebuildScene: true })
   }
 
-  function makeWallFullyOpen(roomId, wallIndex) {
+  function wallCompassLabel(w) {
+    const [nx, nz] = w.inward
+    if (nz > 0.5) return '北'
+    if (nz < -0.5) return '南'
+    if (nx > 0.5) return '西'
+    if (nx < -0.5) return '东'
+    return '斜'
+  }
+
+  function toggleRoomWallOpen(roomId, wallIndex) {
     const project = getProject()
     const room = project.rooms.find(r => r.id === roomId)
     if (!room) return
-    const w = roomWalls(room)[wallIndex]
-    if (!w) return
+    const walls = roomWalls(room)
+    if (!walls[wallIndex]) return
     project.version = 2
-    const openings = (room.openings || []).filter(o => o.wall !== wallIndex)
-    const openW = Number(Math.max(0.2, w.length - 0.04).toFixed(2))
-    openings.push({
-      id: nextId('archway', openings),
-      kind: 'archway',
-      wall: wallIndex,
-      offset: Number(((w.length - openW) / 2).toFixed(2)),
-      width: openW,
-      height: Number(Math.max(0.2, room.height - 0.02).toFixed(2))
-    })
-    room.openings = openings
+    const cur = new Set(Array.isArray(room.openWalls) ? room.openWalls : [])
+    const removing = !cur.has(wallIndex)
+    if (removing) {
+      cur.add(wallIndex)
+      if (room.openings?.length) {
+        room.openings = room.openings.filter(o => o.wall !== wallIndex)
+      }
+    } else {
+      cur.delete(wallIndex)
+    }
+    if (cur.size) room.openWalls = [...cur].sort((a, b) => a - b)
+    else delete room.openWalls
     dirty = true
-    notify(`已将「${room.name}」墙 #${wallIndex + 1} 设为全墙敞开（无实体墙），3D 视图同步生效！`)
+    notify(removing
+      ? `已去掉「${room.name}」墙 #${wallIndex + 1}（${wallCompassLabel(walls[wallIndex])}墙），该边现在完全敞开无墙！`
+      : `已恢复「${room.name}」墙 #${wallIndex + 1}（${wallCompassLabel(walls[wallIndex])}墙）实体墙。`)
+    onMutate({ rebuildScene: true })
+  }
+
+  function setAllRoomWallsOpen(roomId, openAll) {
+    const project = getProject()
+    const room = project.rooms.find(r => r.id === roomId)
+    if (!room) return
+    const walls = roomWalls(room)
+    project.version = 2
+    if (openAll) {
+      room.openWalls = walls.map(w => w.index)
+      room.openings = []
+    } else {
+      delete room.openWalls
+    }
+    dirty = true
+    notify(openAll
+      ? `已去掉「${room.name}」全部 ${walls.length} 面墙，现为纯地板敞开区域（随时可单独点恢复任意一面墙）！`
+      : `已恢复「${room.name}」全部实体墙。`)
     onMutate({ rebuildScene: true })
   }
 
@@ -864,9 +906,10 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
           btn('应用新墙长', () => resizeRoomWallLength(rwRoom.id, selectedRoomWall.wallIndex, Number(lenIn.value), dirSel.value), 'primary')
         )
         const extraRow = el('div', '', 'edit-row')
+        const isOpenWall = (rwRoom.openWalls || []).includes(selectedRoomWall.wallIndex)
         extraRow.append(
           btn('+ 拆分为两段墙', () => splitRoomWall(rwRoom.id, selectedRoomWall.wallIndex), 'muted'),
-          btn('整面墙敞开（无墙）', () => makeWallFullyOpen(rwRoom.id, selectedRoomWall.wallIndex), 'muted')
+          btn(isOpenWall ? '恢复这面实体墙' : '去掉这面墙（无墙）', () => toggleRoomWallOpen(rwRoom.id, selectedRoomWall.wallIndex), isOpenWall ? 'primary' : 'muted')
         )
         wBox.append(extraRow)
         panel.append(wBox)
@@ -1091,6 +1134,27 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         el('small', '楼层底面标高（米）'), elevInput,
         el('small', '层高（米）'), hInput
       )
+
+      // 单面墙体一键去墙 / 恢复（可去掉过道/楼梯口任意不需要的墙，或全部去墙仅留地板）
+      const rWalls = roomWalls(activeRoom)
+      const openSet = new Set(Array.isArray(activeRoom.openWalls) ? activeRoom.openWalls : [])
+      form.append(el('small', '单面墙体开关（点某面墙可彻底去掉或恢复，适合过道/楼梯口/纯地板）：'))
+      const wallGrid = el('div', '', 'preset-grid')
+      for (const w of rWalls) {
+        const isOpen = openSet.has(w.index)
+        const dirTag = wallCompassLabel(w)
+        const wb = btn(`墙#${w.index + 1} ${dirTag} ${w.length.toFixed(1)}m · ${isOpen ? '已去墙' : '实墙'}`, () => {
+          toggleRoomWallOpen(activeRoom.id, w.index)
+        })
+        wb.setAttribute('aria-pressed', String(isOpen))
+        wallGrid.append(wb)
+      }
+      const wallAllRow = el('div', '', 'edit-row')
+      wallAllRow.append(
+        btn('全部去墙（仅留地板）', () => setAllRoomWallsOpen(activeRoom.id, true), 'muted'),
+        btn('恢复全部实墙', () => setAllRoomWallsOpen(activeRoom.id, false), 'muted')
+      )
+      form.append(wallGrid, wallAllRow)
 
       if (activeRoom.openings?.length) {
         form.append(el('small', '墙体开口（' + activeRoom.openings.length + ' · 点「编辑」或直接点图上门窗即可改尺寸）'))
