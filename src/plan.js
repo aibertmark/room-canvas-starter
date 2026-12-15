@@ -171,8 +171,76 @@ function snapWorld(rooms, wx, wz, prevPoint, skipRoomId = null, skipIndex = -1) 
   return [Number(x.toFixed(3)), Number(z.toFixed(3))]
 }
 
+const mepColors = { water: '#1f78d1', power: '#e06d1f', light: '#d99b18', network: '#26965d' }
+
+function routeTouchesRoom2d(route, room) {
+  if (!room) return true
+  if (route.room === room.id) return true
+  const b = roomBounds(room)
+  const elev = roomElevation(room)
+  return (route.points || []).some(([x, y, z]) =>
+    x >= b.x - 0.25 && x <= b.maxX + 0.25 &&
+    z >= b.z - 0.25 && z <= b.maxZ + 0.25 &&
+    y >= elev - 0.25 && y <= elev + room.height + 0.25
+  )
+}
+
+function drawMep2d(layer, guides, routes, rooms, x0, y0, left, top, scale, mepView) {
+  layer.replaceChildren()
+  if (!mepView || !routes?.length || !rooms.length) return
+  const elevMin = Math.min(...rooms.map(roomElevation)) - 0.2
+  const elevMax = Math.max(...rooms.map(r => roomElevation(r) + r.height)) + 0.2
+  const filterRoom = mepView.roomId ? rooms.find(r => r.id === mepView.roomId) : null
+  let drawn = 0
+
+  for (const r of routes) {
+    if (mepView.kind && mepView.kind !== 'all' && r.kind !== mepView.kind) continue
+    if (mepView.routeId && r.id !== mepView.routeId) continue
+    if (filterRoom && !routeTouchesRoom2d(r, filterRoom)) continue
+    const color = mepColors[r.kind] || accent
+    const pts = r.points || []
+    let hitFloor = false
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1]
+      const inBand = (a[1] >= elevMin && a[1] <= elevMax) || (b[1] >= elevMin && b[1] <= elevMax) ||
+        (Math.min(a[1], b[1]) <= elevMin && Math.max(a[1], b[1]) >= elevMax)
+      if (!inBand) continue
+      hitFloor = true
+      const ax = x0 + (a[0] - left) * scale, ay = y0 + (a[2] - top) * scale
+      const bx = x0 + (b[0] - left) * scale, by = y0 + (b[2] - top) * scale
+      const hDist = Math.hypot(b[0] - a[0], b[2] - a[2])
+      const vDist = Math.abs(b[1] - a[1])
+      if (hDist > 0.02) {
+        const isCeil = Math.min(a[1], b[1]) > elevMin + 1.8
+        add(layer, 'line', {
+          x1: ax, y1: ay, x2: bx, y2: by,
+          stroke: 'white', 'stroke-width': 4.4, 'stroke-linecap': 'round', opacity: 0.85
+        })
+        add(layer, 'line', {
+          x1: ax, y1: ay, x2: bx, y2: by,
+          stroke: color, 'stroke-width': 2.4, 'stroke-linecap': 'round',
+          ...(isCeil ? { 'stroke-dasharray': '6 3' } : {})
+        })
+      } else if (vDist > 1.8) {
+        // 跨层立管双圈符号
+        add(layer, 'circle', { cx: ax, cy: ay, r: 6.5, fill: 'white', stroke: color, 'stroke-width': 2 })
+        add(layer, 'circle', { cx: ax, cy: ay, r: 3.0, fill: color })
+      } else if (vDist > 0.15) {
+        // 墙面末端上下返点位（插座/开关/角阀/AP）
+        add(layer, 'circle', { cx: bx, cy: by, r: 3.8, fill: color, stroke: 'white', 'stroke-width': 1.4 })
+      }
+    }
+    if (hitFloor) drawn++
+  }
+
+  const badge = add(guides, 'g', { transform: 'translate(16 18)' })
+  add(badge, 'rect', { x: 0, y: 0, width: 326, height: 26, rx: 13, fill: '#f6f8fb', stroke: '#cbd5e1', 'stroke-width': 1 })
+  add(badge, 'text', { x: 163, y: 13, fill: '#334155', 'font-size': 11, 'font-weight': 600 },
+    `水电平面图(${drawn}路)：蓝给水 · 橙强电 · 黄照明 · 绿弱电 · 虚线走顶 · 双圈立管`)
+}
+
 /** 世界坐标按同一比例映射到平面，x 向右、z 向下。selected 为当前房间 ID，edit 为可选编辑状态，level 为可选楼层过滤。 */
-export function drawPlan(host, project, onRoom, selected = null, edit = null, level = null) {
+export function drawPlan(host, project, onRoom, selected = null, edit = null, level = null, mepView = null) {
   observers.get(host)?.disconnect()
   host.replaceChildren()
   const { materials } = project
@@ -214,6 +282,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const roomsLayer = add(svg, 'g')
   const dimsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const openingsLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
+  const mepLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const overlayLayer = add(svg, 'g')
   const hoverLayer = add(svg, 'g', { 'pointer-events': 'none' })
 
@@ -462,6 +531,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id))
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
+    drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, mepView)
     if (rooms.some(r => flaggedIds.has(r.id))) {
       const badge = add(guides, 'g', { transform: 'translate(16 18)' })
       add(badge, 'rect', { x: 0, y: 0, width: 248, height: 26, rx: 13, fill: '#fff4e5', stroke: highlight, 'stroke-width': 1 })

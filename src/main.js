@@ -1,5 +1,6 @@
 import { createEditor } from './editor.js'
 import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel } from './geometry.js'
+import { generateArchitecturalMep } from './mep.js'
 import { drawPlan } from './plan.js'
 import { createScene } from './scene.js'
 
@@ -79,6 +80,8 @@ function start({ project, source }) {
   let renderPollTimer = 0
   let aiBusy = false
   let furnitureRoomId = project.rooms[0]?.id || ''
+  let mepRoomId = ''
+  let mepKind = 'all'
   const aiEnhanceOpts = {
     style: 'italian-luxury',
     referenceAssetFile: '',
@@ -192,6 +195,15 @@ function start({ project, source }) {
   }
 
   function enter(id) {
+    if (tool === 'lines') {
+      mepRoomId = id && id !== mepRoomId ? id : ''
+      if (mepRoomId) {
+        const rm = getRoom(mepRoomId)
+        if (rm) level = roomLevel(rm)
+      }
+      render()
+      return
+    }
     route = null
     room = id || null
     scope = room || ''
@@ -1265,97 +1277,114 @@ function start({ project, source }) {
   }
 
   function autoGenerateMepRoutes() {
-    const next = []
-    const rooms = project.rooms
-    const baths = rooms.filter(r => r.kind === 'bath' || r.kind === 'kitchen' || r.kind === 'open_hall')
-    if (baths.length) {
-      const sorted = [...baths].sort((a, b) => roomElevation(a) - roomElevation(b))
-      const baseB = roomBounds(sorted[0])
-      const rx = Number((baseB.x + Math.min(0.85, baseB.width * 0.45)).toFixed(2))
-      const rz = Number((baseB.z + Math.min(1.2, baseB.depth * 0.45)).toFixed(2))
-      const pts = sorted.map(r => [rx, Number((roomElevation(r) + 0.65).toFixed(2)), rz])
-      if (pts.length >= 2) {
-        next.push({
-          id: 'auto_water_main',
-          name: '全屋卫浴/厨房主给水立管',
-          kind: 'water',
-          room: sorted[0].id,
-          detail: '按当前多层厨卫空间自动串联的冷热水主立管示意（施工前请水电设计师核定管径与坡度）。',
-          points: pts
-        })
-      }
-    }
-    const levels = distinctLevels()
-    for (const lv of levels) {
-      const lvRooms = rooms.filter(r => roomLevel(r) === lv && !['courtyard', 'terrace'].includes(r.kind))
-      if (!lvRooms.length) continue
-      const tag = formatLevel(lv)
-      const elecPts = lvRooms.map(r => {
-        const b = roomBounds(r)
-        return [Number((b.x + b.width * 0.5).toFixed(2)), Number((roomElevation(r) + 0.35).toFixed(2)), Number((b.z + b.depth * 0.5).toFixed(2))]
-      })
-      if (elecPts.length >= 2) {
-        next.push({
-          id: `auto_power_${lv < 0 ? 'b' + Math.abs(lv) : lv}`,
-          name: `${tag} 强电插座干线回路`,
-          kind: 'power',
-          room: lvRooms[0].id,
-          detail: `${tag} 各功能间强电插座水平串联走线示意（距地 0.35 m）。`,
-          points: elecPts
-        })
-      }
-      const lightPts = lvRooms.map(r => {
-        const b = roomBounds(r)
-        return [Number((b.x + b.width * 0.5).toFixed(2)), Number((roomElevation(r) + r.height - 0.12).toFixed(2)), Number((b.z + b.depth * 0.5).toFixed(2))]
-      })
-      if (lightPts.length >= 2) {
-        next.push({
-          id: `auto_light_${lv < 0 ? 'b' + Math.abs(lv) : lv}`,
-          name: `${tag} 顶棚照明与灯带回路`,
-          kind: 'light',
-          room: lvRooms[0].id,
-          detail: `${tag} 吊顶暗藏灯带与筒灯走线示意。`,
-          points: lightPts
-        })
-      }
-    }
-    const netRooms = rooms.filter(r => ['open_hall', 'lounge', 'work', 'sleep'].includes(r.kind))
-    if (netRooms.length >= 2) {
-      next.push({
-        id: 'auto_network_fiber',
-        name: '全屋千兆光纤 / AP 弱电主干',
-        kind: 'network',
-        room: netRooms[0].id,
-        detail: '连接客厅、书房与主卧弱电面板及吸顶 AP 的跨层网络主干示意。',
-        points: netRooms.slice(0, 6).map(r => {
-          const b = roomBounds(r)
-          return [Number((b.x + b.width * 0.55).toFixed(2)), Number((roomElevation(r) + 0.45).toFixed(2)), Number((b.z + b.depth * 0.45).toFixed(2))]
-        })
-      })
-    }
-    if (!next.length) return notify('当前空间不足以生成水电回路，请先添加至少 2 个室内房间。')
+    const next = generateArchitecturalMep(project)
+    if (!next.length) return notify('当前空间不足以生成水电回路，请先添加至少 1 个室内房间。')
     project.routes = next
+    mepKind = 'all'
+    mepRoomId = ''
     route = '__all__'
-    notify(`已按当前 ${rooms.length} 个空间自动生成 ${next.length} 条给水/强电/照明/弱电 3D 示意管线！`)
+    notify(`已按全屋布局生成 ${next.length} 条横平竖直、垂直对齐的给水/强电/照明/弱电方案！`)
     rebuildSceneNow()
   }
 
   function lines() {
-    const allBtn = button('全景同时高亮全部水电管线（' + project.routes.length + ' 条）', () => {
-      route = route === '__all__' ? null : '__all__'
+    const viewTabs = el('div', '', 'tabs categories')
+    const b3d = button('3D 立体管井', () => { mode = 'model'; render() })
+    const b2d = button('2D 水电平面图', () => {
+      mode = 'plan'
+      if (level == null) level = distinctLevels().includes(1) ? 1 : (distinctLevels()[0] ?? 1)
       render()
-    }, 'muted full')
-    pressed(allBtn, route === '__all__')
-    panel.append(
-      allBtn,
-      button('按当前户型一键自动生成水电管路示意', autoGenerateMepRoutes, 'primary')
+    })
+    pressed(b3d, mode !== 'plan')
+    pressed(b2d, mode === 'plan')
+    viewTabs.append(b3d, b2d)
+
+    // 分层筛选 + 分房间筛选
+    const filterBox = el('section', '', 'detail edit-form')
+    const lvSel = el('select')
+    lvSel.setAttribute('aria-label', '按楼层筛选水电')
+    lvSel.add(new Option(mode === 'plan' ? '切换楼层（2D 单层查看）' : '全部楼层（整体垂直对齐）', ''))
+    for (const lv of distinctLevels()) lvSel.add(new Option(formatLevel(lv) + ' 独立视图', String(lv)))
+    lvSel.value = level == null ? '' : String(level)
+    lvSel.onchange = () => {
+      level = lvSel.value === '' ? null : Number(lvSel.value)
+      if (mepRoomId && level != null && roomLevel(getRoom(mepRoomId)) !== level) mepRoomId = ''
+      render()
+    }
+
+    const rmSel = el('select')
+    rmSel.setAttribute('aria-label', '按房间筛选水电')
+    rmSel.add(new Option('当前范围全部房间', ''))
+    const roomChoices = level == null ? project.rooms : project.rooms.filter(r => roomLevel(r) === level)
+    for (const r of roomChoices) {
+      if (['courtyard', 'terrace'].includes(r.kind)) continue
+      rmSel.add(new Option(`[${formatLevel(roomLevel(r))}] ${r.name}`, r.id))
+    }
+    rmSel.value = mepRoomId
+    rmSel.onchange = () => {
+      mepRoomId = rmSel.value
+      if (mepRoomId) {
+        const rm = getRoom(mepRoomId)
+        if (rm) level = roomLevel(rm)
+      }
+      render()
+    }
+
+    // 按水/电/灯/弱电分类筛选
+    const kindTabs = el('div', '', 'tabs categories')
+    for (const [k, label] of [['all', '全部'], ['water', '给水'], ['power', '强电'], ['light', '照明'], ['network', '弱电']]) {
+      const kb = button(label, () => {
+        mepKind = k
+        route = k === 'all' ? '__all__' : '__kind__:' + k
+        render()
+      })
+      pressed(kb, mepKind === k && (route === '__all__' || route === '__kind__:' + k))
+      kindTabs.append(kb)
+    }
+
+    filterBox.append(
+      el('small', '视图模式（支持 3D 穿层对齐 / 2D 平面走线）'), viewTabs,
+      el('small', '分层查看'), lvSel,
+      el('small', '分房间查看（或在 2D 平面图直接点击房间）'), rmSel,
+      el('small', '按系统筛选'), kindTabs,
+      button('按全屋布局一键生成横平竖直水电方案', autoGenerateMepRoutes, 'primary')
     )
+    panel.append(filterBox)
+
+    const filterRoomObj = mepRoomId ? getRoom(mepRoomId) : null
+    const lvRooms = level == null ? null : project.rooms.filter(r => roomLevel(r) === level)
+    const lvMinY = lvRooms?.length ? Math.min(...lvRooms.map(roomElevation)) - 0.2 : -Infinity
+    const lvMaxY = lvRooms?.length ? Math.max(...lvRooms.map(r => roomElevation(r) + r.height)) + 0.2 : Infinity
+
+    const matchesFilter = r => {
+      if (mepKind !== 'all' && r.kind !== mepKind) return false
+      const pts = r.points || []
+      if (lvRooms?.length) {
+        const inLv = pts.some(p => p[1] >= lvMinY && p[1] <= lvMaxY) ||
+          (Math.min(...pts.map(p => p[1])) <= lvMinY && Math.max(...pts.map(p => p[1])) >= lvMaxY)
+        if (!inLv) return false
+      }
+      if (filterRoomObj) {
+        if (r.room === filterRoomObj.id) return true
+        const b = roomBounds(filterRoomObj), ev = roomElevation(filterRoomObj)
+        return pts.some(([px, py, pz]) =>
+          px >= b.x - 0.25 && px <= b.maxX + 0.25 &&
+          pz >= b.z - 0.25 && pz <= b.maxZ + 0.25 &&
+          py >= ev - 0.25 && py <= ev + filterRoomObj.height + 0.25
+        )
+      }
+      return true
+    }
+
     for (const [key, title] of Object.entries(kinds)) {
-      const list = project.routes.filter(r => r.kind === key)
+      const list = project.routes.filter(r => r.kind === key && matchesFilter(r))
       if (!list.length) continue
-      panel.append(el('h3', title))
+      panel.append(el('h3', title + '（' + list.length + '）'))
       for (const line of list) {
-        const b = button(line.name, () => { route = line.id === route ? '__all__' : line.id; render() }, 'line')
+        const b = button(line.name, () => {
+          route = line.id === route ? (mepKind === 'all' ? '__all__' : '__kind__:' + mepKind) : line.id
+          render()
+        }, 'line')
         b.dataset.route = line.id
         b.dataset.kind = key
         pressed(b, line.id === route)
@@ -1363,21 +1392,23 @@ function start({ project, source }) {
         if (route === line.id) {
           const info = el('section', '', 'detail')
           info.append(el('strong', getRoom(line.room)?.name || line.room), el('p', line.detail))
-          for (const [i, point] of line.points.entries()) {
-            const name = i === 0 ? '起点' : i === line.points.length - 1 ? '终点' : '转折'
-            info.append(el('p', name + '　' + point.map(v => +v.toFixed(3)).join(' / ') + ' m'))
+          info.append(el('small', `共 ${line.points.length} 个正交拐点与末端点位（X / 高度 / Z 米）：`))
+          for (const [i, point] of line.points.slice(0, 12).entries()) {
+            const name = i === 0 ? '起点' : i === line.points.length - 1 ? '终点' : '节点 ' + i
+            info.append(el('p', name + '　' + point.map(v => +v.toFixed(2)).join(' / ') + ' m'))
           }
+          if (line.points.length > 12) info.append(el('small', `…其余 ${line.points.length - 12} 个点位已在视图中完整绘制`))
           panel.append(info)
         }
       }
     }
     if (project.routes.length) {
-      panel.append(button('保存水电管线到本地项目', async () => {
+      panel.append(button('保存水电方案到本地项目', async () => {
         const next = { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
         await persistProject(next)
       }, 'muted full'))
     }
-    panel.append(el('p', '说明：蓝=给水、橙=强电、黄=照明、绿=弱电，用于三维空间走管示意与隐蔽工程留底（施工前请机电/水电工程师核定负荷与管径）。'))
+    panel.append(el('p', '说明：蓝=给水(走顶下返)、橙=强电(走地上返)、黄=照明(走顶+门旁1.3m开关)、绿=弱电(错槽48cm+吸顶AP)；支持跨层立管垂直对齐核验（施工前请水电工程师复核负荷与管径）。'))
   }
 
   function sheet() {
@@ -1472,7 +1503,14 @@ function start({ project, source }) {
       const levels = distinctLevels()
       const planLevel = levels.length > 1 ? (level ?? levels[0]) : null
       $('#levels').value = planLevel == null ? '' : String(planLevel)
-      drawPlan($('#plan'), project, enter, room, tool === 'edit' ? editor.getPlanState() : null, planLevel)
+      const mepOverlay = tool === 'lines'
+        ? {
+            kind: mepKind,
+            roomId: mepRoomId || null,
+            routeId: (route && route !== '__all__' && !route.startsWith('__kind__:')) ? route : null
+          }
+        : null
+      drawPlan($('#plan'), project, enter, tool === 'lines' ? (mepRoomId || null) : room, tool === 'edit' ? editor.getPlanState() : null, planLevel, mepOverlay)
       return
     }
     if (!canRender) return switchMode('plan')
@@ -1492,7 +1530,7 @@ function start({ project, source }) {
         return switchMode('plan')
       }
     }
-    scene.update({ mode, room, lighting, finishes: plans[scheme], route, reduced: less, level, dragItems: tool === 'furniture' })
+    scene.update({ mode, room, lighting, finishes: plans[scheme], route, mepRoom: tool === 'lines' ? (mepRoomId || null) : null, reduced: less, level, dragItems: tool === 'furniture' })
   }
 
   syncRoomCatalog()

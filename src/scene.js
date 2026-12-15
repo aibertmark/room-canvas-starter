@@ -492,7 +492,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
   const neutral = new THREE.Color(0xfff6e5)
   scene.background = day.clone()
 
-  let state = { mode: 'real', lighting: 'day', finishes: {}, reduced: false, route: null, room: null, level: null, dragItems: false }
+  let state = { mode: 'real', lighting: 'day', finishes: {}, reduced: false, route: null, mepRoom: null, room: null, level: null, dragItems: false }
   let initialized = false
   let active = null
   let target = null
@@ -537,17 +537,53 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
         surfaces.select(room.materials[key], id, !instant)
       }
     }
-    const showAllRoutes = state.route === '__all__'
-    const route = showAllRoutes ? null : project.routes.find(r => r.id === state.route)
+    const routeSel = state.route
+    const mepActive = Boolean(routeSel)
+    const kindFilter = typeof routeSel === 'string' && routeSel.startsWith('__kind__:') ? routeSel.slice(9) : null
+    const showAllRoutes = routeSel === '__all__' || Boolean(kindFilter)
+    const singleRoute = (!showAllRoutes && routeSel) ? project.routes.find(r => r.id === routeSel) : null
+    const filterRoomObj = state.mepRoom ? lookup.get(state.mepRoom) : null
+    const activeFloorRooms = state.level != null ? rooms.filter(rm => rm.level === state.level) : null
+    const lvElevMin = activeFloorRooms?.length ? Math.min(...activeFloorRooms.map(rm => rm.elev)) - 0.2 : -Infinity
+    const lvElevMax = activeFloorRooms?.length ? Math.max(...activeFloorRooms.map(rm => rm.elev + rm.data.height)) + 0.2 : Infinity
+
+    const routeVisible = r => {
+      if (!mepActive) return false
+      if (singleRoute) return r.id === singleRoute.id
+      if (kindFilter && r.kind !== kindFilter) return false
+      const pts = r.points || []
+      if (activeFloorRooms?.length) {
+        const inLv = pts.some(p => p[1] >= lvElevMin && p[1] <= lvElevMax) ||
+          (Math.min(...pts.map(p => p[1])) <= lvElevMin && Math.max(...pts.map(p => p[1])) >= lvElevMax)
+        if (!inLv) return false
+      }
+      if (filterRoomObj) {
+        if (r.room === filterRoomObj.data.id) return true
+        const b = filterRoomObj.bounds
+        const ev = filterRoomObj.elev
+        const h = filterRoomObj.data.height
+        return pts.some(([px, py, pz]) =>
+          px >= b.x - 0.25 && px <= b.maxX + 0.25 &&
+          pz >= b.z - 0.25 && pz <= b.maxZ + 0.25 &&
+          py >= ev - 0.25 && py <= ev + h + 0.25
+        )
+      }
+      return true
+    }
+
     for (const r of project.routes) {
-      if ((showAllRoutes || r.id === route?.id) && !routes.has(r.id)) {
-        const layer = makeRoute(r, extent * 0.0028)
+      const vis = routeVisible(r)
+      if (vis && !routes.has(r.id)) {
+        const layer = makeRoute(r, extent * 0.0026)
         scene.add(layer)
         routes.set(r.id, layer)
       }
     }
-    for (const [id, layer] of routes) layer.visible = showAllRoutes || id === route?.id
-    const next = (showAllRoutes || route) ? null : lookup.get(state.room) || null
+    for (const [id, layer] of routes) {
+      const r = project.routes.find(x => x.id === id)
+      layer.visible = r ? routeVisible(r) : false
+    }
+    const next = mepActive ? null : lookup.get(state.room) || null
     if (!initialized || next !== target || (movement && instant)) aim(next, instant)
     const sunlight = state.lighting === 'day' ? 1 : 0
     if (instant) {
@@ -636,7 +672,7 @@ export function createScene(host, project, { onRoom = () => {}, onError = () => 
       room.root.visible = visibleFloor
       const isLowerStory = !active && room.level < topLevel
       room.section(room === active ? travel : 0, isLowerStory)
-      let hidden = !visibleFloor || !!active || state.route === '__all__' || routes.has(state.route) || room.level !== topLevel
+      let hidden = !visibleFloor || !!active || Boolean(state.route) || room.level !== topLevel
       if (!hidden) {
         const pos = room.center.clone().project(camera)
         room.marker.style.left = ((pos.x + 1) * width / 2) + 'px'
