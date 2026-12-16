@@ -1421,7 +1421,8 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
       if (project.rooms.length > 1) {
         form.append(btn('删除该房间', () => {
           if (locked(activeRoom)) return
-          if (!confirm('删除此房间和关联家具、线路、机位？')) return
+          if (!confirm('删除此房间和关联家具、线路、机位、跨层连接？')) return
+          if (project.links) project.links=project.links.filter(l=>l.a!==activeRoom.id && l.b!==activeRoom.id)
           project.rooms = project.rooms.filter(r => r.id !== activeRoom.id)
           project.routes = project.routes.filter(rt => rt.room !== activeRoom.id)
           hasInvalidRoutes(project)

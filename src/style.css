@@ -310,3 +310,13 @@ body[data-workspace=drawing] :is(#blender,#render,#materials,.guide-bar){display
 .study p{margin:10px 0;color:var(--muted);font-size:13px}
 .study table{width:100%;font-size:13px;text-align:center}
 .study tr:nth-child(odd){background:var(--fill)}
+
+.study article{overflow-x:auto}
+.study article>section{margin-top:12px}
+.study input[type=checkbox]{width:22px;height:22px;accent-color:var(--green)}
+.study label:has(input[type=checkbox]){flex:0 0 54px}
+.study article button{white-space:normal;overflow-wrap:anywhere}
+.study td{padding:6px 4px}
+.study details{margin:12px 0;padding:10px;background:var(--fill);border-radius:8px}
+.study summary{cursor:pointer;color:var(--green)}
+.study details[open] summary{margin-bottom:12px}

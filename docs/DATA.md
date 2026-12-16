@@ -97,3 +97,9 @@ private/
 - 项目 `review` 记录通行试算目标。默认 `{"width":800,"height":2000,"sill":0}`，均为毫米。这是试算起点，具体值按项目选择。
 - 独立家具 `cabinet` 要求同时录入 `size`。示例 `{"type":"double","travel":400,"board":18,"back":9,"plinth":80,"shelves":2,"gap":2}`。依次为开启方式、抽屉行程、板厚、背板厚、踢脚高、固定层板数、门缝。长度为毫米。方式可选 left、right、double、drawer。单抽屉层板数为 0，柜体正面朝局部 +Z。
 - 房间 `housing` 为单个实测复核对象。例如 `{"use":"bedroom","area":8.5,"width":2200,"source":"虚构测量示例"}`。bedroom、combined 使用面积和短边净宽，kitchen、bathroom 使用面积，entrance、livingPath、servicePath 使用过道净宽，threshold 使用门槛高度 sill 与内外高差 delta。面积单位为平方米，长度为毫米。缺失测量值显示待测。
+
+### v2 跨层和加工扩展
+
+- 项目 `links` 最多 24 条双向连接。示例见 `example/tour.json`。每条含 id、name、a/b 房间 ID、start/end 全局米制平面坐标、type、verified、可选 source。没有核实依据的连接不参与路径。通用尺寸 width、height、sill 为最小净宽、最小净高、最大高差，单位毫米。lift 和 retrofit 分别为新扩建、既有改建电梯，附 turn、carW、carD。ramp 为单段坡道，附 run、landing、platform 和以百分数表示的 cross。提升高度取房间标高差。
+- 项目 `building` 可选。height、distance 单位米，area 为平方米，exits 为每层最少安全出口数，integrity 为最小户门耐火完整性分钟数。复核选项为 yes/no/unknown，source 记录资料版本。缺失数字请留空。
+- 独立柜体 `shop` 保存加工设置。edge、gap、side、bottom、depth、height 依次为封边厚度、导轨单侧预留、抽箱侧厚、底厚、外深、外高，单位毫米。edges 的每件四位掩码依次为左、右、上、下。holes 逐孔保存 part、face、x、y、d、depth。A 和 B 面统一使用 A 面成品左上原点，B 面不自动翻转。signature 由柜体尺寸及配置生成，失配后需重配。source 为厂家型号及图纸依据。

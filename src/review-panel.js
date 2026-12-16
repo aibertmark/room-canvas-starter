@@ -177,7 +177,7 @@ export function cabinetDialog(project,change,download) {
       })
       apply.disabled=!!n.errors.length
       tools.append(apply)
-      if (original.cabinet) tools.append(action('移除柜体设置',()=>{change(()=>{delete original.cabinet}); load()}))
+      if (original.cabinet) tools.append(action('移除柜体设置',()=>{if (original.shop && !confirm('同时移除该家具的孔位和封边记录？')) return; change(()=>{delete original.shop;delete original.cabinet}); load()}))
       view.append(tools,node('p',original.cabinet?'已有柜体设置，修改后请重新应用并保存项目。':'试算中，应用后请保存项目。'))
       view.append(node('strong','开启 '+slider.value+'% · '+(check.issues.join(' / ') || '当前范围未发现碰撞')))
       const area=roomContour(room), box=footprint(room,item)
@@ -197,7 +197,7 @@ export function cabinetDialog(project,change,download) {
         row.forEach(v=>tr.append(node('td',v)))
         table.append(tr)
       }
-      view.append(table,node('p','按全盖、外贴背板、等距层板估算。抽屉仅计抽面，未计抽箱、封边、铰链、滑轨及连接件。需厂家核尺和深化，不能直接下料。'))
+      view.append(table,node('p','按全盖、外贴背板、等距层板估算。抽屉仅计抽面，未计抽箱、封边、铰链、滑轨及连接件。应用后可在体检的「五金与板件加工」中深化，不能直接下料。'))
       tools.append(action('节点 SVG',()=>saveSvg(drawing,'cabinet',download)),action('板件 CSV',()=>download('cabinet.csv',csv([[item.name,'方案估算，未计五金及封边'],...rows]),'text/csv')))
     }
     type.onchange=slider.oninput=update
@@ -268,3 +268,5 @@ export function housingDialog(project,change,download) {
   room.onchange=load
   load()
 }
+
+export {node,action,field,select,number,dialog,shape,map,saveSvg}

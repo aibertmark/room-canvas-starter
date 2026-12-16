@@ -91,6 +91,60 @@
       },
       "level": 2,
       "elevation": 3
+    },
+    {
+      "id": "hall1",
+      "name": "候梯厅1",
+      "kind": "empty",
+      "x": -3.4,
+      "z": 0,
+      "width": 3.4,
+      "depth": 3.2,
+      "height": 2.8,
+      "level": 1,
+      "elevation": 0,
+      "finishes": {
+        "floor": "honey",
+        "wall": "almond",
+        "wood": "cocoa"
+      },
+      "openings": [
+        {
+          "id": "foyer1",
+          "wall": 1,
+          "kind": "archway",
+          "offset": 1,
+          "width": 1.2,
+          "height": 2.1
+        }
+      ]
+    },
+    {
+      "id": "hall2",
+      "name": "候梯厅2",
+      "kind": "empty",
+      "x": -3.4,
+      "z": 0,
+      "width": 3.4,
+      "depth": 3.2,
+      "height": 2.8,
+      "level": 2,
+      "elevation": 3,
+      "finishes": {
+        "floor": "honey",
+        "wall": "almond",
+        "wood": "cocoa"
+      },
+      "openings": [
+        {
+          "id": "foyer2",
+          "wall": 1,
+          "kind": "archway",
+          "offset": 1,
+          "width": 1.2,
+          "height": 2.1
+        }
+      ]
     }
   ],
   "materials": [
@@ -199,6 +253,31 @@
         "shelves": 2,
         "gap": 2
       }
+    }
+  ],
+  "links": [
+    {
+      "id": "lift01",
+      "type": "lift",
+      "a": "hall1",
+      "b": "hall2",
+      "start": [
+        -2.2,
+        1.6
+      ],
+      "end": [
+        -2.2,
+        1.6
+      ],
+      "width": 950,
+      "height": 2100,
+      "sill": 0,
+      "turn": 1600,
+      "carW": 1200,
+      "carD": 1500,
+      "verified": true,
+      "name": "虚构电梯",
+      "source": "教学假设，非现场测量"
     }
   ]
 }

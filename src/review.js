@@ -42,7 +42,7 @@ function distance(x,z,w) {
 
 // A four-connected grid, with a half-step safety deduction along each edge.
 // Binary search finds the widest connected route between fixed sampled anchors.
-export function circulation(project,from,to,rules=project.review || defaults,opened=false,anchors=[]) {
+export function circulation(project,from,to,rules=project.review || defaults,opened=false,anchors=[],allowCoincident=false) {
   const model=resolveWalls(project)
   const start=model.rooms.find(r=>r.id===from), end=model.rooms.find(r=>r.id===to)
   if (!start || !end || !sameFloor(start,end)) return {error:'请选择同层同标高的房间，楼梯及坡道需另核。'}
@@ -98,7 +98,7 @@ export function circulation(project,from,to,rules=project.review || defaults,ope
     }
   }
   const [a,b]=ids
-  if (a<0 || b<0 || a===b) return {...result,error:'起终点重合、被占用或空间不足，请调整选点。'}
+  if (a<0 || b<0 || (!allowCoincident && a===b)) return {...result,error:'起终点重合、被占用或空间不足，请调整选点。'}
   const parent=new Int32Array(count), queue=new Int32Array(count)
   function search(min) {
     parent.fill(-1)
@@ -118,6 +118,7 @@ export function circulation(project,from,to,rules=project.review || defaults,ope
     return false
   }
   result.ends=ids.map(point)
+  result.clearances=ids.map((id,k)=>radii[id]-(anchors[k]?Math.ceil(2000*nearest[k]):0))
   let low=0, high=Math.min(radii[a],radii[b])
   while (low<high) {
     const mid=Math.ceil((low+high)/2)

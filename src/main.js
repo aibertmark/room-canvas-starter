@@ -1,3 +1,4 @@
+import { accessDialog, buildingDialog, shopDialog, detailIssues } from './detail-panel.js'
 import { constructionReview } from './review.js'
 import { housingDialog, routeDialog, cabinetDialog, csv } from './review-panel.js'
 import { cameraSet, optimizePlacement, resolveWalls, inspectDesign, routeInside, estimate, packDesign, unpackDesign } from './design.js'
@@ -2509,12 +2510,15 @@ function start({ project: initial, source }) {
 
   function reviewPanel() {
     const model = activeDesign()
-    const issues = [...inspectDesign(model,clearance),...constructionReview(model)]
+    const issues = [...inspectDesign(model,clearance),...constructionReview(model),...detailIssues(model)]
     const budget = estimate(model)
     const comparison = estimate(other)
     panel.append(el('h3', '方案 ' + scheme + ' · ' + issues.length + ' 项待检查'))
     const change = fn => { fn(); render() }
     panel.append(button('连续通行复核',()=>routeDialog(project,room,change,downloadText),'primary full'),
+      button('跨层无障碍通行',()=>accessDialog(project,change,downloadText),'full'),
+      button('结构与消防复核',()=>buildingDialog(project,change,downloadText),'full'),
+      button('五金与板件加工',()=>shopDialog(project,change,downloadText),'full'),
       button('柜体开启与节点',()=>cabinetDialog(project,change,downloadText),'full'),
       button('住宅条文复核',()=>housingDialog(project,change,downloadText),'full'),
       button('导出施工复核清单',()=>downloadText('review-'+scheme+'.csv',
@@ -2526,6 +2530,7 @@ function start({ project: initial, source }) {
     panel.append(gap,el('p','按家具占地、90° 门扇扫掠和预留区检查，包含默认软装估算。施工复核按项目目标提示，连续通行请单独选点试算。'))
     for (const issue of issues) {
       panel.append(button((getRoom(issue.room)?.name || '') + ' · ' + issue.text, () => {
+        if (!issue.room) return buildingDialog(project,change,downloadText)
         level = roomLevel(getRoom(issue.room))
         room = furnitureRoomId = issue.room
         mode = 'plan'

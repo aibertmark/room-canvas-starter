@@ -1,3 +1,4 @@
+import { linkKeys,linkFields,activities,stairFields,fireFields,machiningFields } from './detail.js'
 import { checks } from './review.js'
 import { routeInside, resolveWalls } from './design.js'
 // 所有坐标均为米。房间默认从 (x, 0, z) 向坐标正方向延伸，v2 支持多边形轮廓与门窗开口；共用边界不算重叠。
@@ -194,7 +195,7 @@ export function validateProject(value) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
   if (value.review !== undefined) {
     fields(value.review, 'review', ['width','height','sill'], [])
     integer(value.review.width, 'review.width', 100, 5000)
@@ -340,6 +341,25 @@ export function validateProject(value) {
     contours.set(room.id, contour)
   })
 
+  if (value.links!==undefined) {
+    group(value.links,'links',0,24,['a','b','type','verified','start','end'],[...Object.keys(linkFields),'source'],(l,at)=>{
+      choice(l.type,at+'.type',['lift','retrofit','ramp'])
+      if (!rooms.has(l.a) || !rooms.has(l.b) || l.a===l.b) fail(at,'请选择两个不同的房间')
+      if (typeof l.verified!=='boolean') fail(at,'请指定核查状态')
+      if (l.source!==undefined) text(l.source,at+'.source',100)
+      for (const key of ['start','end']) vec(l[key],at+'.'+key,2,-1000,1000)
+      for (const key of linkKeys(l.type)) range(l[key],at+'.'+key,0,100000,'')
+    })
+  }
+  if (value.building!==undefined) {
+    const v=value.building
+    fields(v,'building',[],[...Object.keys({...activities,...stairFields}),...Object.keys(fireFields),'source'])
+    for (const k of Object.keys({...activities,...stairFields})) if (v[k]!==undefined) choice(v[k],'building.'+k,['yes','no','unknown'])
+    for (const k of Object.keys(fireFields)) if (v[k]!==undefined) range(v[k],'building.'+k,0,1e7,'')
+    if (v.exits!==undefined) integer(v.exits,'building.exits',0,1000)
+    if (v.source!==undefined) text(v.source,'building.source',100)
+  }
+
   group(value.routes, 'routes', 0, 512,
     ['kind', 'room', 'detail', 'points'], ['status'], (route, at) => {
       if (route.status !== undefined) choice(route.status, at + '.status', ['proposed', 'verified', 'design'])
@@ -370,8 +390,25 @@ export function validateProject(value) {
 
   if (v2 && Object.hasOwn(value, 'items')) {
     group(value.items, 'items', 0, 512, ['room', 'position'],
-      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId', 'cabinet', 'unitPrice', 'spec'], (item, at) => {
+      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId', 'shop', 'cabinet', 'unitPrice', 'spec'], (item, at) => {
         if (item.unitPrice !== undefined) range(item.unitPrice, at + '.unitPrice', 0, 1e9)
+        if (item.shop!==undefined) {
+          if (!item.cabinet) fail(at,'加工记录必须关联柜体')
+          const m=item.shop, path=at+'.shop'
+          fields(m,path,['edges','holes','signature',...Object.keys(machiningFields)],['source'])
+          text(m.signature,path+'.signature',300)
+          if (m.source!==undefined) text(m.source,path+'.source',100)
+          for (const k of Object.keys(machiningFields)) range(m[k],path+'.'+k,0,10000,'')
+          fields(m.edges,path+'.edges',[],Array.from({length:40},(_,i)=>['门板','抽面','踢脚前板','侧板','顶底板','层板','外贴背板','抽箱底板','抽箱侧板','抽箱前后板'].map(n=>n+(i+1))).flat())
+          for (const v of Object.values(m.edges)) if (typeof v!=='string'||!/^[01]{4}$/.test(v)) fail(path,'封边应按左右上下四位填写')
+          list(m.holes,path+'.holes',0,256)
+          for (const h of m.holes) {
+            fields(h,path+'.holes',['part','face','x','y','depth','d'])
+            text(h.part,path+'.part',40)
+            choice(h.face,path+'.face',['A','B'])
+            for (const k of ['x','y','depth','d']) range(h[k],path+'.'+k,k==='x'||k==='y'?0:.01,100000,'')
+          }
+        }
         if (item.cabinet !== undefined) {
           const c=item.cabinet
           if (!item.size) fail(at+'.size','请先录入柜体尺寸')
