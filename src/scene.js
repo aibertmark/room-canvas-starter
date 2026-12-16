@@ -374,6 +374,11 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
 
   const furniture = new THREE.Group()
   root.add(furniture)
+  const inFurniture = mesh => {
+    for (let o = mesh; o; o = o.parent) if (o === furniture) return true
+    return false
+  }
+  const hung = []
   let greyMode = false
   const meshes = []
 
@@ -406,6 +411,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       if (item.scale && !item._parts?.length) holder.scale.set(...item.scale)
       if (!item.preview) holder.userData.rcItemId = item.id
       furniture.add(holder)
+      if (item.position[1] > 0.9) hung.push(holder)
 
       const tagItem = obj => {
         if (!item.preview && obj.isMesh) obj.userData.rcItemId = item.id
@@ -464,11 +470,13 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     }
     ceiling.visible = !isOutdoor && (forceFull || progress > 0.97)
     ceilingKit.visible = ceiling.visible
+    // 墙体剖切时，挂墙物件随墙隐去，不悬在半空
+    for (const holder of hung) holder.visible = forceFull || progress > 0.9
   }
   function shade(grey) {
     greyMode = grey
     for (const [mesh, material] of meshes) {
-      mesh.material = grey ? (mesh === floor ? palette.slab : mesh.userData.isGlass ? palette.glassGrey : palette.clay) : material
+      mesh.material = grey ? (mesh === floor ? palette.slab : mesh.userData.isGlass ? palette.glassGrey : inFurniture(mesh) ? palette.clayItem : palette.clay) : material
     }
   }
   return { data, bounds, elev, level, root, floor, materials, wallMaterials, meshes, marker, center, section, shade }
@@ -644,6 +652,8 @@ export function createScene(host, project, {
     edge: plain(0xa9a299, { roughness: 0.88 }),
     slab: plain(0xd0d5da),
     clay: plain(0xe4e7e8),
+    // 白模中家具比墙地面深一档，便于核对布局
+    clayItem: plain(0xa9a297, { roughness: 0.8 }),
     frame: plain(0x3a342f, { roughness: 0.38, metalness: 0.45, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
     glass: new THREE.MeshStandardMaterial({
       color: 0xd4e6ee, roughness: 0.42, metalness: 0, transparent: true, opacity: 0.16, depthWrite: false
@@ -1302,7 +1312,7 @@ export function createScene(host, project, {
       const grey = state.mode === 'model'
       for (const cw of customWalls) {
         for (const [m, origMat] of cw.meshes) {
-          m.material = grey ? (m.userData.isGlass ? palette.glassGrey : palette.clay) : origMat
+          m.material = grey ? (m.userData.isGlass ? palette.glassGrey : stairGroups.includes(cw.root) ? palette.clayItem : palette.clay) : origMat
         }
       }
     }

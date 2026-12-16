@@ -91,7 +91,7 @@ export function roomLighting(room) {
     light.position.copy(lamp.position)
     // 藏光房间的光源降到边吊以下，避免在天花上留下灯斑
     light.position.y-=hidden?.75:.07
-    fixtures.push({light,kind:l.kind,lamp})
+    fixtures.push({light,kind:l.kind,lamp,soft:hidden?.5:1})
     if(fixtures.length>1) lamp.material=glow.clone()
     rig.add(light)
   }
@@ -112,11 +112,11 @@ export function roomLighting(room) {
       mesh.material.color.setHex(color)
       mesh.material.opacity=(.85-daylight*.25)*(controls?controls.cove/100:1)
     }
-    for(const {light,kind,lamp} of fixtures) {
+    for(const {light,kind,lamp,soft} of fixtures) {
       const factor=controls?controls[kind]/100:1
       lamp.material.color.setHex(color).multiplyScalar(.05+.95*factor)
       light.color.setHex(color)
-      light.intensity=(1.4-daylight*.85)*factor
+      light.intensity=(1.4-daylight*.85)*factor*soft
     }
     for(const beam of beams) beam.material.uniforms.power.value=.057*daylight
   }
