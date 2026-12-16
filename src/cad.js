@@ -1,4 +1,4 @@
-import { furnishings, resolveWalls } from './design.js'
+import { estimate, furnishings, resolveWalls } from './design.js'
 import { formatLevel, roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { buildBreakerSchedule } from './mep.js'
 
@@ -58,7 +58,7 @@ function clusterCoords(vals, eps = 0.06) {
   const out = []
   for (const v of sorted) {
     if (!out.length || v - out[out.length - 1] > eps) out.push(v)
-    else out[out.length - 1] = (out[out.length - 1] + v) / 2
+    else if (v === sorted.at(-1)) out[out.length - 1] = v
   }
   return out
 }
@@ -1272,8 +1272,13 @@ export function generateCadDxf(project, options = {}) {
 }
 
 /** 导出高清晰矢量施工蓝图/白图 SVG（支持网页全屏预览与直接打印为高清矢量 PDF）。 */
+export function sheetTitles(project, options) {
+  return collectSheets(project, options).map(s => s.title)
+}
+
 export function generateCadSvg(project, options = {}) {
-  const sheets = collectSheets(project, options)
+  const all = collectSheets(project, options)
+  const sheets = options.page == null ? all : all.slice(options.page, options.page + 1)
   if (!sheets.length) return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400"></svg>'
   const blueprint = options.theme === 'blueprint'
 
@@ -1369,7 +1374,7 @@ export function generateBoqCsv(project, { level = null } = {}) {
   const allRooms = project?.rooms || []
   const rooms = level == null ? allRooms : allRooms.filter(r => roomLevel(r) === level)
   const matName = id => (project?.materials || []).find(m => m.id === id)?.name || id
-  const esc = v => '"' + String(v ?? '').replace(/"/g, '""') + '"'
+  const esc = v => '"' + String(v ?? '').replace(/^([=+@-])/, "'$1").replace(/"/g, '""') + '"'
   const lines = []
   const row = (...cols) => lines.push(cols.map(esc).join(','))
 
@@ -1445,5 +1450,13 @@ export function generateBoqCsv(project, { level = null } = {}) {
       row(formatLevel(roomLevel(rm)), rm?.name || it.room, it.name, round2(sw * sx), round2(sd * sz), round2(sh * sy), it.asset || it.source || 'procedural')
     }
   }
+  const budget = estimate(project, level)
+  row('')
+  row('六、材料和独立家具预算（人民币，饰面含 5% 损耗）')
+  row('名称','规格','数量','单位','单价','小计')
+  for (const { object, quantity, unit } of budget.rows) {
+    row(object.name, object.spec, quantity, unit, object.unitPrice ?? '待询价', object.unitPrice == null ? '' : round2(object.unitPrice * quantity))
+  }
+  row('已报价小计', budget.total, '待询价项', budget.missing)
   return '\uFEFF' + lines.join('\r\n') + '\r\n'
 }

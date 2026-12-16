@@ -54,9 +54,12 @@ function pointsAttr(contour, originX, originY, left, top, scale) {
   return contour.map(([px, pz]) => `${originX + (px - left) * scale},${originY + (pz - top) * scale}`).join(' ')
 }
 
-function drawWallDimensions(layer, room, originX, originY, left, top, scale, flagged) {
+function drawWallDimensions(layer, room, originX, originY, left, top, scale, flagged, seen) {
   const walls = roomWalls(room)
   for (const wall of walls) {
+    const key = [wall.a.join(','),wall.b.join(',')].sort().join('|')
+    if (seen.has(key)) continue
+    seen.add(key)
     const pxLen = wall.length * scale
     if (pxLen < 60) continue
     const [ux, uz] = wall.dir
@@ -1287,6 +1290,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     dimension(guides, depth * scale, deep, size, `translate(${x} ${y + depth * scale}) rotate(-90)`)
     rooms.forEach((room, i) => plots[i](x, y, scale, size))
     dimsLayer.replaceChildren()
+    const seen = new Set()
     for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id))
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
@@ -1294,6 +1298,11 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     drawFurniture2d(furnitureLayer, items, rooms, x, y, left, top, scale, toWorld, furnitureView)
     drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, toWorld, mepView)
     renderCameras2d()
+    const layers = furnitureView?.layers || {}
+    for (const [key, group] of Object.entries({ furniture:furnitureLayer, dims:dimsLayer, cameras:cameraLayer, underlay })) {
+      group.style.display = layers[key] === false ? 'none' : ''
+    }
+    guides.style.display = layers.dims === false ? 'none' : ''
     renderMeasure()
     if (rooms.some(r => flaggedIds.has(r.id))) {
       const badge = add(guides, 'g', { transform: 'translate(16 18)' })

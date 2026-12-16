@@ -60,3 +60,28 @@ test('凹口外的家具与穿越凹口的线段均提示，未经复核不计�
   line.points.splice(1,0,[.5,1,.5])
   assert.equal(routeInside(validateProject(p),line),true)
 })
+
+import { packDesign, unpackDesign, estimate } from '../src/design.js'
+import { sheetTitles } from '../src/cad.js'
+test('两案独立往返、墙面价格按开放边扣减，拒绝嵌套比选',()=>{
+  const {project,other}=unpackDesign(fixture())
+  project.rooms[0].wallFinishes={0:'almond'}
+  project.rooms[0].openWalls=[1]
+  project.materials.find(m=>m.id==='almond').unitPrice=100
+  const saved=validateProject(JSON.parse(JSON.stringify(packDesign(project,'B',other))))
+  const pair=unpackDesign(saved)
+  assert.equal(pair.scheme,'B')
+  assert.equal(pair.other.rooms[0].wallFinishes,undefined)
+  assert.equal(estimate(pair.project).total,4028)
+  assert.equal(estimate(pair.other).total,0)
+  saved.comparison.other.comparison={}
+  assert.throws(()=>validateProject(saved),/嵌套/)
+})
+test('图册按单页预览并保留最外侧实测轴线',()=>{
+  const p=fixture(4)
+  p.rooms[1].width=3.405
+  assert.ok(sheetTitles(p,{}).length>4)
+  const svg=generateCadSvg(p,{page:0})
+  assert.match(svg,/总宽 8205/)
+  assert.doesNotMatch(svg,/>3404<|配电箱水电施工明细总表/)
+})

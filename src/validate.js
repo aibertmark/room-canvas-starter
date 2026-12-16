@@ -179,6 +179,7 @@ export function collectProjectAssets(project) {
   for (const item of project.items || []) if (item.asset) names.add(item.asset)
   if (project.floorplan?.file) names.add(project.floorplan.file)
   if (project.render?.hdri) names.add(project.render.hdri)
+  if (project.comparison) for (const f of collectProjectAssets(project.comparison.other)) names.add(f)
   return names
 }
 
@@ -192,12 +193,21 @@ export function validateProject(value) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+  if (value.comparison !== undefined) {
+    const pair = value.comparison
+    fields(pair, 'comparison', ['active', 'other'], [])
+    choice(pair.active, 'comparison.active', ['A', 'B'])
+    if (pair.other?.comparison !== undefined) fail('comparison', '不能嵌套比选项目')
+    validateProject(pair.other)
+  }
   if (value.wallThicknessMm !== undefined) integer(value.wallThicknessMm, 'wallThicknessMm', 80, 360)
   text(value.title, 'title', 100)
 
   const materials = group(value.materials, 'materials', 3, 256,
-    ['surface', 'color'], ['pattern', 'texture'], (item, at) => {
+    ['surface', 'color'], ['pattern', 'texture', 'unitPrice', 'spec'], (item, at) => {
+      if (item.unitPrice !== undefined) range(item.unitPrice, at + '.unitPrice', 0, 1e9)
+      if (item.spec !== undefined) text(item.spec, at + '.spec', 100)
       choice(item.surface, at + '.surface', surfaces)
       if (typeof item.color !== 'string' || !/^#[a-f0-9]{6}$/i.test(item.color)) {
         fail(at + '.color', '应为六位十六进制颜色 #rrggbb')
@@ -338,7 +348,9 @@ export function validateProject(value) {
 
   if (v2 && Object.hasOwn(value, 'items')) {
     group(value.items, 'items', 0, 512, ['room', 'position'],
-      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId'], (item, at) => {
+      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId', 'unitPrice', 'spec'], (item, at) => {
+        if (item.unitPrice !== undefined) range(item.unitPrice, at + '.unitPrice', 0, 1e9)
+        if (item.spec !== undefined) text(item.spec, at + '.spec', 100)
         if (!rooms.has(item.room)) fail(at + '.room', '未找到引用的房间')
         vec(item.position, at + '.position', 3, -1000, 1000, '，单位为米')
         if (Object.hasOwn(item, 'asset')) file(item.asset, at + '.asset', 'model')

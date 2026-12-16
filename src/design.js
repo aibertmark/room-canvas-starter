@@ -1,4 +1,4 @@
-import { roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
+import { roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
 import { decomposeDefaultFurniture } from './furnish.js'
 
 export function furnishings(project, room) {
@@ -115,4 +115,38 @@ export function inspectDesign(project, clearance=.8) {
   }
   for (const r of project.routes) if (!routeInside(project,r)) issues.push({room:r.room,text:r.name+' 线段离开房间范围，请核查穿越路径'})
   return issues
+}
+
+// The active design stays at the root for readers that only consume one scene.
+export function unpackDesign(data) {
+  const { comparison, ...project } = data
+  return { project, scheme: comparison?.active || 'A', other: comparison?.other || structuredClone(project) }
+}
+
+export function packDesign(project, scheme, other) {
+  if (!other?.rooms.length) return project
+  return { ...project, version: 2, comparison: { active: scheme, other } }
+}
+
+export function estimate(project, level = null) {
+  const quantities = new Map()
+  const add = (id, qty) => quantities.set(id, (quantities.get(id) || 0) + qty)
+  const rooms = resolveWalls(project).rooms.filter(r => level == null || roomLevel(r) === level)
+  for (const r of rooms) {
+    add(r.finishes.floor, roomArea(r))
+    for (const w of roomWalls(r)) {
+      if (r.openWalls?.includes(w.index)) continue
+      const openings = r.openings.filter(o => o.wall === w.index)
+      const area = w.length * r.height - openings.reduce((sum, o) => sum + o.width * o.height, 0)
+      add(r.wallFinishes?.[w.index] || r.finishes.wall, Math.max(0, area))
+    }
+  }
+  const rows = project.materials.filter(m => quantities.has(m.id)).map(m => ({
+    object: m, unit: 'm²', quantity: Number((quantities.get(m.id) * 1.05).toFixed(2))
+  }))
+  for (const item of project.items || []) {
+    if (rooms.some(r => r.id === item.room)) rows.push({ object:item, unit:'件', quantity:1 })
+  }
+  const total = rows.reduce((v,r) => v + Math.round((r.object.unitPrice || 0) * r.quantity * 100), 0) / 100
+  return { rows, total, missing: rows.filter(r => r.object.unitPrice == null).length }
 }
