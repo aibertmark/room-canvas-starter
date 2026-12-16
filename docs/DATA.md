@@ -79,3 +79,15 @@ private/
 | 项目 | `render` | 可选，渲染偏好对象：可选 `backend`（`local-metal`/`modal`/`runpod`/`colab-cli`/`colab-drive`）、`engine`（`cycles`/`eevee`）、`samples`、`resolution`、`denoise`、`colabDriveDir` |
 
 通过本机服务的 `PUT /api/project` 可直接将校验通过的方案写入 `private/project.json`，写入前自动将旧版备份到 `private/.backups/`。`npm run example` 模式下写入接口保持只读禁用。
+
+## 方案、实测与估价
+
+当前程序仍能读取旧版示例。使用新字段前请备份项目，旧版严格校验器可能拒绝新字段。
+
+| 位置 | 字段与约定 |
+| --- | --- |
+| v2 项目 | `wallThicknessMm` 为 80 至 360 的整数，默认 180 毫米。`comparison.active` 标识当前方案，`comparison.other` 为另一版完整项目，不允许递归嵌套。 |
+| v2 房间 | `measurementSource` 记录尺寸依据，最多 100 字符。`geometryLocked` 启用编辑器尺寸保护。 |
+| 线路 | `status` 可取 `proposed`、`design`、`verified`，分别代表建议、设计、已核实。只有已核实线路进入已核长度。 |
+| 材质 | `roughness` 控制粗糙度，`tileMeters` 指贴图重复尺度，`grainAngle` 为纹理角度。 |
+| 材质与家具 | `spec` 为规格，`unitPrice` 为人民币单价。面材按净面积加 5% 损耗估算，家具按明确录入的单件计价。缺价时小计仅代表已报价部分。 |
