@@ -40,16 +40,17 @@ function windowBeam(l) {
   const [nx,nz]=l.normal
   const height=l.at[1]
   const end=new T.Vector3(nx*height*1.2,-height+.015,nz*height*1.2)
-  const geo=new T.CylinderGeometry(l.width*.32,l.width*.51,end.length(),24,1,true)
+  const geo=new T.CylinderGeometry(l.width*.30,l.width*.48,end.length(),28,1,true)
   const mat=new T.ShaderMaterial({
-    transparent:true,depthWrite:false,blending:T.AdditiveBlending,side:T.DoubleSide,
+    transparent:true,depthWrite:false,blending:T.AdditiveBlending,side:T.FrontSide,
     uniforms:{power:{value:0}},
-    vertexShader:'varying vec2 v; void main(){ v=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-    fragmentShader:'varying vec2 v; uniform float power; void main(){ gl_FragColor=vec4(1.,.86,.64,power*smoothstep(0.,1.,v.y)); }'
+    vertexShader:'varying vec2 v; varying vec3 vN; varying vec3 vV; void main(){ v=uv; vN=normalize(normalMatrix*normal); vec4 mv=modelViewMatrix*vec4(position,1.); vV=normalize(-mv.xyz); gl_Position=projectionMatrix*mv; }',
+    fragmentShader:'varying vec2 v; varying vec3 vN; varying vec3 vV; uniform float power; void main(){ float edge=pow(clamp(abs(dot(normalize(vN),normalize(vV))),0.,1.),2.2); float fade=smoothstep(0.,0.22,v.y)*smoothstep(1.,0.12,v.y); gl_FragColor=vec4(1.,.89,.70,power*edge*fade); }'
   })
   const mesh=new T.Mesh(geo,mat)
   mesh.position.fromArray(l.at).addScaledVector(end,.5)
   mesh.quaternion.setFromUnitVectors(new T.Vector3(0,-1,0),end.clone().normalize())
+  mesh.userData.noSSAO=true
   mesh.raycast=()=>{}
   return mesh
 }
@@ -99,6 +100,19 @@ export function ambientPass(renderer,scene,camera) {
   ao.kernelRadius=.28
   ao.minDistance=.001
   ao.maxDistance=.13
+  // SSAO 法线/深度通道排除透明窗光束与玻璃，避免透明光锥在墙面和家具上投下灰色硬边框
+  const baseOverride=ao._renderOverride.bind(ao)
+  ao._renderOverride=(r,mat,target,clearColor,clearAlpha)=>{
+    const hidden=[]
+    scene.traverse(obj=>{
+      if(obj.isMesh && obj.visible && (obj.userData?.noSSAO || obj.userData?.isGlass)) {
+        obj.visible=false
+        hidden.push(obj)
+      }
+    })
+    try { baseOverride(r,mat,target,clearColor,clearAlpha) }
+    finally { for(const obj of hidden) obj.visible=true }
+  }
   for(const pass of [render,ao,output]) composer.addPass(pass)
   return {
     draw(w,h) {

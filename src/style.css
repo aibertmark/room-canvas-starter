@@ -249,7 +249,16 @@ details.fold>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--t
 .plan-active .guide-bar{display:none}
 #layers{position:absolute;left:10px;bottom:10px;display:flex;gap:2px;z-index:5;padding:3px;border:1px solid var(--line);border-radius:10px;background:#fffffff5}
 #layers button{font-size:12px;min-height:30px;padding:4px 9px}
-.review-issue{background:#fff5e7;color:#844409;white-space:normal;text-align:left;justify-content:start;width:100%;margin-bottom:4px}
+.review-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:6px 0 8px}
+.review-grid button{font-size:12.5px;min-height:34px;padding:6px 8px;background:var(--fill);color:var(--text);justify-content:center}
+.review-grid button:hover{background:var(--tint);color:var(--green)}
+.review-group{margin:8px 0;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#fff}
+.review-group.critical{border-color:#efc7b8;background:#fffaf7}
+.review-group summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--text);list-style-position:inside}
+.review-group.critical summary{color:#a83c18}
+.review-group[open] summary{margin-bottom:8px}
+.review-issue{background:#fff5e7;color:#844409;border-left:3px solid #d99b38;font-size:12.5px;white-space:normal;text-align:left;justify-content:start;width:100%;margin-bottom:5px;padding:7px 9px}
+.review-issue.critical{background:#fff0eb;color:#9b2c13;border-left-color:#d44e2a}
 .cad-canvas{display:block;min-width:0;min-height:0}
 .cad-canvas svg{margin:auto}
 .cad-actions{flex-wrap:wrap}

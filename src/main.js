@@ -576,7 +576,11 @@ function start({ project: initial, source, readOnly }) {
     route = null
     room = id || null
     scope = room || ''
-    if (room) furnitureRoomId = room
+    if (room) {
+      furnitureRoomId = room
+      const rm = getRoom(room)
+      if (rm) level = roomLevel(rm)
+    }
     if (mode === 'plan') {
       if (tool !== 'edit' && tool !== 'furniture') tool = room ? 'sheet' : ''
     } else if (tool !== 'finish' && tool !== 'furniture') tool = ''
@@ -2565,7 +2569,12 @@ function start({ project: initial, source, readOnly }) {
     for (const r of model.rooms) for(const result of serviceReport(r)) if(result.risk) issues.push({room:r.id,services:true,text:result.name+' · '+result.description})
     const budget = estimate(model)
     const comparison = estimate(other)
-    panel.append(el('h3', '方案 ' + scheme + ' · ' + issues.length + ' 项待检查'))
+    const isCriticalIssue = issue => Boolean(issue.services) ||
+      /冲突|重叠|超出|侵入|低于|超过|相交|禁止项|未满足|不足|无安全出口|跨越共墙|缺失|错误|失效/.test(issue.text)
+    const criticalIssues = issues.filter(isCriticalIssue)
+    const infoIssues = issues.filter(i => !isCriticalIssue(i))
+
+    panel.append(el('h3', `方案 ${scheme} · 碰撞/风险 ${criticalIssues.length} · 待补资料 ${infoIssues.length}`))
     const change = applyAndSave
     for(const it of project.items||[]) if(it.cabinet) panel.append(button('3D 开合 · '+it.name,()=>{
       mode='real'
@@ -2574,31 +2583,54 @@ function start({ project: initial, source, readOnly }) {
       render()
       scene?.toggleCabinet(it.id,true)
     },'full'))
-    panel.append(button('连续通行复核',()=>routeDialog(project,room,change,downloadText),'primary full'),
-      button('一键对齐共墙洞口',()=>repairDialog(project,commitStudio),'full'),
-      button('暖通与排水标高',()=>servicesDialog(project,commitStudio,downloadText),'full'),
-      button('跨层无障碍通行',()=>accessDialog(project,change,downloadText),'full'),
-      button('结构与消防复核',()=>buildingDialog(project,change,downloadText),'full'),
-      button('五金与板件加工',()=>shopDialog(project,change,downloadText),'full'),
-      button('柜体开启与节点',()=>cabinetDialog(project,change,downloadText),'full'),
-      button('住宅条文复核',()=>housingDialog(project,change,downloadText),'full'),
-      button('导出施工复核清单',()=>downloadText('review-'+scheme+'.csv',
-        csv([['方案','房间','待核事项'],...issues.map(i=>[scheme,getRoom(i.room)?.name || '',i.text])]),'text/csv'),'full'))
+    panel.append(button('连续通行复核',()=>routeDialog(project,room,change,downloadText),'primary full'))
+    const toolGrid = el('div', '', 'review-grid')
+    toolGrid.append(
+      button('对齐共墙洞口',()=>repairDialog(project,commitStudio)),
+      button('暖通排水标高',()=>servicesDialog(project,commitStudio,downloadText)),
+      button('跨层无障碍',()=>accessDialog(project,change,downloadText)),
+      button('结构消防复核',()=>buildingDialog(project,change,downloadText)),
+      button('板件五金加工',()=>shopDialog(project,change,downloadText)),
+      button('柜体开启节点',()=>cabinetDialog(project,change,downloadText)),
+      button('住宅条文复核',()=>housingDialog(project,change,downloadText)),
+      button('导出复核清单',()=>downloadText('review-'+scheme+'.csv',
+        csv([['方案','级别','房间','待核事项'],
+          ...criticalIssues.map(i=>[scheme,'碰撞/风险',getRoom(i.room)?.name || '',i.text]),
+          ...infoIssues.map(i=>[scheme,'待补资料',getRoom(i.room)?.name || '',i.text])]),'text/csv'))
+    )
+    panel.append(toolGrid)
     const gap = el('select')
     for (const n of [0.6,0.8,0.9,1,1.2]) gap.add(new Option('门前预留 ' + n*1000 + ' mm', String(n)))
     gap.value = String(clearance)
     gap.onchange = () => { clearance = Number(gap.value); render() }
-    panel.append(gap,el('p','按家具占地、90° 门扇扫掠和预留区检查，包含默认软装估算。施工复核按项目目标提示，连续通行请单独选点试算。'))
-    for (const issue of issues) {
-      panel.append(button((getRoom(issue.room)?.name || '') + ' · ' + issue.text, () => {
-        if (issue.services) return servicesDialog(project,commitStudio,downloadText)
-        if (!issue.room) return buildingDialog(project,change,downloadText)
-        level = roomLevel(getRoom(issue.room))
-        room = furnitureRoomId = issue.room
-        mode = 'plan'
-        tool = 'furniture'
-        render()
-      },'review-issue'))
+    panel.append(gap,el('p','按家具占地、90° 门扇扫掠、机电标高与施工目标分级汇总。点任意条目直接定位房间。'))
+
+    const renderIssueList = (container, list, cls) => {
+      for (const issue of list) {
+        container.append(button((getRoom(issue.room)?.name || '全屋') + ' · ' + issue.text, () => {
+          if (issue.services) return servicesDialog(project,commitStudio,downloadText)
+          if (!issue.room) return buildingDialog(project,change,downloadText)
+          level = roomLevel(getRoom(issue.room))
+          room = furnitureRoomId = issue.room
+          mode = 'plan'
+          tool = 'furniture'
+          render()
+        }, cls))
+      }
+    }
+    const critBox = el('details', '', 'review-group critical')
+    critBox.open = true
+    critBox.append(el('summary', `高优先级 · 碰撞 / 尺寸风险（${criticalIssues.length} 项）`))
+    if (criticalIssues.length) renderIssueList(critBox, criticalIssues, 'review-issue critical')
+    else critBox.append(el('p', '当前方案未发现硬碰撞、越界或超限风险。'))
+    panel.append(critBox)
+
+    if (infoIssues.length) {
+      const infoBox = el('details', '', 'review-group info')
+      infoBox.open = criticalIssues.length === 0
+      infoBox.append(el('summary', `常规提醒 · 待补实测 / 复核资料（${infoIssues.length} 项，点此展开）`))
+      renderIssueList(infoBox, infoIssues, 'review-issue')
+      panel.append(infoBox)
     }
     panel.append(el('h3','材料与独立家具 · ¥' + budget.total),
       el('p',`另案 ¥${comparison.total}，两案分别有 ${budget.missing} / ${comparison.missing} 项待询价。饰面含 5% 损耗，不含人工与默认家具。两案独立保存。`))
@@ -2908,6 +2940,7 @@ function start({ project: initial, source, readOnly }) {
     $('#title').textContent = room ? getRoom(room)?.name || '空间画布' : '空间画布'
     $('#source').textContent = room ? '返回全屋 · Esc' : project.title
     $('#back').hidden = !room
+    $('#levels').value = level == null ? '' : String(level)
     $('#rooms').value = room || ''
     $('#view').hidden = planar
     $('#plan').hidden = !planar

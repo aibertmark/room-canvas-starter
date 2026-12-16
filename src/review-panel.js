@@ -89,7 +89,7 @@ export function routeDialog(project,selected,change,download) {
     const tools=node('section')
     view.append(tools)
     for (const [k,name] of ['指定起点','指定终点'].entries()) tools.append(action(pick===k?'请点图中位置':name,()=>{ pick=k; update() }))
-    tools.append(action('恢复自动选点',()=>{ anchors=[]; pick=-1; update() }),action('应用项目目标',()=>{
+    tools.append(action('恢复自动选点',()=>{ anchors=[]; pick=-1; update() }),action('应用并保存目标',()=>{
       change(()=>{ project.version=2; project.review=limits })
       update()
     }))
@@ -174,7 +174,7 @@ export function cabinetDialog(project,change,download) {
       const item={...original,cabinet}
       const n=nodeSchedule(item), check=cabinetReview(model,room,item,+slider.value/100)
       const tools=node('section')
-      const apply=action('应用到家具',()=>{
+      const apply=action('应用并保存到家具',()=>{
         change(()=>{original.cabinet=cabinet})
         load()
       })
@@ -256,7 +256,7 @@ export function housingDialog(project,change,download) {
           if (i.value!=='') record[k]=+i.value
         }
         for (const i of housingReport(record)) status.append(node('p',i.text))
-        status.append(action('应用复核记录',()=>{
+        status.append(action('应用并保存复核记录',()=>{
           change(()=>{project.version=2;r.housing=record})
           load()
         }))

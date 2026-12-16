@@ -116,7 +116,7 @@ export function accessDialog(p,change,download) {
     kind.onchange=draw
     for (const part of [controls,dims,header]) part.oninput=()=>{verified.value='0'}
     const actions=grid(view)
-    actions.append(action('返回路线',route),action('应用连接',()=>{
+    actions.append(action('返回路线',route),action('应用并保存连接',()=>{
       if (!name.value.trim() || inputs.a.room.value===inputs.b.room.value) return tip.textContent='请填写名称并选择不同房间。'
       for (const el of view.querySelectorAll('input')) if (!el.reportValidity()) return
       const link={id:l.id||'link_'+crypto.randomUUID(),name:name.value.trim(),type:kind.value,verified:verified.value==='1'}
@@ -180,7 +180,7 @@ export function buildingDialog(p,change,download) {
     const rows=buildingReport(record)
     table(result,[['依据','初筛与复核事项'],...rows])
     result.append(node('p','仅核对部分禁止事项、文件、出口数量及室内楼梯部分条件。未计算承载力、抗震性能、耐火等级或疏散能力，不能作为审批或开工结论。'))
-    grid(result).append(action('应用审查记录',()=>{
+    grid(result).append(action('应用并保存审查记录',()=>{
       apply(change,p,()=>{p.building=record})
       result.append(node('p','已应用。'))
     }),action('导出审查表',()=>report(download,'building',[
@@ -311,7 +311,7 @@ export function shopDialog(p,change,download) {
       if (data.errors.length) return
       table(result,partRows)
       if (m.holes.length) table(result,holeRows)
-      actions.append(action('应用加工记录',()=>{
+      actions.append(action('应用并保存加工记录',()=>{
         apply(change,p,()=>{item.shop=structuredClone(m)})
         actions.append(node('p','已应用。'))
       }),action('导出加工复核表',()=>report(download,'parts',[[item.name,m.source||'未录孔位','mm','A 面左上原点','封边厚',m.edge],['封边净长 mm',round(data.tape)],...Object.keys(dims).filter(k=>k!=='edge').map(k=>[machiningFields[k],m[k]]),...partRows,...holeRows])),

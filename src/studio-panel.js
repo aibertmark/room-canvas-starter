@@ -81,7 +81,7 @@ export function batchDialog(p,commit,level) {
     bar.append(action('全选',()=>{rooms.forEach(r=>selected.add(r.id));refresh()}),action('清空',()=>{selected.clear();refresh()}))
     const mode=select(bar,'排列方式',[['startX','左对齐'],['endX','右对齐'],['startZ','上对齐'],['endZ','下对齐'],['centerX','水平居中'],['centerZ','垂直居中'],['gapX','水平等距'],['gapZ','垂直等距']])
     const run=edit=>transact(p,commit,dlg,edit)
-    bar.append(action('应用排列',()=>run(q=>arrange(q,[...selected],mode.value))))
+    bar.append(action('应用并保存排列',()=>run(q=>arrange(q,[...selected],mode.value))))
     const shift=section(view), x=value(shift,'复制偏移 X mm',5000),z=value(shift,'复制偏移 Z mm',0)
     shift.append(action('复制选中房间',()=>run(q=>arrange(q,[...selected],'copy',+x.value/1000,+z.value/1000))))
     const list=rooms.flatMap(r=>(r.openings||[]).map(o=>({r,o})))
@@ -176,7 +176,7 @@ export function geometryDialog(p,commit,selected) {
           if(remove) return '删除 '+old.name
         })
       }
-      head.append(action('应用构件',()=>apply(false)))
+      head.append(action('应用并保存构件',()=>apply(false)))
       if(old) head.append(action('删除构件',()=>apply(true)))
     }
     which.onchange=edit
@@ -218,7 +218,7 @@ export function servicesDialog(p,commit,download) {
       for(const row of rows) status.append(node('p',(row.risk?'⚠ ':'')+row.name+' · '+row.description))
       status.append(node('p','按同一吊顶分区的垂直空间与单段管线计算。目标坡度由项目指定。'))
       const bar=section(status)
-      bar.append(action('应用机电参数',()=>transact(p,commit,dlg,q=>{q.rooms.find(i=>i.id===r.id).services=services})),
+      bar.append(action('应用并保存机电参数',()=>transact(p,commit,dlg,q=>{q.rooms.find(i=>i.id===r.id).services=services})),
         action('导出机电复核表',()=>download('services.csv',csv([['房间','项目','计算结果','状态'],...rows.map(row=>[r.name,row.name,row.description,row.risk?'需复核':'试算'])]),'text/csv')))
     }
     view.oninput=update
