@@ -1,3 +1,4 @@
+import { resolveWalls, optimizePlacement } from './design.js'
 import { decomposeDefaultFurniture } from './furnish.js'
 import { formatLevel, roomArea, roomBounds, roomLevel } from './geometry.js'
 import { loadCloudConfig } from './render/config.js'
@@ -189,7 +190,7 @@ const FURN_AI_PROMPT = `你是顶级意式轻奢室内软装设计师。请根�
 约定：yawDeg=0 表示家具正面朝南(+Z)，90 表示朝东(+X)，-90 表示朝西(-X)，180 表示朝北(-Z)。`
 
 export async function planFurnitureWithAI({ root, project, roomId, brief = '', preferAI = true }) {
-  const room = (project?.rooms || []).find(r => r.id === roomId)
+  const room = resolveWalls(project).rooms.find(r => r.id === roomId)
   if (!room) throw Object.assign(new Error('未找到目标房间。'), { status: 400 })
   const b = roomBounds(room)
   const existingOtherIds = new Set((project.items || []).filter(it => it.room !== room.id).map(it => it.id))
@@ -273,6 +274,15 @@ export async function planFurnitureWithAI({ root, project, roomId, brief = '', p
     items = local.items
     notes = local.notes
   }
+
+  const requested = cleanBrief.match(/双人床|床头柜|沙发|书桌|衣柜|单人|休闲|绿植|橄榄|落地灯|餐桌|茶几|电视柜/g) || []
+  const optimized = optimizePlacement(room, items, .8, it => {
+    if (it.size[0]*it.size[2] >= 3) return 2
+    return requested.some(word => it.name.includes(word)) ? 1 : 0
+  })
+  items = optimized.items
+  notes.push(...optimized.notes)
+  if (!items.length) throw Object.assign(new Error('没有足够的空间放置这些家具，请减少件数或调整尺寸。'), {status:400})
 
   // 验证合并后的项目结构完全合规
   const candidate = {

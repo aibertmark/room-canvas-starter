@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -76,14 +76,15 @@ async function checkAsset(folder, name) {
 export async function loadProject({ root = here, example = false } = {}) {
   const source = !example && await hasLocal(root) ? 'private' : 'example'
   const folder = path.join(root, source)
-  const file = path.join(folder, 'project.json')
+  const filename = example === 'tour' ? 'tour.json' : 'project.json'
+  const file = path.join(folder, filename)
   let input
   try {
     await ordinary(folder, true)
     await ordinary(file, false, maxProjectBytes)
     input = JSON.parse(await readFile(file, 'utf8'))
   } catch {
-    throw Error('检查 ' + source + '/project.json 的 JSON 格式、大小和文件类型。')
+    throw Error('检查 ' + source + '/' + filename + ' 的 JSON 格式、大小和文件类型。')
   }
   const project = validateProject(input)
   const assets = collectProjectAssets(project)
@@ -97,6 +98,8 @@ export async function loadProject({ root = here, example = false } = {}) {
 
 export async function savePrivateProject(input, { root = here } = {}) {
   const project = validateProject(input)
+  const serialized = JSON.stringify(project, null, 2) + '\n'
+  if (Buffer.byteLength(serialized) > maxProjectBytes) throw Error('格式化后的项目超过 4 MiB，请精简数据后再保存。')
   const privateDir = path.join(root, 'private')
   const assets = collectProjectAssets(project)
   if (assets.size > 0) {
@@ -119,7 +122,7 @@ export async function savePrivateProject(input, { root = here } = {}) {
     const backupDir = path.join(privateDir, '.backups')
     await ensureDir(backupDir)
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-    await copyFile(target, path.join(backupDir, 'project-' + stamp + '.json'))
+    await copyFile(target, path.join(backupDir, 'project-' + stamp + '-' + randomUUID() + '.json'))
     const backups = (await readdir(backupDir))
       .filter(name => /^project-.*\.json$/.test(name))
       .sort()
@@ -127,9 +130,13 @@ export async function savePrivateProject(input, { root = here } = {}) {
       await rm(path.join(backupDir, stale), { force: true })
     }
   }
-  const temp = path.join(privateDir, 'project.json.tmp-' + process.pid + '-' + Date.now())
-  await writeFile(temp, JSON.stringify(project, null, 2) + '\n', 'utf8')
-  await rename(temp, target)
+  const temp = path.join(privateDir, 'project.json.tmp-' + randomUUID())
+  try {
+    await writeFile(temp, serialized, { encoding:'utf8', flag:'wx' })
+    await rename(temp, target)
+  } finally {
+    await rm(temp, {force:true})
+  }
   return { source: 'private', project, assets }
 }
 
@@ -182,7 +189,7 @@ export async function savePrivateAsset(name, buffer, { root = here } = {}) {
 
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
+  ...['main.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ...['three.module.js', 'three.core.js']
     .map(name => ['/vendor/' + name, 'node_modules/three/build/' + name]),
@@ -773,7 +780,7 @@ export async function createViewer({ root = here, example = false } = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const example = process.argv.includes('--example')
+  const example = process.argv.includes('--tour') ? 'tour' : process.argv.includes('--example')
   try {
     if (process.argv.includes('--check')) {
       const { project, source } = await loadProject({ example })

@@ -1,3 +1,6 @@
+import { linkKeys,linkFields,activities,stairFields,fireFields,machiningFields } from './detail.js'
+import { checks } from './review.js'
+import { routeInside, resolveWalls } from './design.js'
 // 所有坐标均为米。房间默认从 (x, 0, z) 向坐标正方向延伸，v2 支持多边形轮廓与门窗开口；共用边界不算重叠。
 import {
   EPS, contourBounds, contourWalls, isSimplePolygon, openingSill,
@@ -178,6 +181,7 @@ export function collectProjectAssets(project) {
   for (const item of project.items || []) if (item.asset) names.add(item.asset)
   if (project.floorplan?.file) names.add(project.floorplan.file)
   if (project.render?.hdri) names.add(project.render.hdri)
+  if (project.comparison) for (const f of collectProjectAssets(project.comparison.other)) names.add(f)
   return names
 }
 
@@ -191,11 +195,30 @@ export function validateProject(value) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+  if (value.review !== undefined) {
+    fields(value.review, 'review', ['width','height','sill'], [])
+    integer(value.review.width, 'review.width', 100, 5000)
+    integer(value.review.height, 'review.height', 100, 5000)
+    integer(value.review.sill, 'review.sill', 0, 500)
+  }
+  if (value.comparison !== undefined) {
+    const pair = value.comparison
+    fields(pair, 'comparison', ['active', 'other'], [])
+    choice(pair.active, 'comparison.active', ['A', 'B'])
+    if (pair.other?.comparison !== undefined) fail('comparison', '不能嵌套比选项目')
+    validateProject(pair.other)
+  }
+  if (value.wallThicknessMm !== undefined) integer(value.wallThicknessMm, 'wallThicknessMm', 80, 360)
   text(value.title, 'title', 100)
 
   const materials = group(value.materials, 'materials', 3, 256,
-    ['surface', 'color'], ['pattern', 'texture'], (item, at) => {
+    ['surface', 'color'], ['pattern', 'texture', 'unitPrice', 'spec', 'roughness', 'tileMeters', 'grainAngle'], (item, at) => {
+      if (item.roughness !== undefined) range(item.roughness, at + '.roughness', 0, 1)
+      if (item.tileMeters !== undefined) range(item.tileMeters, at + '.tileMeters', 0.05, 20)
+      if (item.grainAngle !== undefined) range(item.grainAngle, at + '.grainAngle', -360, 360)
+      if (item.unitPrice !== undefined) range(item.unitPrice, at + '.unitPrice', 0, 1e9)
+      if (item.spec !== undefined) text(item.spec, at + '.spec', 100)
       choice(item.surface, at + '.surface', surfaces)
       if (typeof item.color !== 'string' || !/^#[a-f0-9]{6}$/i.test(item.color)) {
         fail(at + '.color', '应为六位十六进制颜色 #rrggbb')
@@ -213,10 +236,22 @@ export function validateProject(value) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource', 'housing']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
+    if (room.geometryLocked !== undefined && typeof room.geometryLocked !== 'boolean') fail(at+'.geometryLocked', '须为布尔值')
+    if (room.housing !== undefined) {
+      const h=room.housing
+      const path=at+'.housing'
+      fields(h,path,['use'],['source','width','area','sill','delta'])
+      choice(h.use,path+'.use',Object.keys(checks))
+      const keys=Object.keys(checks[h.use][2])
+      fields(h,path,['use'],['source',...keys])
+      for (const k of keys) if (h[k]!==undefined) range(h[k],path+'.'+k,0,100000)
+      if (h.source!==undefined) text(h.source,path+'.source',100)
+    }
+    if (room.measurementSource !== undefined) text(room.measurementSource, at+'.measurementSource', 100)
     choice(room.kind, at + '.kind', v2
       ? ['lounge', 'sleep', 'work', 'dining', 'empty', 'kitchen', 'bath', 'stair', 'courtyard', 'terrace', 'open_hall']
       : ['lounge', 'sleep', 'work', 'dining', 'empty'])
@@ -306,8 +341,28 @@ export function validateProject(value) {
     contours.set(room.id, contour)
   })
 
+  if (value.links!==undefined) {
+    group(value.links,'links',0,24,['a','b','type','verified','start','end'],[...Object.keys(linkFields),'source'],(l,at)=>{
+      choice(l.type,at+'.type',['lift','retrofit','ramp'])
+      if (!rooms.has(l.a) || !rooms.has(l.b) || l.a===l.b) fail(at,'请选择两个不同的房间')
+      if (typeof l.verified!=='boolean') fail(at,'请指定核查状态')
+      if (l.source!==undefined) text(l.source,at+'.source',100)
+      for (const key of ['start','end']) vec(l[key],at+'.'+key,2,-1000,1000)
+      for (const key of linkKeys(l.type)) range(l[key],at+'.'+key,0,100000,'')
+    })
+  }
+  if (value.building!==undefined) {
+    const v=value.building
+    fields(v,'building',[],[...Object.keys({...activities,...stairFields}),...Object.keys(fireFields),'source'])
+    for (const k of Object.keys({...activities,...stairFields})) if (v[k]!==undefined) choice(v[k],'building.'+k,['yes','no','unknown'])
+    for (const k of Object.keys(fireFields)) if (v[k]!==undefined) range(v[k],'building.'+k,0,1e7,'')
+    if (v.exits!==undefined) integer(v.exits,'building.exits',0,1000)
+    if (v.source!==undefined) text(v.source,'building.source',100)
+  }
+
   group(value.routes, 'routes', 0, 512,
-    ['kind', 'room', 'detail', 'points'], [], (route, at) => {
+    ['kind', 'room', 'detail', 'points'], ['status'], (route, at) => {
+      if (route.status !== undefined) choice(route.status, at + '.status', ['proposed', 'verified', 'design'])
       choice(route.kind, at + '.kind', ['water', 'power', 'light', 'network'])
       const owner = rooms.get(route.room)
       if (!owner) fail(at + '.room', '未找到引用的房间')
@@ -329,12 +384,41 @@ export function validateProject(value) {
         }
         if (i > 0 && point.every((v, k) => v === route.points[i - 1][k])) fail(field, '与前一个点重合')
       }
+      if (route.status === 'verified' && !routeInside(value,route)) fail(at, '已复核线路中段离开空间，请重新确认')
       if (!touchesOwner) fail(at + '.points', '至少一个点须位于所属房间内或边界上')
     })
 
   if (v2 && Object.hasOwn(value, 'items')) {
     group(value.items, 'items', 0, 512, ['room', 'position'],
-      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId'], (item, at) => {
+      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId', 'shop', 'cabinet', 'unitPrice', 'spec'], (item, at) => {
+        if (item.unitPrice !== undefined) range(item.unitPrice, at + '.unitPrice', 0, 1e9)
+        if (item.shop!==undefined) {
+          if (!item.cabinet) fail(at,'加工记录必须关联柜体')
+          const m=item.shop, path=at+'.shop'
+          fields(m,path,['edges','holes','signature',...Object.keys(machiningFields)],['source'])
+          text(m.signature,path+'.signature',300)
+          if (m.source!==undefined) text(m.source,path+'.source',100)
+          for (const k of Object.keys(machiningFields)) range(m[k],path+'.'+k,0,10000,'')
+          fields(m.edges,path+'.edges',[],Array.from({length:40},(_,i)=>['门板','抽面','踢脚前板','侧板','顶底板','层板','外贴背板','抽箱底板','抽箱侧板','抽箱前后板'].map(n=>n+(i+1))).flat())
+          for (const v of Object.values(m.edges)) if (typeof v!=='string'||!/^[01]{4}$/.test(v)) fail(path,'封边应按左右上下四位填写')
+          list(m.holes,path+'.holes',0,256)
+          for (const h of m.holes) {
+            fields(h,path+'.holes',['part','face','x','y','depth','d'])
+            text(h.part,path+'.part',40)
+            choice(h.face,path+'.face',['A','B'])
+            for (const k of ['x','y','depth','d']) range(h[k],path+'.'+k,k==='x'||k==='y'?0:.01,100000,'')
+          }
+        }
+        if (item.cabinet !== undefined) {
+          const c=item.cabinet
+          if (!item.size) fail(at+'.size','请先录入柜体尺寸')
+          fields(c,at+'.cabinet',['type','travel','board','back','plinth','shelves','gap'],[])
+          choice(c.type,at+'.cabinet.type',['left','right','double','drawer'])
+          for (const [key,min,max] of [['travel',1,2000],['board',1,100],['back',1,100],['plinth',0,500],['shelves',0,40],['gap',0,30]]) {
+            integer(c[key],at+'.cabinet.'+key,min,max)
+          }
+        }
+        if (item.spec !== undefined) text(item.spec, at + '.spec', 100)
         if (!rooms.has(item.room)) fail(at + '.room', '未找到引用的房间')
         vec(item.position, at + '.position', 3, -1000, 1000, '，单位为米')
         if (Object.hasOwn(item, 'asset')) file(item.asset, at + '.asset', 'model')
@@ -431,5 +515,9 @@ export function validateProject(value) {
     }
   }
 
+  const issues = []
+  resolveWalls(value, issues)
+  const conflict = issues.find(i => !i.reviewOnly)
+  if (conflict) fail('rooms', conflict.text)
   return value
 }

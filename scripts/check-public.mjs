@@ -20,6 +20,7 @@ const allowed = new Set([
   'docs/CLOUD_RENDER.md',
   'docs/DATA.md',
   'example/project.json',
+  'example/tour.json',
   'index.html',
   'package-lock.json',
   'package.json',
@@ -28,6 +29,13 @@ const allowed = new Set([
   'src/blender.js',
   'src/cad.js',
   'src/calibrate.js',
+  'src/design.js',
+  'src/review.js',
+  'src/detail.js',
+  'src/detail-panel.js',
+  'tests/detail.test.mjs',
+  'src/review-panel.js',
+  'tests/review.test.mjs',
   'src/dxf.js',
   'src/editor.js',
   'src/furnish.js',
@@ -54,6 +62,7 @@ const allowed = new Set([
   'tests/ai-plan.test.mjs',
   'tests/cad.test.mjs',
   'tests/calibrate.test.mjs',
+  'tests/design.test.mjs',
   'tests/dxf.test.mjs',
   'tests/mep.test.mjs',
   'tests/render.test.mjs',
@@ -84,7 +93,8 @@ for (const entry of entries) {
     /(?:github_pat_|gh[pousr]_|sk-)[\w-]{15,}/,
     /-----BEGIN [A-Z ]*PRIVATE KEY-----/
   ].some(rule => rule.test(text))
-  const changed = name === 'example/project.json' && createHash('sha256').update(bytes).digest('hex') !== exampleHash
+  const expected = name === 'example/tour.json' ? '6cdd8851b197f7de01b1ed57b9988a70b800ce32382a9aa7247850bf89b37d8b' : name === 'example/project.json' ? exampleHash : null
+  const changed = expected && createHash('sha256').update(bytes).digest('hex') !== expected
   if (risk || changed) {
     console.error(name, changed ? '示例与公开版本不一致' : '可能包含个人资料或密钥')
     unsafe++

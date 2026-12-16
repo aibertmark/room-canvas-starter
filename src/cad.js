@@ -1,6 +1,6 @@
-import { decomposeDefaultFurniture } from './furnish.js'
+import { estimate, furnishings, resolveWalls } from './design.js'
 import { formatLevel, roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
-import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
+import { buildBreakerSchedule } from './mep.js'
 
 const mm = v => Number((v * 1000).toFixed(1))
 const round2 = v => Number(Number(v).toFixed(2))
@@ -18,7 +18,7 @@ const SHEET_LABELS = {
   furn: '02 平面家具布置图',
   ceiling: '03 天花吊顶布置图（含灯槽与风口）',
   switch: '04 开关灯具控制虚线图',
-  mep: '05 给排水与强弱电综合水电施工图（含排水坡度与地漏）',
+  mep: '05 给排水与强弱电综合水电施工图（排水待核实）',
   elevation: '06 室内主要墙面展开立面图',
   combined: '建筑+家具+水电排水综合总图'
 }
@@ -58,7 +58,7 @@ function clusterCoords(vals, eps = 0.06) {
   const out = []
   for (const v of sorted) {
     if (!out.length || v - out[out.length - 1] > eps) out.push(v)
-    else out[out.length - 1] = (out[out.length - 1] + v) / 2
+    else if (v === sorted.at(-1)) out[out.length - 1] = v
   }
   return out
 }
@@ -70,18 +70,12 @@ function axisLetter(idx) {
 
 function getEffectiveRoutes(project) {
   if (Array.isArray(project?.routes) && project.routes.length > 0) return project.routes
-  return generateArchitecturalMep(project)
-}
-
-function getRoomFurniture(project, room) {
-  const existing = (project.items || []).filter(it => it.room === room.id)
-  if (room.customFurnished || existing.length > 0) return existing
-  if (room.kind === 'empty') return []
-  return decomposeDefaultFurniture(room)
+  return []
 }
 
 /** 汇总全屋施工明细表（房间面积、门窗表、水电回路表），供 DXF/SVG 图表与前端预览共用。 */
 export function collectCadSchedules(project, { level = null } = {}) {
+  project = resolveWalls(project)
   const allRooms = project?.rooms || []
   const rooms = level == null ? allRooms : allRooms.filter(r => roomLevel(r) === level)
   const routes = getEffectiveRoutes(project)
@@ -107,6 +101,7 @@ export function collectCadSchedules(project, { level = null } = {}) {
   const openingMap = new Map()
   for (const r of rooms) {
     for (const o of r.openings || []) {
+      if (o.mirror || r.openWalls?.includes(o.wall)) continue
       const codePrefix = o.kind === 'door' ? 'M' : o.kind === 'window' ? 'C' : 'DK'
       const wMm = Math.round(o.width * 1000)
       const hMm = Math.round(o.height * 1000)
@@ -146,7 +141,7 @@ export function collectCadSchedules(project, { level = null } = {}) {
         id: rt.id,
         kind: rt.kind,
         kindLabel: MEP_META[rt.kind]?.label || rt.kind,
-        name: rt.name,
+        name: (rt.status === 'verified' ? '已核 ' : rt.status === 'proposed' ? '建议 ' : '待核 ') + rt.name,
         lengthM: round2(len),
         pointCount: pts.length,
         detail: rt.detail || ''
@@ -154,7 +149,7 @@ export function collectCadSchedules(project, { level = null } = {}) {
     })
 
   const totalArea = round2(roomRows.reduce((s, r) => s + r.area, 0))
-  const breakerSchedule = buildBreakerSchedule(project)
+  const breakerSchedule = buildBreakerSchedule({ ...project, routes: routes.filter(rt => mepRows.some(row => row.id === rt.id)) })
   return { rooms: roomRows, openings: openingRows, mep: mepRows, breakerSchedule, totalArea }
 }
 
@@ -183,7 +178,7 @@ function makeControlArc(layer, x1, y1, x2, y2, bulge = 0.24) {
 function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options = {}) {
   if (sheetKind === 'elevation') return buildElevationSheet(project, floorRooms, options)
   if (sheetKind === 'demolition') return buildDemolitionSheet(project, floorRooms, options)
-  const wallT = Math.max(80, Math.min(360, Number(options.wallThicknessMm || 180)))
+  const wallT = Math.max(80, Math.min(360, Number(project.wallThicknessMm ?? options.wallThicknessMm ?? 180)))
   const showArch = true
   const showDims = sheetKind === 'arch' || sheetKind === 'combined' || sheetKind === 'ceiling'
   const showFurn = sheetKind === 'furn' || sheetKind === 'combined'
@@ -327,6 +322,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
           const o0 = mm(o.offset)
           const o1 = mm(o.offset + o.width)
           drawWallSeg(cursor, o0)
+          if (o.mirror) { cursor = o1; continue }
           const p1x = ax + cux * o0, p1y = ay + cuy * o0
           const p2x = ax + cux * o1, p2y = ay + cuy * o1
           const ow = o1 - o0
@@ -436,7 +432,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
   if (showFurn) {
     for (const room of floorRooms) {
       const b = roomBounds(room)
-      const items = getRoomFurniture(project, room)
+      const items = furnishings(project, room)
       for (const item of items) {
         const [sw, , sd] = item.size || [0.9, 0.8, 0.9]
         const [sx, , sz] = item.scale || [1, 1, 1]
@@ -596,6 +592,8 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
         hit = true
         const [ax, ay] = toCad(a[0], a[2])
         const [bx, by] = toCad(b[0], b[2])
+        if (i === 0) texts.push({ layer:meta.layer,x:ax+140,y:ay+150,h:95,
+          text:(rt.status === 'verified' ? '已核' : rt.status === 'proposed' ? '建议' : '待核')+' · '+rt.name,align:'left' })
         const hDist = Math.hypot(b[0] - a[0], b[2] - a[2])
         const vDist = Math.abs(b[1] - a[1])
         if (hDist > 0.02) {
@@ -624,46 +622,6 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
       if (hit) mepUsed.push(rt)
     }
 
-    // 4.5 排水系统（DN110 排污立管 + 马桶坑距 305mm + DN50 防臭地漏 DL + 台盆/厨房排水支管与 i=1.5% 坡度）
-    for (const room of floorRooms) {
-      const isBath = room.kind === 'bath'
-      const isKit = room.kind === 'kitchen' || room.kind === 'open_hall'
-      const isUtil = /家政|洗衣/.test(room.name)
-      if (!isBath && !isKit && !isUtil) continue
-      const b = roomBounds(room)
-      if (isBath) {
-        const [sx, sy] = toCad(b.x + 0.16, b.z + 0.22) // DN110 排污立管
-        const [tx, ty] = toCad(b.x + 0.31, b.z + b.depth * 0.52) // 马桶坑距 305mm
-        const [dx, dy] = toCad(b.maxX - 0.35, b.maxZ - 0.35) // 淋浴防臭地漏 DL
-        const [vx, vy] = toCad(b.x + 0.25, b.z + Math.min(0.65, b.depth * 0.25)) // 台盆排水
-        circles.push({ layer: 'M-DRAIN', cx: sx, cy: sy, r: 165 })
-        circles.push({ layer: 'M-DRAIN', cx: sx, cy: sy, r: 95 })
-        texts.push({ layer: 'M-DRAIN', x: sx + 220, y: sy, h: 100, text: 'DN110污立管', align: 'left' })
-        // 马桶坑距与排污支管
-        circles.push({ layer: 'M-DRAIN', cx: tx, cy: ty, r: 110 })
-        addLine('M-DRAIN', tx, ty, sx, ty, true)
-        addLine('M-DRAIN', sx, ty, sx, sy, true)
-        texts.push({ layer: 'M-DRAIN', x: tx + 160, y: ty, h: 95, text: '坑距305', align: 'left' })
-        // 防臭地漏 + 1.5% 坡度线
-        circles.push({ layer: 'M-DRAIN', cx: dx, cy: dy, r: 85 })
-        addLine('M-DRAIN', dx - 60, dy - 60, dx + 60, dy + 60)
-        addLine('M-DRAIN', dx - 60, dy + 60, dx + 60, dy - 60)
-        addLine('M-DRAIN', dx, dy, sx, dy, true)
-        addLine('M-DRAIN', sx, dy, sx, sy, true)
-        texts.push({ layer: 'M-DRAIN', x: dx, y: dy - 140, h: 95, text: 'DL地漏 i=1.5%', align: 'center' })
-        addLine('M-DRAIN', vx, vy, sx, sy, true)
-      } else if (isKit) {
-        const [kx, ky] = toCad(b.x + Math.min(1.15, b.width * 0.32), b.z + 0.22)
-        const [rx, ry] = toCad(b.x + 0.16, b.z + 0.22)
-        circles.push({ layer: 'M-DRAIN', cx: rx, cy: ry, r: 130 })
-        addLine('M-DRAIN', kx, ky, rx, ry, true)
-        texts.push({ layer: 'M-DRAIN', x: kx, y: ky - 150, h: 95, text: 'DN50厨房排水 i=1.5%', align: 'center' })
-      } else {
-        const [ux, uy] = toCad(b.x + 0.22, b.z + b.depth * 0.5)
-        circles.push({ layer: 'M-DRAIN', cx: ux, cy: uy, r: 85 })
-        texts.push({ layer: 'M-DRAIN', x: ux + 130, y: uy, h: 95, text: '洗衣机地漏', align: 'left' })
-      }
-    }
   }
 
   // 5. 工程图框、指北针、图例与图签
@@ -704,13 +662,11 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
       circles.push({ layer: m.layer, cx: lx + 570, cy: y, r: 75 })
       texts.push({ layer: 'A-TITLE', x: lx + 1100, y, h: 155, text: m.label, align: 'left' })
     })
-    addLine('M-DRAIN', lx + 220, lyTop - 2500, lx + 920, lyTop - 2500, true)
-    circles.push({ layer: 'M-DRAIN', cx: lx + 570, cy: lyTop - 2500, r: 85 })
-    texts.push({ layer: 'A-TITLE', x: lx + 1100, y: lyTop - 2500, h: 155, text: '排污/地漏(DN110/50 · i=1.5%)', align: 'left' })
+    texts.push({ layer: 'A-TITLE', x: lx + 1100, y: lyTop - 2500, h: 155, text: '排水点位待现场核实', align: 'left' })
     addLine('A-TITLE', lx, lyTop - 2840, lx + 3600, lyTop - 2840)
     texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3140, h: 135, text: '双圈=跨层立管  ⊗=照明/地漏  ○=插座', align: 'left' })
     texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3440, h: 135, text: '实线=走地/下返  虚线=走顶/排水坡管', align: 'left' })
-    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3740, h: 135, text: `本层回路数：${mepUsed.length} 路（强弱电错槽≥480mm）`, align: 'left' })
+    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3740, h: 135, text: `本层回路数：${mepUsed.length} 路 · 现场复核`, align: 'left' })
   } else if (showCeiling || showSwitch) {
     const lx = modelW + 1700
     const lyTop = frameY + frameH - 1800
@@ -907,9 +863,9 @@ function buildDemolitionSheet(project, floorRooms, options = {}) {
 
 /** 生成室内主要墙面真实毫米比例展开立面图（支持指定任意房间输出完整 A/B/C/D 四面立面）。 */
 function buildElevationSheet(project, floorRooms, options = {}) {
-  const focusRoom = options.elevationRoomId ? (project.rooms || []).find(r => r.id === options.elevationRoomId) : null
+  const focusRoom = options.elevationRoomId ? floorRooms.find(r => r.id === options.elevationRoomId) : null
   const indoor = floorRooms.filter(r => !['courtyard', 'terrace'].includes(r.kind))
-  const list = focusRoom ? [focusRoom] : (indoor.length ? indoor : floorRooms).slice(0, 4)
+  const list = focusRoom ? [focusRoom] : (indoor.length ? indoor : floorRooms)
   const lines = []
   const arcs = []
   const circles = []
@@ -932,7 +888,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
     return '东墙立面'
   }
   for (const room of list) {
-    const walls = roomWalls(room)
+    const walls = roomWalls(room).filter(w => !room.openWalls?.includes(w.index))
     if (!walls.length) continue
     const byOpening = new Map()
     for (const o of room.openings || []) {
@@ -940,7 +896,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
       byOpening.get(o.wall).push(o)
     }
     if (focusRoom) {
-      const sorted = [...walls].sort((a, b) => a.index - b.index).slice(0, 6)
+      const sorted = [...walls].sort((a, b) => a.index - b.index)
       let markedFeature = false
       for (const w of sorted) {
         const ops = byOpening.get(w.index) || []
@@ -959,7 +915,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
 
   const colGap = 2400
   const rowGap = 2100
-  const maxSpanW = Math.max(4600, ...panels.map(p => Math.min(8200, mm(p.wall.length))))
+  const maxSpanW = Math.max(4600, ...panels.map(p => mm(p.wall.length)))
   const maxSpanH = Math.max(3200, ...panels.map(p => mm(p.room.height)))
   const cellW = maxSpanW + 1400
   const cellH = maxSpanH + 1400
@@ -973,7 +929,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
     const row = Math.floor(idx / cols)
     const ox = col * (cellW + colGap) + 900
     const oy = contentH - (row + 1) * cellH - row * rowGap + 550
-    const wMm = Math.min(8200, mm(p.wall.length))
+    const wMm = mm(p.wall.length)
     const hMm = mm(p.room.height)
     const coveH = 140
     const baseH = 100
@@ -1040,7 +996,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
     }
 
     // 真实独立家具投影（将贴近该墙 1.25m 内的 project.items 按实测坐标与宽高投影到立面）
-    const roomItems = (project.items || []).filter(it => it.room === p.room.id)
+    const roomItems = furnishings(project, p.room)
     if (roomItems.length) {
       const rb = roomBounds(p.room)
       const [ux, uz] = p.wall.dir
@@ -1091,7 +1047,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
   addRect('A-TITLE', frameX + 180, frameY + 180, frameW - 360, frameH - 360)
 
   const lv = roomLevel(floorRooms[0])
-  const titleSheet = `${formatLevel(lv)} ${SHEET_LABELS.elevation}`
+  const titleSheet = `${formatLevel(lv)} ${focusRoom?.name || ""} · ${SHEET_LABELS.elevation}`
   const tbW = Math.min(frameW - 500, 7200), tbH = 1100
   const tbX = frameX + frameW - 180 - tbW, tbY = frameY + 180
   addRect('A-TITLE', tbX, tbY, tbW, tbH)
@@ -1116,7 +1072,7 @@ function buildScheduleSheet(project, options = {}) {
   const texts = []
   const w = 18500
   const rowH = 380
-  const totalRows = 6 + sched.rooms.length + Math.max(1, sched.openings.length) + Math.min(30, brk.rows.length) + 6
+  const totalRows = 6 + sched.rooms.length + Math.max(1, sched.openings.length) + brk.rows.length + 6
   const h = Math.max(5800, totalRows * rowH + 1800)
 
   const addLine = (x1, y1, x2, y2) => lines.push({ layer: 'A-TITLE', x1, y1, x2, y2 })
@@ -1161,7 +1117,7 @@ function buildScheduleSheet(project, options = {}) {
   addLine(460, y + 140, w - 460, y + 140)
   texts.push({ layer: 'A-TITLE', x: 520, y, h: 150, text: '编号     回路名称                          线缆/管径规格              空开/阀门配置          负荷      估长', align: 'left' })
   y -= 280
-  for (const m of brk.rows.slice(0, 30)) {
+  for (const m of brk.rows) {
     const kwStr = m.powerKw > 0 ? `${m.powerKw}kW` : '-'
     const row = `${m.code.padEnd(7)}  ${m.name.slice(0, 18).padEnd(20)}  ${m.wire.slice(0, 22).padEnd(24)}  ${m.breaker.slice(0, 18).padEnd(20)}  ${kwStr.padEnd(7)}  ${m.lengthM}m`
     texts.push({ layer: MEP_META[m.kind]?.layer || 'A-ANNO-TEXT', x: 520, y, h: 140, text: row, align: 'left' })
@@ -1180,6 +1136,7 @@ function buildScheduleSheet(project, options = {}) {
 
 function collectSheets(project, options = {}) {
   const sheetMode = options.sheet || 'all'
+  project = resolveWalls(project)
   const allRooms = project?.rooms || []
   if (!allRooms.length) return []
   const routes = getEffectiveRoutes(project)
@@ -1194,7 +1151,12 @@ function collectSheets(project, options = {}) {
   for (const lv of levels) {
     const lvRooms = allRooms.filter(r => roomLevel(r) === lv)
     if (!lvRooms.length) continue
-    const rowSheets = kinds.map(k => buildSheetPrimitives(project, lvRooms, routes, k, options))
+    const rowSheets = kinds.flatMap(k => {
+      if (k !== 'elevation') return [buildSheetPrimitives(project, lvRooms, routes, k, options)]
+      const selected = lvRooms.filter(r => sheetMode === 'all' || !options.elevationRoomId || options.elevationRoomId === r.id)
+      return selected.map(r => buildElevationSheet(project, [r], { ...options, elevationRoomId:r.id }))
+    })
+    if (!rowSheets.length) continue
     rows.push(rowSheets)
   }
 
@@ -1218,6 +1180,10 @@ function collectSheets(project, options = {}) {
   if (sheetMode === 'all' || sheetMode === 'mep') {
     const sched = buildScheduleSheet(project, options)
     placed.push({ ...sched, dx: 0, dy: cursorY - sched.bounds.h })
+  }
+  for (const page of placed) {
+    page.texts.push({ layer: 'A-TITLE', x: page.bounds.x + 300, y: page.bounds.y + page.bounds.h - 220, h: 130,
+      text: '设计草案 · 现场复核后使用' + (['ceiling','switch'].includes(page.sheetKind) ? ' · 自动布点建议' : '') + (routes.some(r => r.status !== 'verified') ? ' · 含未复核线路' : ''), align: 'left' })
   }
   return placed
 }
@@ -1313,8 +1279,13 @@ export function generateCadDxf(project, options = {}) {
 }
 
 /** 导出高清晰矢量施工蓝图/白图 SVG（支持网页全屏预览与直接打印为高清矢量 PDF）。 */
+export function sheetTitles(project, options) {
+  return collectSheets(project, options).map(s => s.title)
+}
+
 export function generateCadSvg(project, options = {}) {
-  const sheets = collectSheets(project, options)
+  const all = collectSheets(project, options)
+  const sheets = options.page == null ? all : all.slice(options.page, options.page + 1)
   if (!sheets.length) return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400"></svg>'
   const blueprint = options.theme === 'blueprint'
 
@@ -1361,7 +1332,7 @@ export function generateCadSvg(project, options = {}) {
   }
 
   const parts = [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vw.toFixed(1)} ${vh.toFixed(1)}" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${vw / Number(options.paperScale || 50)}mm" height="${vh / Number(options.paperScale || 50)}mm" viewBox="0 0 ${vw.toFixed(1)} ${vh.toFixed(1)}" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">`,
     `<rect x="0" y="0" width="${vw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${colors.bg}"/>`
   ]
 
@@ -1405,11 +1376,12 @@ export function generateCadSvg(project, options = {}) {
 
 /** 导出主材面积、门窗统计与水电管线/空开工程量清单（UTF-8 BOM CSV，Excel 直接打开不乱码）。 */
 export function generateBoqCsv(project, { level = null } = {}) {
-  const sched = collectCadSchedules(project, { level })
+  const sched = collectCadSchedules({ ...project, routes: getEffectiveRoutes(project).filter(rt => rt.status === 'verified') }, { level })
+  project = resolveWalls(project)
   const allRooms = project?.rooms || []
   const rooms = level == null ? allRooms : allRooms.filter(r => roomLevel(r) === level)
   const matName = id => (project?.materials || []).find(m => m.id === id)?.name || id
-  const esc = v => '"' + String(v ?? '').replace(/"/g, '""') + '"'
+  const esc = v => '"' + String(v ?? '').replace(/^([=+@-])/, "'$1").replace(/"/g, '""') + '"'
   const lines = []
   const row = (...cols) => lines.push(cols.map(esc).join(','))
 
@@ -1421,7 +1393,7 @@ export function generateBoqCsv(project, { level = null } = {}) {
   const accentRows = []
   for (const r of rooms) {
     const floorA = round2(roomArea(r))
-    const walls = roomWalls(r)
+    const walls = roomWalls(r).filter(w => !r.openWalls?.includes(w.index))
     let mainWallNet = 0
     for (const w of walls) {
       const wOps = (r.openings || []).filter(o => o.wall === w.index)
@@ -1435,12 +1407,12 @@ export function generateBoqCsv(project, { level = null } = {}) {
       }
     }
     const perim = walls.reduce((s, w) => s + w.length, 0)
-    const doorW = (r.openings || []).filter(o => o.kind !== 'window').reduce((s, o) => s + o.width, 0)
+    const doorW = (r.openings || []).filter(o => o.kind !== 'window' && !r.openWalls?.includes(o.wall)).reduce((s, o) => s + o.width, 0)
     const wallNet = round2(mainWallNet)
     const baseLen = round2(Math.max(0, perim - doorW))
     const isOut = ['courtyard', 'terrace'].includes(r.kind)
     const ceilA = isOut ? 0 : floorA
-    sumFloor += floorA; sumWall += wallNet; sumBase += baseLen; sumCeil += ceilA
+    sumFloor += floorA; sumWall += wallNet; sumBase += isOut ? 0 : baseLen; sumCeil += ceilA
     row(formatLevel(roomLevel(r)), r.name, matName(r.finishes?.floor), floorA, round2(floorA * 1.05), matName(r.finishes?.wall), wallNet, isOut ? 0 : baseLen, ceilA)
   }
   row('合计', `${rooms.length} 间`, '', round2(sumFloor), round2(sumFloor * 1.05), '', round2(sumWall), round2(sumBase), round2(sumCeil))
@@ -1465,36 +1437,10 @@ export function generateBoqCsv(project, { level = null } = {}) {
   }
   row('配电箱总计', sched.breakerSchedule.recommendedMain, '', '', '', '', `装机${sched.breakerSchedule.totalInstalledKw}kW / 计算${sched.breakerSchedule.demandKw}kW`, '', '')
 
-  // 四、水电点位与排水辅材开料统计（底盒/开关/插座/地漏/角阀/DN110排污）
-  const routes = getEffectiveRoutes(project)
-  let swCount = 0, sockCount = 0, valveCount = 0, apCount = 0
-  for (const rt of routes) {
-    const pts = rt.points || []
-    for (let i = 0; i < pts.length - 1; i++) {
-      const hD = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][2] - pts[i][2])
-      const vD = Math.abs(pts[i + 1][1] - pts[i][1])
-      if (hD <= 0.02 && vD > 0.15 && vD <= 1.8) {
-        if (rt.kind === 'light') swCount++
-        else if (rt.kind === 'power') sockCount++
-        else if (rt.kind === 'water') valveCount++
-        else if (rt.kind === 'network') apCount++
-      }
-    }
+  row('四、线路仅统计已复核记录，设备选型和辅材用量待专业核实')
+  for (const rt of getEffectiveRoutes(project)) {
+    if (rt.status !== 'verified' && rooms.some(r => r.id === rt.room)) row('未计量', rt.name, rt.status === 'proposed' ? '自动建议' : '待复核')
   }
-  const bathCnt = rooms.filter(r => r.kind === 'bath').length
-  const kitCnt = rooms.filter(r => r.kind === 'kitchen' || r.kind === 'open_hall').length
-  const utilCnt = rooms.filter(r => /家政|洗衣/.test(r.name)).length
-  const drainFloorCnt = bathCnt * 2 + utilCnt
-  const box86Cnt = Math.max(rooms.length * 2, Math.ceil((swCount + sockCount + apCount) * 0.5))
-  row('')
-  row('四、水电点位与排水辅材开料估算（施工采购参考）')
-  row('材料名称', '规格/说明', '估算数量', '单位')
-  row('86 型暗装接线底盒', '阻燃 PVC 深化底盒', box86Cnt, '个')
-  row('照明开关面板（单/双/三控）', '含卧室床头双控', Math.max(rooms.length, Math.ceil(swCount * 0.5)), '个')
-  row('五孔/大功率/防水插座面板', '含厨卫防溅盒', Math.max(rooms.length * 2, Math.ceil(sockCount * 0.5)), '个')
-  row('冷热水三角阀与内丝弯头', '全铜防爆角阀', Math.max((bathCnt * 4 + kitCnt * 3), Math.ceil(valveCount * 0.5)), '套')
-  row('全铜防臭深水封地漏', 'DN50 干区/湿区/洗衣机', drainFloorCnt, '个')
-  row('DN110 静音排污管 / DN50 排水管', '含存水弯与 1.5% 坡度配件', round2(bathCnt * 4.5 + kitCnt * 2.5), '米')
 
   // 五、软装家具采购清单 (FF&E Schedule)
   const roomIds = new Set(rooms.map(r => r.id))
@@ -1511,5 +1457,13 @@ export function generateBoqCsv(project, { level = null } = {}) {
       row(formatLevel(roomLevel(rm)), rm?.name || it.room, it.name, round2(sw * sx), round2(sd * sz), round2(sh * sy), it.asset || it.source || 'procedural')
     }
   }
+  const budget = estimate(project, level)
+  row('')
+  row('六、材料和独立家具预算（人民币，饰面含 5% 损耗）')
+  row('名称','规格','数量','单位','单价','小计')
+  for (const { object, quantity, unit } of budget.rows) {
+    row(object.name, object.spec, quantity, unit, object.unitPrice ?? '待询价', object.unitPrice == null ? '' : round2(object.unitPrice * quantity))
+  }
+  row('已报价小计', budget.total, '待询价项', budget.missing)
   return '\uFEFF' + lines.join('\r\n') + '\r\n'
 }

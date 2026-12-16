@@ -1,3 +1,4 @@
+import { furnishings, fits } from './design.js'
 import { roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 
 const svgNS = 'http://www.w3.org/2000/svg'
@@ -53,9 +54,12 @@ function pointsAttr(contour, originX, originY, left, top, scale) {
   return contour.map(([px, pz]) => `${originX + (px - left) * scale},${originY + (pz - top) * scale}`).join(' ')
 }
 
-function drawWallDimensions(layer, room, originX, originY, left, top, scale, flagged) {
+function drawWallDimensions(layer, room, originX, originY, left, top, scale, flagged, seen) {
   const walls = roomWalls(room)
   for (const wall of walls) {
+    const key = [wall.a.join(','),wall.b.join(',')].sort().join('|')
+    if (seen.has(key)) continue
+    seen.add(key)
     const pxLen = wall.length * scale
     if (pxLen < 60) continue
     const [ux, uz] = wall.dir
@@ -72,7 +76,7 @@ function drawWallDimensions(layer, room, originX, originY, left, top, scale, fla
       'font-size': 10.5,
       'font-weight': flagged ? 650 : 500,
       opacity: 0.9
-    }, wall.length.toFixed(2) + ' m')
+    }, Number(wall.length.toFixed(3)) + ' m')
   }
 }
 
@@ -108,19 +112,17 @@ function drawOpenings(layer, room, originX, originY, left, top, scale, size) {
         stroke: '#c6dce8', 'stroke-width': Math.max(1, wallStroke * 0.32)
       })
     } else if (o.kind === 'door') {
+      if (o.swing === 'none') continue
       const r = o.width * scale
       const dirSign = o.swing === 'out' ? -1 : 1
-      const lx = p1x + nx * dirSign * r
-      const ly = p1y + nz * dirSign * r
-      const cross = (p2x - p1x) * (ly - p1y) - (p2y - p1y) * (lx - p1x)
-      const sweep = cross >= 0 ? 1 : 0
-      add(layer, 'line', { x1: p1x, y1: p1y, x2: lx, y2: ly, stroke: accent, 'stroke-width': 1.8 })
-      if (o.swing !== 'none') {
-        add(layer, 'path', {
-          d: `M${p2x} ${p2y} A${r} ${r} 0 0 ${sweep} ${lx} ${ly}`,
-          fill: 'none', stroke: accent, 'stroke-width': 1.1, 'stroke-dasharray': '3 2.5', opacity: 0.78
-        })
-      }
+      const [hx,hy,ex,ey] = o.swing === 'right' ? [p2x,p2y,p1x,p1y] : [p1x,p1y,p2x,p2y]
+      const lx = hx + nx * dirSign * r, ly = hy + nz * dirSign * r
+      const sweep = (ex-hx)*(ly-hy) - (ey-hy)*(lx-hx) >= 0 ? 1 : 0
+      add(layer, 'line', { x1:hx, y1:hy, x2:lx, y2:ly, stroke:accent, 'stroke-width':1.8 })
+      add(layer, 'path', {
+        d: `M${ex} ${ey} A${r} ${r} 0 0 ${sweep} ${lx} ${ly}`,
+        fill: 'none', stroke: accent, 'stroke-width': 1.1, 'stroke-dasharray': '3 2.5', opacity: 0.78
+      })
     } else {
       add(layer, 'line', {
         x1: p1x, y1: p1y, x2: p2x, y2: p2y,
@@ -357,7 +359,7 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
       height: dPx.toFixed(1),
       rx: Math.min(5, wPx * 0.14, dPx * 0.14).toFixed(1),
       fill: active ? '#fff4e3' : '#f5efe6',
-      'fill-opacity': interactive ? 0.92 : 0.72,
+      'fill-opacity': interactive ? 0.92 : 0.24,
       stroke: active ? highlight : '#8c6946',
       'stroke-width': active ? 1.8 : 1.2
     })
@@ -374,7 +376,7 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
     })
     const labelFont = Math.max(8.5, Math.min(11, Math.min(wPx, dPx) * 0.32))
     const shortName = fit(item.name, Math.max(wPx - 4, 34), labelFont)
-    if (shortName) {
+    if (shortName && interactive && wPx > 35 && dPx > 22) {
       add(g, 'text', {
         x: 0,
         y: 0,
@@ -386,7 +388,7 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
       }, shortName)
     }
 
-    if (interactive) {
+    if (interactive && !item.preview) {
       let dragging = false
       let moved = false
       let offX = 0, offZ = 0
@@ -418,6 +420,7 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
         const [wx, wz] = toWorld(e.clientX, e.clientY)
         const nextLx = round2(Math.max(halfX, Math.min(b.width - halfX, snap05(wx + offX - b.x))))
         const nextLz = round2(Math.max(halfZ, Math.min(b.depth - halfZ, snap05(wz + offZ - b.z))))
+        if (!fits(info.room, { ...item, position: [nextLx, item.position[1], nextLz] })) return
         if (nextLx !== curLx || nextLz !== curLz) {
           moved = true
           curLx = nextLx
@@ -468,6 +471,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const { materials } = project
   const hideRooms = Boolean(edit?.hideRooms && project.floorplan)
   const rooms = hideRooms ? [] : (level == null ? project.rooms : project.rooms.filter(r => roomLevel(r) === level))
+  const items = edit || mepView ? [] : rooms.flatMap(r => furnishings(project, r))
   const boxes = rooms.map(roomBounds)
   let left = boxes.length ? Math.min(...boxes.map(b => b.x)) : Infinity
   let top = boxes.length ? Math.min(...boxes.map(b => b.z)) : Infinity
@@ -487,8 +491,8 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const width = Math.max(0.5, right - left)
   const depth = Math.max(0.5, bottom - top)
   const colors = new Map(materials.map(m => [m.id, m.color]))
-  const wide = width.toFixed(2) + ' m'
-  const deep = depth.toFixed(2) + ' m'
+  const wide = Number(width.toFixed(3)) + ' m'
+  const deep = Number(depth.toFixed(3)) + ' m'
   const svg = add(host, 'svg', {
     class: 'plan-view', width: '100%', height: '100%', role: 'group',
     'aria-label': '平面图，总宽 ' + wide + '，总深 ' + deep,
@@ -595,9 +599,14 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
       attrs(base, { points: pts })
       attrs(tint, { points: pts })
       attrs(outline, { points: pts })
-      attrs(title, { x: cx, y: cy - (both ? font * 0.64 : 0), 'font-size': font })
-      title.textContent = h >= font + 10 ? fit(room.name, w - 16, font) : ''
-      attrs(note, { x: cx, y: cy + font * 0.75, 'font-size': size, display: both ? 'inline' : 'none' })
+      const furnished = items.length && furnitureView?.layers?.furniture !== false
+      const labelY = cy
+      attrs(title, { x: cx, y: labelY - (!furnished && both ? font * 0.64 : 0), 'font-size': furnished ? Math.min(16,font) : font })
+      title.setAttribute('paint-order','stroke')
+      title.setAttribute('stroke','#fffdf8')
+      title.setAttribute('stroke-width','5')
+      title.textContent = !furnitureView?.interactive && h >= font + 10 ? fit(room.name, w - 16, font) : ''
+      attrs(note, { x: cx, y: cy + font * 0.75, 'font-size': size, display: both && !furnished ? 'inline' : 'none' })
     }
   })
 
@@ -1284,13 +1293,19 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     dimension(guides, depth * scale, deep, size, `translate(${x} ${y + depth * scale}) rotate(-90)`)
     rooms.forEach((room, i) => plots[i](x, y, scale, size))
     dimsLayer.replaceChildren()
-    for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id))
+    const seen = new Set()
+    for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id), seen)
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
     renderCustomWalls()
-    drawFurniture2d(furnitureLayer, project.items || [], rooms, x, y, left, top, scale, toWorld, furnitureView)
+    drawFurniture2d(furnitureLayer, items, rooms, x, y, left, top, scale, toWorld, furnitureView)
     drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, toWorld, mepView)
     renderCameras2d()
+    const layers = furnitureView?.layers || {}
+    for (const [key, group] of Object.entries({ furniture:furnitureLayer, dims:dimsLayer, cameras:cameraLayer, underlay })) {
+      group.style.display = layers[key] === false ? 'none' : ''
+    }
+    guides.style.display = layers.dims === false ? 'none' : ''
     renderMeasure()
     if (rooms.some(r => flaggedIds.has(r.id))) {
       const badge = add(guides, 'g', { transform: 'translate(16 18)' })

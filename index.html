@@ -18,12 +18,18 @@
         </button>
         <div><h1 id="title">空间画布</h1><small id="source">Room Canvas</small></div>
       </div>
+      <select id="workspace-mode" aria-label="工作模式">
+        <option value="design">专业设计</option>
+        <option value="simple">业主浏览</option>
+        <option value="drawing">施工核对</option>
+      </select>
       <nav class="tabs" aria-label="视角">
         <button data-mode="plan"><svg viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 12h10M13 3v13M13 9h8"/></svg>平面</button>
         <button data-mode="model"><svg viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>3D 灰模</button>
         <button data-mode="real" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 17l6-6 4 4 3-3 5 5"/><circle cx="15" cy="8" r="1"/></svg>3D 实景</button>
       </nav>
       <div class="tools">
+        <button id="review">体检</button>
         <button id="edit"><svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>编辑</button>
         <button id="calibrate"><svg viewBox="0 0 24 24"><path d="M3 7h18v10H3zM7 7v4m4-4v3m4-3v4m4-4v3"/></svg>校尺</button>
         <button id="materials"><svg viewBox="0 0 24 24"><path d="M4 3h13v6H4zM17 6h4v7H11v3m-1 0h2v5h-2z"/></svg>换材</button>
@@ -53,6 +59,12 @@
         </div>
         <div id="view"></div>
         <div id="plan" hidden></div>
+        <div id="layers" hidden>
+          <button data-layer="furniture">家具</button>
+          <button data-layer="dims">标注</button>
+          <button data-layer="underlay">底图</button>
+          <button data-layer="cameras">机位</button>
+        </div>
         <div id="walk-hud" class="walk-hud" hidden aria-label="3D 漫游与跨层步进按键">
           <div class="walk-hud-head">
             <span id="walk-hud-loc" class="walk-hud-loc">全屋鸟瞰</span>
@@ -112,7 +124,7 @@
         <div id="time" class="tabs" role="group" aria-label="光照色温">
           <button data-light="warm2700">2700K</button><button data-light="day">白天</button><button data-light="cool4000">4000K</button><button data-light="night">夜晚</button>
         </div>
-        <div id="schemes" class="tabs" role="group" aria-label="材质方案">
+        <div id="schemes" class="tabs" role="group" aria-label="独立设计方案">
           <button data-scheme="A">方案 A</button><button data-scheme="B">方案 B</button>
         </div>
       </div>
@@ -126,6 +138,7 @@
     <div class="cad-bar">
       <strong id="cad-dialog-title">CAD 施工图预览</strong>
       <div class="cad-actions">
+        <select id="cad-pages" aria-label="图纸目录"></select>
         <label class="cad-zoom">缩放 <input id="cad-zoom" type="range" min="60" max="260" step="10" value="100"></label>
         <button id="cad-dl-dxf" class="primary">下载 .dxf</button>
         <button id="cad-dl-svg" class="muted">下载 .svg</button>

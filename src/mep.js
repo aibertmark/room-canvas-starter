@@ -604,17 +604,17 @@ export function generateArchitecturalMep(project, customPlan = null) {
     const cleaned = cleanPoints(fixedPts)
     if (cleaned.length >= 2) safeRoutes.push({ ...rt, room: ownerMeta.id, points: cleaned })
   }
-  return safeRoutes
+  return safeRoutes.map(rt => ({ ...rt, status: 'proposed' }))
 }
 
 /**
- * 基于当前水电回路生成符合国标 GB/T 50054 的「配电箱系统、线径/管径、空开漏保与负荷配置表」，
+ * 基于当前水电回路估算「配电箱系统、线径/管径、空开漏保与负荷配置表」，
  * 同时供前端「水电」面板与「CAD 施工图」明细总表使用。
  */
 export function buildBreakerSchedule(project) {
   const routes = Array.isArray(project?.routes) && project.routes.length
     ? project.routes
-    : generateArchitecturalMep(project)
+    : []
   const rows = []
   let wlIdx = 1
   let wmIdx = 1
@@ -704,7 +704,7 @@ export function buildBreakerSchedule(project) {
   }
 
   const demandKw = Number((totalKw * 0.65).toFixed(1))
-  const recommendedMain = demandKw > 12 ? '三相 380V · C63A 总空开（入户 YJV-5×10mm²）' : '单相 220V · C50A 总空开（入户 BV-3×10mm²）'
+  const recommendedMain = '总进线与保护装置待专业复核'
   return {
     rows,
     totalInstalledKw: Number(totalKw.toFixed(1)),

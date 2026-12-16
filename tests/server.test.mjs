@@ -295,3 +295,18 @@ test('GET /api/blender/status 返回本机状态，示例模式拒绝 POST /api/
     assert.equal((await post(readOnly.port, ep)).status, 405, ep)
   }
 })
+
+test('重复保存与失败重试不改实测毫米、真实斜墙、既有线路', async t => {
+  const root = await workspace(t)
+  const project = await writeProject(root, 'private')
+  project.version = 2
+  const r = project.rooms[0]
+  for (const k of ['x','z','width','depth']) delete r[k]
+  r.contour = [[0,0],[4.805,.12],[4.805,3],[0,3]]
+  project.routes = [{id:'actual',kind:'water',name:'测试线路',room:r.id,detail:'保留',points:[[1,1,1],[2,1,1]]}]
+  for (let i=0;i<2;i++) await savePrivateProject(project,{root})
+  const bad = structuredClone(project)
+  bad.routes[0].points[1][0] = 8
+  await assert.rejects(savePrivateProject(bad,{root}),/routes/)
+  assert.deepEqual((await loadProject({root})).project,project)
+})

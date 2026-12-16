@@ -2,8 +2,8 @@ import { formatLevel, roomArea, roomBounds, roomContour, roomElevation, roomLeve
 import { generateArchitecturalMep } from './mep.js'
 import { validateProject } from './validate.js'
 
-const GRID_EPS = 0.025
-const MIN_SPAN = 0.15
+const GRID_EPS = 0.0001
+const MIN_SPAN = 0.0001
 const round3 = v => Number(Number(v).toFixed(3))
 const round2 = v => Number(Number(v).toFixed(2))
 
@@ -140,9 +140,9 @@ function solveAxisGrid(lines, constraints, axisName, conflictPolicy = 'strict') 
     const key = `${c.start}:${c.end}`
     if (bySpanKey.has(key)) {
       const prev = bySpanKey.get(key)
-      if (Math.abs(prev.target - c.target) > 0.025) {
+      if (Math.abs(prev.target - c.target) > 0.0005) {
         directConflicts.push(
-          `${axisName}同一轴线区间冲突：「${prev.label}」实测 ${prev.target.toFixed(2)}m 与「${c.label}」实测 ${c.target.toFixed(2)}m 差 ${Math.abs(prev.target - c.target).toFixed(2)}m。`
+          `${axisName}同一轴线区间冲突：「${prev.label}」实测 ${prev.target.toFixed(3)}m 与「${c.label}」实测 ${c.target.toFixed(3)}m 差 ${Math.abs(prev.target - c.target).toFixed(3)}m。`
         )
         if (c.priority > prev.priority) {
           prev.target = c.target
@@ -190,7 +190,7 @@ function solveAxisGrid(lines, constraints, axisName, conflictPolicy = 'strict') 
   let active = cleaned
   let fit = runFit(active)
   const conflicts = [...directConflicts]
-  const bad = fit.residuals.filter(r => Math.abs(r.diff) > 0.025)
+  const bad = fit.residuals.filter(r => Math.abs(r.diff) > 0.0005)
 
   if (bad.length) {
     const hasLocal = active.some(c => c.priority >= 2)
@@ -218,7 +218,7 @@ function solveAxisGrid(lines, constraints, axisName, conflictPolicy = 'strict') 
       for (const item of bad) {
         const sign = item.diff > 0 ? '+' : ''
         conflicts.push(
-          `${axisName}联动逻辑冲突：「${item.constraint.label}」输入 ${item.constraint.target.toFixed(2)}m，受相邻/整体约束影响当前求解为 ${item.solved.toFixed(2)}m（偏差 ${sign}${item.diff.toFixed(2)}m）。请核对测量值或切换为“以局部实测为准”。`
+          `${axisName}联动逻辑冲突：「${item.constraint.label}」输入 ${item.constraint.target.toFixed(3)}m，受相邻/整体约束影响当前求解为 ${item.solved.toFixed(3)}m（偏差 ${sign}${item.diff.toFixed(3)}m）。请核对测量值或切换为“以局部实测为准”。`
         )
       }
     }
@@ -251,44 +251,19 @@ function makePiecewiseMapper(oldLines, newLines) {
 }
 
 /** 按新墙长与新层高安全同步门窗洞口，避免越界或同墙重叠。 */
+// Keep the recorded width, sill and height. Validation must catch a shortened wall
+// instead of silently shrinking or discarding a measured opening.
 function syncRoomOpenings(room, oldWalls, newWalls) {
-  if (!Array.isArray(room.openings) || !room.openings.length) return
-  const byWall = new Map()
-  for (const o of room.openings) {
-    if (!byWall.has(o.wall)) byWall.set(o.wall, [])
-    byWall.get(o.wall).push(o)
+  for (const o of room.openings || []) {
+    const from = oldWalls[o.wall], to = newWalls[o.wall]
+    if (!from || !to || Math.abs(from.length-to.length)<1e-8) continue
+    const center = (o.offset + o.width / 2) * to.length / from.length
+    o.offset = Math.max(0, Math.min(Math.floor((to.length-o.width+1e-8)*1000)/1000, round3(center-o.width/2)))
   }
-  const kept = []
-  for (const [wIdx, list] of byWall) {
-    const oldW = oldWalls[wIdx]
-    const newW = newWalls[wIdx]
-    if (!oldW || !newW || newW.length < 0.35) continue
-    const ratio = oldW.length > 1e-6 ? newW.length / oldW.length : 1
-    list.sort((a, b) => a.offset - b.offset)
-    let cursor = 0.05
-    for (const o of list) {
-      const next = { ...o }
-      const targetCenter = (o.offset + o.width / 2) * ratio
-      const maxW = Math.max(0.25, newW.length - cursor - 0.05)
-      // 门窗净宽尽量保持真实物理尺寸，仅在墙体缩小不够容纳时按比例收窄
-      next.width = round3(Math.max(0.25, Math.min(o.width, maxW)))
-      if (next.width > newW.length - cursor - 0.04) continue
-      const idealOff = targetCenter - next.width / 2
-      next.offset = round3(Math.max(cursor, Math.min(newW.length - next.width - 0.04, idealOff)))
-      if (next.offset + next.width > newW.length - 0.02) continue
-      const sill = Number(next.sill || 0)
-      const maxH = Math.max(0.3, room.height - 0.05)
-      if (sill > 0) {
-        next.sill = round3(Math.min(sill, Math.max(0.1, room.height - 0.6)))
-        next.height = round3(Math.max(0.3, Math.min(next.height, room.height - next.sill - 0.05)))
-      } else {
-        next.height = round3(Math.max(0.3, Math.min(next.height, maxH)))
-      }
-      cursor = next.offset + next.width + 0.04
-      kept.push(next)
-    }
-  }
-  room.openings = kept
+}
+
+function measuredShape(room) {
+  return JSON.stringify([roomContour(room), room.height, roomElevation(room), roomLevel(room), room.openings])
 }
 
 /**
@@ -304,7 +279,7 @@ export function calibrateProjectDimensions(sourceProject, spec = {}) {
   }
 
   const syncGlobalAxes = spec.syncGlobalAxes !== false
-  const recomputeMep = spec.recomputeMep !== false
+  const recomputeMep = spec.recomputeMep === true
   const conflictPolicy = spec.conflictPolicy || 'strict'
   const overallSpec = spec.overall || {}
   const floorSpecs = spec.floors || {}
@@ -606,7 +581,15 @@ export function calibrateProjectDimensions(sourceProject, spec = {}) {
       next.routes = generateArchitecturalMep(next)
     } else {
       for (const route of next.routes) {
-        route.points = (route.points || []).map(([px, py, pz]) => [round3(globalMapX(px)), mapY(py), round3(globalMapZ(pz))])
+        const original = route.points
+        route.points = original.map(([px, py, pz]) => {
+          const owner = rooms.find(r => r.id === route.room)
+          const lv = roomLevel(owner)
+          const mx = mapXByLevel.get(lv) || globalMapX
+          const mz = mapZByLevel.get(lv) || globalMapZ
+          return [round3(mx(px)), mapY(py), round3(mz(pz))]
+        })
+        if (route.status === 'verified' && JSON.stringify(original) !== JSON.stringify(route.points)) route.status = 'design'
       }
     }
   }
@@ -622,7 +605,7 @@ export function calibrateProjectDimensions(sourceProject, spec = {}) {
     const dd = round3(ar.depth - br.depth)
     const dh = round3(ar.height - br.height)
     const da = round2(ar.area - br.area)
-    const changed = Math.abs(dw) > 0.004 || Math.abs(dd) > 0.004 || Math.abs(dh) > 0.004 || Math.abs(ar.elevation - br.elevation) > 0.004
+    const changed = measuredShape(sourceProject.rooms.find(r=>r.id===br.id)) !== measuredShape(rooms.find(r=>r.id===br.id))
     if (changed) changedCount++
     diffs.push({
       id: br.id,
@@ -647,6 +630,11 @@ export function calibrateProjectDimensions(sourceProject, spec = {}) {
 
   let validationError = null
   try {
+    for (const r of sourceProject.rooms) {
+      if (r.geometryLocked && measuredShape(r) !== measuredShape(rooms.find(n=>n.id===r.id))) {
+        throw new Error('「'+r.name+'」的实测尺寸已锁定，请调整校尺范围或先在编辑面板解锁。')
+      }
+    }
     validateProject(next)
   } catch (err) {
     validationError = err.message || '校正后项目结构校验未通过。'
