@@ -239,6 +239,38 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     onMutate({ rebuildScene: true })
   }
 
+  function moveOpening(roomId, openingId, nextOffset, wallId = null) {
+    const project = getProject()
+    const isCustom = Boolean(wallId)
+    const room = isCustom ? null : project.rooms.find(r => r.id === roomId)
+    const cw = isCustom ? (project.walls || []).find(w => w.id === wallId) : null
+    const list = isCustom ? cw?.openings : room?.openings
+    const op = list?.find(o => o.id === openingId)
+    if (!op) return
+    const wallLen = isCustom
+      ? Math.hypot(cw.b[0] - cw.a[0], cw.b[1] - cw.a[1])
+      : (roomWalls(room)[op.wall]?.length || 0)
+    const maxOff = Math.max(0, wallLen - op.width)
+    const clamped = Number(Math.max(0, Math.min(maxOff, nextOffset)).toFixed(2))
+    const blocker = (list || []).find(prev =>
+      prev.id !== op.id && (isCustom || prev.wall === op.wall) &&
+      clamped < prev.offset + prev.width - EPS && prev.offset < clamped + op.width - EPS
+    )
+    if (blocker) {
+      const bTag = blocker.kind === 'door' ? '门' : blocker.kind === 'window' ? '窗' : '门洞'
+      return notify(`该位置与同墙的${bTag}（${blocker.offset.toFixed(2)}~${(blocker.offset + blocker.width).toFixed(2)}m）重叠，请先缩小宽度或移开相邻开口。`)
+    }
+    op.offset = clamped
+    selectedOpening = isCustom ? { wallId: cw.id, openingId: op.id } : { roomId: room.id, openingId: op.id }
+    selectedCustomWallId = null
+    selectedRoomWall = null
+    if (room) setRoom(room.id)
+    dirty = true
+    const tag = op.kind === 'door' ? '门' : op.kind === 'window' ? '窗' : '门洞'
+    notify(`已移动${tag}至偏移 ${op.offset.toFixed(2)} m（可继续沿墙拖动或用右侧滑块微调）。`)
+    onMutate({ rebuildScene: true })
+  }
+
   function moveVertex(roomId, vertexIndex, wx, wz) {
     const project = getProject()
     const room = project.rooms.find(r => r.id === roomId)
@@ -751,9 +783,10 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         selectedCustomWallId = null
         selectedRoomWall = null
         if (roomId) setRoom(roomId)
-        notify('已选中门窗，可在右侧直接修改宽、高、偏移位置、窗台高或开启方向。')
+        notify('已选中门窗：可在平面图直接按住沿墙拖动位置，或在右侧输入尺寸/偏移即时生效。')
         onMutate()
       },
+      onMoveOpening: moveOpening,
       onPlaceOpening: placeOpening,
       onPlaceCustomWallOpening: placeCustomWallOpening,
       onMoveVertex: moveVertex
@@ -828,7 +861,20 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
       if (op && opWallLen > 0.1) {
         const opBox = el('section', '', 'detail edit-form')
         const tag = op.kind === 'door' ? '门' : op.kind === 'window' ? '窗' : '敞开门洞'
+        const maxOff = Math.max(0, Number((opWallLen - op.width).toFixed(2)))
+        const sameWallSiblings = (hostList || []).filter(prev => prev.id !== op.id && (isCustom || prev.wall === op.wall))
+        let freeMin = 0, freeMax = maxOff
+        for (const s of sameWallSiblings) {
+          if (s.offset + s.width <= op.offset + EPS) freeMin = Math.max(freeMin, Number((s.offset + s.width).toFixed(2)))
+          if (s.offset >= op.offset + op.width - EPS) freeMax = Math.min(freeMax, Number((s.offset - op.width).toFixed(2)))
+        }
+        freeMax = Math.max(freeMin, freeMax)
+
         opBox.append(el('strong', `当前选中：${tag} · ${hostTitle}`))
+        opBox.append(el('small', freeMax - freeMin >= 0.02
+          ? `平面图可直接按住该${tag}沿墙拖动 · 本段可滑移：${freeMin.toFixed(2)} ~ ${freeMax.toFixed(2)} m`
+          : `左右均紧邻墙端或其他门窗（范围 ${freeMin.toFixed(2)}m），缩小宽度或移开相邻门窗后可滑动`))
+
         const kindSel = el('select')
         kindSel.add(new Option('门（带门框/开启线）', 'door'))
         kindSel.add(new Option('窗（带窗台与玻璃）', 'window'))
@@ -836,7 +882,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         kindSel.value = op.kind
         const wIn = el('input'); wIn.type = 'number'; wIn.step = '0.05'; wIn.min = '0.2'; wIn.max = String(Number(opWallLen.toFixed(2))); wIn.value = String(op.width)
         const hIn = el('input'); hIn.type = 'number'; hIn.step = '0.05'; hIn.min = '0.2'; hIn.max = String(opMaxH); hIn.value = String(op.height)
-        const offIn = el('input'); offIn.type = 'number'; offIn.step = '0.05'; offIn.min = '0'; offIn.max = String(Number(opWallLen.toFixed(2))); offIn.value = String(op.offset)
+        const offIn = el('input'); offIn.type = 'number'; offIn.step = '0.05'; offIn.min = '0'; offIn.max = String(maxOff); offIn.value = String(op.offset)
         const sillIn = el('input'); sillIn.type = 'number'; sillIn.step = '0.05'; sillIn.min = '0'; sillIn.max = String(opMaxH); sillIn.value = String(typeof op.sill === 'number' ? op.sill : (op.kind === 'window' ? 0.85 : 0))
         const swingSel = el('select')
         swingSel.add(new Option('内开', 'in'))
@@ -851,12 +897,16 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
           if (!Number.isFinite(nh) || nh < 0.2 || nh > opMaxH + EPS) return notify(`高度须在 0.2 至 ${opMaxH.toFixed(2)} m 之间。`)
           const effSill = nk === 'window' ? Math.max(0, Number.isFinite(nsill) ? nsill : 0.85) : 0
           if (effSill + nh > opMaxH + EPS) return notify('窗台高 + 窗高超出墙体高度。')
-          const clampedOff = Number(Math.max(0, Math.min(opWallLen - nw, Number.isFinite(noff) ? noff : 0)).toFixed(2))
-          for (const prev of hostList || []) {
-            if (prev.id !== op.id && (isCustom || prev.wall === op.wall) && clampedOff < prev.offset + prev.width - EPS && prev.offset < clampedOff + nw - EPS) {
-              return notify('调整后会与同一墙段上的其他门窗重叠。')
-            }
+          const allowMax = Math.max(0, opWallLen - nw)
+          const rawOff = Number.isFinite(noff) ? noff : 0
+          const clampedOff = Number(Math.max(0, Math.min(allowMax, rawOff)).toFixed(2))
+          const blocker = sameWallSiblings.find(prev => clampedOff < prev.offset + prev.width - EPS && prev.offset < clampedOff + nw - EPS)
+          if (blocker) {
+            const bTag = blocker.kind === 'door' ? '门' : blocker.kind === 'window' ? '窗' : '门洞'
+            offIn.value = String(op.offset)
+            return notify(`偏移 ${clampedOff.toFixed(2)}m 会与同墙的${bTag}（${blocker.offset.toFixed(2)}~${(blocker.offset + blocker.width).toFixed(2)}m）重叠，请缩小宽度或移至空闲区段。`)
           }
+          const wasClamped = Math.abs(clampedOff - rawOff) > 0.01
           op.kind = nk
           op.width = Number(nw.toFixed(2))
           op.height = Number(nh.toFixed(2))
@@ -865,13 +915,46 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
           else if (nk === 'door') { delete op.sill; op.swing = swingSel.value }
           else { delete op.sill; delete op.swing }
           dirty = true
-          notify(`已更新${nk === 'door' ? '门' : nk === 'window' ? '窗' : '门洞'}：${op.width}×${op.height}m（偏移 ${op.offset}m）。`)
+          notify(`已更新${nk === 'door' ? '门' : nk === 'window' ? '窗' : '门洞'}：${op.width}×${op.height}m，偏移 ${op.offset.toFixed(2)}m${wasClamped ? `（最大允许偏移 ${allowMax.toFixed(2)}m，已自动贴边）` : ''}。`)
           onMutate({ rebuildScene: true })
         }
+
+        // 输入任意数值后按回车或失焦立即生效，无需再点按钮；按钮同时保留
+        for (const inp of [wIn, hIn, offIn, sillIn]) {
+          inp.onchange = applyOpening
+          inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); applyOpening() } }
+        }
+        kindSel.onchange = applyOpening
+        swingSel.onchange = applyOpening
+
+        // 沿墙位置滑块 + 微调按钮（解决手动输偏移不直观的问题）
+        const offSliderLbl = el('small', `沿墙位置滑动（当前偏移 ${op.offset.toFixed(2)} m / 最大 ${maxOff.toFixed(2)} m）`)
+        const offSlider = el('input')
+        offSlider.type = 'range'
+        offSlider.min = '0'
+        offSlider.max = String(maxOff)
+        offSlider.step = '0.05'
+        offSlider.value = String(op.offset)
+        offSlider.disabled = maxOff < 0.02
+        offSlider.oninput = () => {
+          offIn.value = Number(offSlider.value).toFixed(2)
+          offSliderLbl.textContent = `沿墙位置滑动（目标偏移 ${Number(offSlider.value).toFixed(2)} m / 最大 ${maxOff.toFixed(2)} m）`
+        }
+        offSlider.onchange = () => {
+          offIn.value = Number(offSlider.value).toFixed(2)
+          applyOpening()
+        }
+        const nudgeRow = el('div', '', 'edit-row')
+        nudgeRow.append(
+          btn('◀ -0.1m', () => { offIn.value = Math.max(0, Number((op.offset - 0.1).toFixed(2))).toFixed(2); applyOpening() }, 'muted'),
+          btn('居中', () => { offIn.value = ((freeMin + freeMax) / 2).toFixed(2); applyOpening() }, 'muted'),
+          btn('+0.1m ▶', () => { offIn.value = Math.min(maxOff, Number((op.offset + 0.1).toFixed(2))).toFixed(2); applyOpening() }, 'muted')
+        )
+
         const grid = el('div', '', 'cal-inputs')
         const mkL = (t, inp) => { const l = el('label'); l.append(el('span', t), inp); return l }
         grid.append(mkL('宽度 (m)', wIn), mkL('高度 (m)', hIn), mkL('起点偏移 (m)', offIn))
-        opBox.append(el('small', '开口类型'), kindSel, grid)
+        opBox.append(el('small', '开口类型'), kindSel, offSliderLbl, offSlider, nudgeRow, grid)
         if (op.kind === 'window') opBox.append(el('small', '窗台高度 (m，落地窗可填 0.1)'), sillIn)
         if (op.kind === 'door') opBox.append(el('small', '开门方向'), swingSel)
         const actRow = el('div', '', 'edit-row')

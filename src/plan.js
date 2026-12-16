@@ -745,69 +745,127 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
       add(overlayLayer, 'text', { x: sx, y: sy - 14, fill: highlight, 'font-size': 12, 'font-weight': 700 }, '起点 A')
     }
 
-    // 3. 选择模式下：所有门窗可直接点击选中修改（点哪个物件改哪个物件）
+    // 3. 选择模式下：所有门窗可直接点击选中修改，也可直接按住沿墙拖动位置
     if (edit.mode === 'select' && edit.onSelectOpening) {
+      const bindOpeningItem = ({ roomId, wallId, o, wallA, dir, wallLen, siblings, labelPrefix }) => {
+        const [ux, uz] = dir
+        const ax = wallA[0] + ux * o.offset, az = wallA[1] + uz * o.offset
+        const bx = wallA[0] + ux * (o.offset + o.width), bz = wallA[1] + uz * (o.offset + o.width)
+        const [p1x, p1y] = toScreen(ax, az)
+        const [p2x, p2y] = toScreen(bx, bz)
+        const isSelOp = wallId
+          ? (edit.selectedOpening?.wallId === wallId && edit.selectedOpening?.openingId === o.id)
+          : (edit.selectedOpening?.roomId === roomId && edit.selectedOpening?.openingId === o.id)
+        const tag = o.kind === 'door' ? '门' : o.kind === 'window' ? '窗' : '门洞'
+        if (isSelOp) {
+          add(overlayLayer, 'line', {
+            x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+            stroke: highlight, 'stroke-width': 7, 'stroke-linecap': 'round', opacity: 0.72, 'pointer-events': 'none'
+          })
+          add(overlayLayer, 'text', {
+            x: (p1x + p2x) / 2, y: (p1y + p2y) / 2 - 14,
+            fill: highlight, 'font-size': 11.5, 'font-weight': 700, 'pointer-events': 'none'
+          }, `${tag} ${o.width}×${o.height}m`)
+        }
+        const hit = add(overlayLayer, 'line', {
+          x1: p1x, y1: p1y, x2: p2x, y2: p2y,
+          stroke: 'transparent', 'stroke-width': 18, cursor: 'grab', class: 'plan-opening-hit'
+        })
+        add(hit, 'title', {}, `点击编辑${labelPrefix}${tag}（${o.width}×${o.height}m），按住可直接沿墙拖动位置`)
+
+        let dragging = false, moved = false, startClientX = 0, startClientY = 0
+        let startU = 0, curOff = o.offset
+        let ghostBar = null, ghostLbl = null
+        const maxOff = Math.max(0, wallLen - o.width)
+        const resolveFreeOffset = raw => {
+          let cand = Math.max(0, Math.min(maxOff, Math.round(raw * 20) / 20))
+          const overlaps = off => siblings.some(s => off < s.offset + s.width - 0.005 && s.offset < off + o.width - 0.005)
+          if (!overlaps(cand)) return Number(cand.toFixed(2))
+          // 若拖动位置碰到同墙相邻门窗，自动吸附到紧邻且不重叠的一侧
+          const snaps = [0, maxOff]
+          for (const s of siblings) {
+            snaps.push(s.offset - o.width, s.offset + s.width)
+          }
+          let best = curOff, bestD = Infinity
+          for (const sOff of snaps) {
+            const c = Math.max(0, Math.min(maxOff, Number(sOff.toFixed(2))))
+            if (!overlaps(c) && Math.abs(c - cand) < bestD) {
+              bestD = Math.abs(c - cand); best = c
+            }
+          }
+          return Number(best.toFixed(2))
+        }
+
+        hit.addEventListener('pointerdown', e => {
+          if (e.button !== 0) return
+          e.stopPropagation()
+          dragging = true; moved = false; curOff = o.offset
+          startClientX = e.clientX; startClientY = e.clientY
+          const [wx, wz] = toWorld(e.clientX, e.clientY)
+          startU = (wx - wallA[0]) * ux + (wz - wallA[1]) * uz
+          hit.setPointerCapture(e.pointerId)
+          hit.setAttribute('cursor', 'grabbing')
+        })
+        hit.addEventListener('pointermove', e => {
+          if (!dragging || !edit.onMoveOpening) return
+          e.stopPropagation()
+          if (!moved && Math.hypot(e.clientX - startClientX, e.clientY - startClientY) < 4) return
+          moved = true
+          const [wx, wz] = toWorld(e.clientX, e.clientY)
+          const curU = (wx - wallA[0]) * ux + (wz - wallA[1]) * uz
+          curOff = resolveFreeOffset(o.offset + (curU - startU))
+          const [g1x, g1y] = toScreen(wallA[0] + ux * curOff, wallA[1] + uz * curOff)
+          const [g2x, g2y] = toScreen(wallA[0] + ux * (curOff + o.width), wallA[1] + uz * (curOff + o.width))
+          if (!ghostBar) {
+            ghostBar = add(overlayLayer, 'line', {
+              stroke: highlight, 'stroke-width': 8, 'stroke-linecap': 'round', opacity: 0.86, 'pointer-events': 'none'
+            })
+            ghostLbl = add(overlayLayer, 'text', {
+              fill: highlight, 'font-size': 12, 'font-weight': 700, 'pointer-events': 'none'
+            }, '')
+          }
+          attrs(ghostBar, { x1: g1x, y1: g1y, x2: g2x, y2: g2y })
+          attrs(ghostLbl, { x: (g1x + g2x) / 2, y: (g1y + g2y) / 2 - 16 })
+          ghostLbl.textContent = `偏移 ${curOff.toFixed(2)} m`
+        })
+        const finishDrag = e => {
+          if (!dragging) return
+          e.stopPropagation()
+          dragging = false
+          hit.setAttribute('cursor', 'grab')
+          ghostBar?.remove(); ghostBar = null
+          ghostLbl?.remove(); ghostLbl = null
+          if (e.type === 'pointerup') {
+            if (moved && Math.abs(curOff - o.offset) >= 0.005) {
+              edit.onMoveOpening?.(roomId, o.id, curOff, wallId)
+            } else {
+              edit.onSelectOpening(roomId, o.id, wallId)
+            }
+          }
+        }
+        hit.addEventListener('pointerup', finishDrag)
+        hit.addEventListener('pointercancel', finishDrag)
+        hit.addEventListener('click', e => e.stopPropagation())
+      }
+
       for (const room of rooms) {
         const wallsList = roomWalls(room)
         for (const o of room.openings || []) {
           const w = wallsList[o.wall]
           if (!w) continue
-          const [ux, uz] = w.dir
-          const ax = w.a[0] + ux * o.offset, az = w.a[1] + uz * o.offset
-          const bx = w.a[0] + ux * (o.offset + o.width), bz = w.a[1] + uz * (o.offset + o.width)
-          const [p1x, p1y] = toScreen(ax, az)
-          const [p2x, p2y] = toScreen(bx, bz)
-          const isSelOp = edit.selectedOpening?.roomId === room.id && edit.selectedOpening?.openingId === o.id
-          if (isSelOp) {
-            add(overlayLayer, 'line', {
-              x1: p1x, y1: p1y, x2: p2x, y2: p2y,
-              stroke: highlight, 'stroke-width': 7, 'stroke-linecap': 'round', opacity: 0.72, 'pointer-events': 'none'
-            })
-            add(overlayLayer, 'text', {
-              x: (p1x + p2x) / 2, y: (p1y + p2y) / 2 - 14,
-              fill: highlight, 'font-size': 11.5, 'font-weight': 700, 'pointer-events': 'none'
-            }, `${o.kind === 'door' ? '门' : o.kind === 'window' ? '窗' : '门洞'} ${o.width}×${o.height}m`)
-          }
-          const hit = add(overlayLayer, 'line', {
-            x1: p1x, y1: p1y, x2: p2x, y2: p2y,
-            stroke: 'transparent', 'stroke-width': 16, cursor: 'pointer', class: 'plan-opening-hit'
-          })
-          add(hit, 'title', {}, `点击编辑${o.kind === 'door' ? '门' : o.kind === 'window' ? '窗' : '门洞'}（${o.width}×${o.height}m）`)
-          hit.addEventListener('click', e => {
-            e.stopPropagation()
-            edit.onSelectOpening(room.id, o.id)
-          })
+          const siblings = (room.openings || []).filter(x => x.id !== o.id && x.wall === o.wall)
+          bindOpeningItem({ roomId: room.id, wallId: null, o, wallA: w.a, dir: w.dir, wallLen: w.length, siblings, labelPrefix: '' })
         }
       }
-      // 独立隔墙上的门窗同样支持直接点选编辑
+      // 独立隔墙上的门窗同样支持直接点选与沿墙拖动
       const cwList = (project.walls || []).filter(w => level == null || (Number.isInteger(w.level) ? w.level : 1) === level)
       for (const cw of cwList) {
         const len = Math.hypot(cw.b[0] - cw.a[0], cw.b[1] - cw.a[1])
         if (len < 0.05) continue
-        const ux = (cw.b[0] - cw.a[0]) / len, uz = (cw.b[1] - cw.a[1]) / len
+        const dir = [(cw.b[0] - cw.a[0]) / len, (cw.b[1] - cw.a[1]) / len]
         for (const o of cw.openings || []) {
-          const [p1x, p1y] = toScreen(cw.a[0] + ux * o.offset, cw.a[1] + uz * o.offset)
-          const [p2x, p2y] = toScreen(cw.a[0] + ux * (o.offset + o.width), cw.a[1] + uz * (o.offset + o.width))
-          const isSelOp = edit.selectedOpening?.wallId === cw.id && edit.selectedOpening?.openingId === o.id
-          if (isSelOp) {
-            add(overlayLayer, 'line', {
-              x1: p1x, y1: p1y, x2: p2x, y2: p2y,
-              stroke: highlight, 'stroke-width': 7, 'stroke-linecap': 'round', opacity: 0.72, 'pointer-events': 'none'
-            })
-            add(overlayLayer, 'text', {
-              x: (p1x + p2x) / 2, y: (p1y + p2y) / 2 - 14,
-              fill: highlight, 'font-size': 11.5, 'font-weight': 700, 'pointer-events': 'none'
-            }, `${o.kind === 'door' ? '门' : o.kind === 'window' ? '窗' : '门洞'} ${o.width}×${o.height}m`)
-          }
-          const hit = add(overlayLayer, 'line', {
-            x1: p1x, y1: p1y, x2: p2x, y2: p2y,
-            stroke: 'transparent', 'stroke-width': 16, cursor: 'pointer', class: 'plan-opening-hit'
-          })
-          add(hit, 'title', {}, `点击编辑隔墙${o.kind === 'door' ? '门' : o.kind === 'window' ? '窗' : '门洞'}（${o.width}×${o.height}m）`)
-          hit.addEventListener('click', e => {
-            e.stopPropagation()
-            edit.onSelectOpening(null, o.id, cw.id)
-          })
+          const siblings = (cw.openings || []).filter(x => x.id !== o.id)
+          bindOpeningItem({ roomId: null, wallId: cw.id, o, wallA: cw.a, dir, wallLen: len, siblings, labelPrefix: '隔墙' })
         }
       }
     }
