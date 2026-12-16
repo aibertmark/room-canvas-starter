@@ -71,23 +71,26 @@ export function roomLighting(room) {
     const strip=l.kind==='cove'
     const lamp=new T.Mesh(strip?new T.BoxGeometry(l.length,.018,.035):new T.CylinderGeometry(.06,.06,.016,20),glow)
     lamp.position.fromArray(l.at)
+    lamp.userData.fixture={room:room.data.id,kind:l.kind}
     rig.add(lamp)
     const light=new T.PointLight(0xffebcf,0,Math.max(3,room.data.height*1.45),2)
     light.position.copy(lamp.position)
     light.position.y-=.07
-    fixtures.push(light)
+    fixtures.push({light,kind:l.kind,lamp})
+    if(fixtures.length>1) lamp.material=glow.clone()
     rig.add(light)
   }
   rig.visible=false
-  return (enabled,color,daylight)=>{
+  return (enabled,color,daylight,controls)=>{
     rig.visible=enabled
     if(enabled && !baked && fixtures.length) { bake(room);baked=true }
-    if(baked) room.materials.floor.lightMapIntensity=enabled?1.15-daylight*.75:0
+    if(baked) room.materials.floor.lightMapIntensity=enabled?(1.15-daylight*.75)*(controls?(controls.down+controls.cove)/200:1):0
     if(!enabled) return
-    glow.color.setHex(color)
-    for(const light of fixtures) {
+    for(const {light,kind,lamp} of fixtures) {
+      const factor=controls?controls[kind]/100:1
+      lamp.material.color.setHex(color).multiplyScalar(.05+.95*factor)
       light.color.setHex(color)
-      light.intensity=1.4-daylight*.85
+      light.intensity=(1.4-daylight*.85)*factor
     }
     for(const beam of beams) beam.material.uniforms.power.value=.057*daylight
   }
