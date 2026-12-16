@@ -431,7 +431,9 @@ export function validateProject(value) {
   }
 
   if (v2 && Object.hasOwn(value, 'walls')) {
-    group(value.walls, 'walls', 0, 256, ['a', 'b', 'height'], ['level', 'elevation', 'thickness', 'material', 'openings'], (w, at) => {
+    group(value.walls, 'walls', 0, 256, ['a', 'b', 'height'], ['level', 'elevation', 'thickness', 'material', 'openings','unitPrice','spec','arc'], (w, at) => {
+      if (w.unitPrice!==undefined) range(w.unitPrice,at+'.unitPrice',0,1e9)
+      if (w.spec!==undefined) text(w.spec,at+'.spec',100)
       vec(w.a, at + '.a', 2, -1000, 1000, '，单位为米')
       vec(w.b, at + '.b', 2, -1000, 1000, '，单位为米')
       const len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1])

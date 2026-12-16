@@ -71,7 +71,7 @@ function download(project) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 
-function start({ project: initial, source }) {
+function start({ project: initial, source, readOnly }) {
   let { project, scheme, other } = unpackDesign(initial)
   function activeDesign() {
     return { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
@@ -2508,13 +2508,35 @@ function start({ project: initial, source }) {
     dlg.showModal()
   }
 
+  // Serialize rapid Apply actions. Each queued write uses the latest complete A/B snapshot.
+  let applyRevision=0
+  async function applyAndSave(fn) {
+    const dlg=document.querySelector('dialog.study[open]')
+    const status=dlg?.querySelector('[role=status]')
+    fn()
+    rebuildSceneNow()
+    const revision=++applyRevision
+    function say(message) {
+      if (status?.isConnected) status.textContent=message
+      else notify(message)
+    }
+    if (readOnly) return say('只读示例 · 修改仅供试算，未写入磁盘。')
+    say('正在保存整个项目…')
+    while (saving) await new Promise(resolve=>setTimeout(resolve,50))
+    if (revision!==applyRevision) return
+    const ok=await saveGlobalProject()
+    if (revision!==applyRevision) return
+    say(ok?'已保存到本机 · 含 A/B 两案':'未保存 · '+($('#status').textContent||'请重试'))
+    if (!ok && status?.isConnected) status.append(button('重试保存',()=>applyAndSave(()=>{})))
+  }
+
   function reviewPanel() {
     const model = activeDesign()
     const issues = [...inspectDesign(model,clearance),...constructionReview(model),...detailIssues(model)]
     const budget = estimate(model)
     const comparison = estimate(other)
     panel.append(el('h3', '方案 ' + scheme + ' · ' + issues.length + ' 项待检查'))
-    const change = fn => { fn(); render() }
+    const change = applyAndSave
     panel.append(button('连续通行复核',()=>routeDialog(project,room,change,downloadText),'primary full'),
       button('跨层无障碍通行',()=>accessDialog(project,change,downloadText),'full'),
       button('结构与消防复核',()=>buildingDialog(project,change,downloadText),'full'),
@@ -2540,7 +2562,7 @@ function start({ project: initial, source }) {
     }
     panel.append(el('h3','材料与独立家具 · ¥' + budget.total),
       el('p',`另案 ¥${comparison.total}，两案分别有 ${budget.missing} / ${comparison.missing} 项待询价。饰面含 5% 损耗，不含人工与默认家具。两案独立保存。`))
-    for (const {object,quantity,unit} of budget.rows) {
+    for (const {object,quantity,unit,label,price:effective} of budget.rows) {
       const card = el('section','','detail edit-form')
       const spec = el('input'), price = el('input')
       spec.placeholder = '品牌 / 型号 / 规格'
@@ -2549,7 +2571,7 @@ function start({ project: initial, source }) {
       price.type = 'number'
       price.min = 0
       price.step = '0.01'
-      price.placeholder = '单价（元/' + unit + '）'
+      price.placeholder = effective==null?'单价（元/' + unit + '）':'材质单价 '+effective
       price.value = object.unitPrice ?? ''
       spec.onchange = () => {
         if (spec.value.trim()) object.spec = spec.value.trim()
@@ -2562,7 +2584,7 @@ function start({ project: initial, source }) {
         else return notify('请输入有效的非负单价。')
         render()
       }
-      card.append(el('strong',object.name+' · '+quantity+' '+unit),spec,price)
+      card.append(el('strong',(label||object.name)+' · '+quantity+' '+unit),spec,price)
       panel.append(card)
     }
     panel.append(button('导出预算和工程量 CSV',()=>downloadText('budget-'+scheme+'.csv',generateBoqCsv(activeDesign()),'text/csv'),'primary full'))
@@ -2649,7 +2671,7 @@ function start({ project: initial, source }) {
       try {
         const dxf = generateCadDxf(activeDesign(), currentCadOptions())
         downloadText(cadExportFileTag(currentCadOptions()) + '.dxf', dxf, 'application/dxf')
-        notify('已生成并下载标准 AutoCAD R12 毫米级施工图 (.dxf)，含 13 个建筑与水电标准图层！')
+        notify('已生成并下载标准 AutoCAD 2007 毫米级施工图 (.dxf)，含原生标注及墙体填充！')
       } catch (err) {
         notify(err.message || '导出 DXF 失败。', true)
       }
@@ -2673,7 +2695,7 @@ function start({ project: initial, source }) {
     statBox.append(
       el('strong', `本次施工图包含：${sched.rooms.length} 个空间 · ${sched.totalArea} m² · ${sched.openings.reduce((s, o) => s + o.count, 0)} 樘门窗 · ${sched.mep.length} 路水电`),
       el('small', `配电箱负荷：装机 ${brk.totalInstalledKw}kW / 计算 ${brk.demandKw}kW · ${brk.recommendedMain}`),
-      el('small', '17 个标准 CAD 图层：A-WALL(双线墙) · A-DOOR(门弧) · A-WIND(窗) · A-GRID(轴网) · A-DIMS(毫米尺寸链) · A-FURN(家具) · A-CEIL/COVE(吊顶灯槽) · E-SW-LINK(灯控虚线) · A-ELEV(立面) · M-WATER/E-POWER/E-LIGHT/E-NET(水电) · A-TITLE(图框图签)')
+      el('small', '标准 CAD 图层：A-WALL(双线墙) · A-DOOR(门弧) · A-WIND(窗) · A-GRID(轴网) · A-DIMS(毫米尺寸链) · A-FURN(家具) · A-CEIL/COVE(吊顶灯槽) · E-SW-LINK(灯控虚线) · A-ELEV(立面) · M-WATER/E-POWER/E-LIGHT/E-NET(水电) · A-TITLE(图框图签)')
     )
     const mepList = el('div', '', 'cad-sched')
     for (const m of sched.mep) {
@@ -2683,7 +2705,7 @@ function start({ project: initial, source }) {
     }
     statBox.append(el('small', `水电施工回路明细（共 ${sched.mep.length} 路，总估长 ${sched.mep.reduce((s, m) => s + m.lengthM, 0).toFixed(1)} m）：`), mepList)
     panel.append(el('h3', '施工明细与水电回路统计'), statBox,
-      el('p', '提示：导出的 .dxf 采用通用 AutoCAD R12 (AC1009) 毫米标准，可直接用 AutoCAD、天正建筑、中望 CAD、LibreCAD 或 SketchUp 打开继续深化出图。'))
+      el('p', '提示：导出的 .dxf 采用通用 AutoCAD 2007 (AC1021) 毫米标准，可直接用 AutoCAD、天正建筑、中望 CAD、LibreCAD 或 SketchUp 打开继续深化出图。'))
   }
 
   function openBriefingDialog() {
@@ -3145,5 +3167,5 @@ function start({ project: initial, source }) {
 
 fetch('/api/project').then(r => {
   if (!r.ok) throw Error()
-  return r.json()
+  return r.json().then(data=>({...data,readOnly:r.headers.get('X-Room-Read-Only')==='1'}))
 }).then(start).catch(() => notify('空间加载失败，请运行 npm run check 检查本地数据。', true))

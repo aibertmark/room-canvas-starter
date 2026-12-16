@@ -1,6 +1,6 @@
 import { checks, measures, housingReport, defaults, cabinetDefaults, circulation, cabinetReview, nodeSchedule } from './review.js'
 import { footprint, resolveWalls } from './design.js'
-import { roomContour, roomLevel, roomElevation, contourBounds } from './geometry.js'
+import { roomContour, formatLevel,roomLevel, roomElevation, contourBounds } from './geometry.js'
 
 function node(tag,text='') {
   const n=document.createElement(tag)
@@ -35,6 +35,9 @@ function dialog(title) {
   const head=node('section')
   head.append(node('h2',title),action('关闭',()=>dlg.close()))
   const form=node('section'), view=node('section')
+  const status=node('p','点击应用会保存整个项目，包括其他待保存修改。只读示例仅供试算。')
+  status.setAttribute('role','status')
+  head.append(status)
   dlg.append(head,form,view)
   document.body.append(dlg)
   dlg.onclose=()=>dlg.remove()
@@ -67,7 +70,7 @@ export function csv(rows) {
 
 export function routeDialog(project,selected,change,download) {
   const {form,view}=dialog('连续通行复核')
-  const rooms=project.rooms.map(r=>[r.id,roomLevel(r)+'F · '+r.name])
+  const rooms=project.rooms.map(r=>[r.id,formatLevel(roomLevel(r))+' · '+r.name])
   const from=select(form,'起点房间',rooms), to=select(form,'终点房间',rooms)
   if (selected) from.value=selected
   const first=project.rooms.find(r=>r.id===from.value)
@@ -90,7 +93,7 @@ export function routeDialog(project,selected,change,download) {
       change(()=>{ project.version=2; project.review=limits })
       update()
     }))
-    view.append(node('p',JSON.stringify(project.review)===JSON.stringify(limits)?'目标已应用，关闭后保存项目。':'试算值，应用后随项目保存。'))
+    view.append(node('p',JSON.stringify(project.review)===JSON.stringify(limits)?'目标已应用。':'试算值，应用后随项目保存。'))
     view.append(node('strong',result.error || ((result.width>=limits.width?'达到目标':'低于目标')+' · 估算最窄 '+result.width+' mm · 路径 '+result.length.toFixed(2)+' m')))
     if (from.value===to.value) view.append(node('p','同室路径请分别点击指定起点和指定终点，再在图中选点。'))
     if (!result.bounds) return
@@ -178,7 +181,7 @@ export function cabinetDialog(project,change,download) {
       apply.disabled=!!n.errors.length
       tools.append(apply)
       if (original.cabinet) tools.append(action('移除柜体设置',()=>{if (original.shop && !confirm('同时移除该家具的孔位和封边记录？')) return; change(()=>{delete original.shop;delete original.cabinet}); load()}))
-      view.append(tools,node('p',original.cabinet?'已有柜体设置，修改后请重新应用并保存项目。':'试算中，应用后请保存项目。'))
+      view.append(tools,node('p',original.cabinet?'已应用。':'试算中，修改后请点应用。'))
       view.append(node('strong','开启 '+slider.value+'% · '+(check.issues.join(' / ') || '当前范围未发现碰撞')))
       const area=roomContour(room), box=footprint(room,item)
       const {poly}=map(view,contourBounds([...area,...check.polys.flat(),...box]))
@@ -257,7 +260,7 @@ export function housingDialog(project,change,download) {
           change(()=>{project.version=2;r.housing=record})
           load()
         }))
-        if (JSON.stringify(record)===JSON.stringify(r.housing)) status.append(node('p','已应用，关闭后请保存项目。'))
+        if (JSON.stringify(record)===JSON.stringify(r.housing)) status.append(node('p','已应用。'))
       }
       fields.oninput=update
       update()

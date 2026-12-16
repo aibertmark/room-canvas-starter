@@ -16,6 +16,7 @@
     "check:public": "node scripts/check-public.mjs"
   },
   "dependencies": {
+    "@tarikjabiri/dxf": "2.10.1",
     "three": "0.180.0"
   }
 }

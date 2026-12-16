@@ -1,4 +1,4 @@
-import { roomLevel,roomElevation,roomContour,pointInPolygon } from './geometry.js'
+import { formatLevel,roomLevel,roomElevation,roomContour,pointInPolygon } from './geometry.js'
 import { circulation,defaults,nodeSchedule } from './review.js'
 
 export const linkFields={
@@ -51,7 +51,7 @@ export function accessibleRoute(p,from,to,opened=false) {
         if (roomLevel(r)!==roomLevel(s) || Math.abs(roomElevation(r)-roomElevation(s))>1e-8) continue
         if (++work>60) return {steps:[],reasons:['连接组合过多，请按楼层分段复核']}
         const route=circulation(p,a.id,b.id,limits,opened,[a.point,b.point],true)
-        const label=roomLevel(r)+'F · '+(r===s?r.name+' · '+(a.l?'停靠点':'出发点')+' → '+(b.l?'停靠点':'到达点'):r.name+' → '+s.name)
+        const label=formatLevel(roomLevel(r))+' · '+(r===s?r.name+' · '+(a.l?'停靠点':'出发点')+' → '+(b.l?'停靠点':'到达点'):r.name+' → '+s.name)
         const turnBlocked=[a,b].some((node,k)=>node.l && node.l.type!=='ramp' && route.clearances?.[k]<1500)
         if (turnBlocked) { reasons.add(label+' · 停靠点回转净空估算不足 1500 mm'); continue }
         if (route.error || route.width<limits.width || route.clearances.some(d=>d<limits.width)) {
@@ -179,4 +179,26 @@ export function buildingReport(v) {
   if (exits===0) add(fire,'记录显示无安全出口，立即核实')
   if (!v.source) add('资料','缺图纸版本和复核依据')
   return rows
+}
+
+// All coordinates are A-face projections. Cam and stud holes belong to separate parts.
+export function holePattern({kind,part,face,x,y,count,pitch,axis,d,depth,spacing,offset,pilot,pilotDepth,mate,mateX,mateY}) {
+  if (!Number.isInteger(count)||count<1||count>128) throw Error('数量须为 1–128 的整数')
+  const row=[]
+  const put=(id,u,v,diameter,deep)=>row.push({part:id,face,x:+u.toFixed(4),y:+v.toFixed(4),d:diameter,depth:deep})
+  for(let i=0;i<count;i++) {
+    const step=i*(kind==='system'?32:pitch)
+    const u=x+(axis==='x'?step:0), v=y+(axis==='y'?step:0)
+    put(part,u,v,kind==='hinge'?35:d,depth)
+    if(kind==='hinge') for (const sign of [-1,1]) {
+      const delta=sign*spacing/2
+      put(part,u+(axis==='x'?delta:offset),v+(axis==='y'?delta:offset),pilot,pilotDepth)
+    }
+    if(kind==='cam') {
+      if(part===mate) throw Error('请选择另一块配合板')
+      put(mate,mateX+(axis==='x'?step:0),mateY+(axis==='y'?step:0),pilot,pilotDepth)
+    }
+  }
+  if(row.some(h=>![h.x,h.y,h.d,h.depth].every(Number.isFinite)||Math.min(h.d,h.depth)<.01||Math.min(h.x,h.y)<0)) throw Error('模板参数无效或生成了负坐标')
+  return row
 }

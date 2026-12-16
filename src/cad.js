@@ -1,3 +1,4 @@
+import { DxfWriter,point3d,HatchBoundaryPaths,HatchPolylineBoundary,vertex,pattern } from '@tarikjabiri/dxf'
 import { estimate, furnishings, resolveWalls } from './design.js'
 import { formatLevel, roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { buildBreakerSchedule } from './mep.js'
@@ -31,6 +32,7 @@ const MEP_META = {
 }
 
 const DXF_LAYERS = [
+  ['A-HATCH', 8, 'CONTINUOUS'],
   ['A-WALL', 7, 'CONTINUOUS'],
   ['A-WALL-IN', 8, 'CONTINUOUS'],
   ['A-DEMO', 1, 'DASHED'],
@@ -178,6 +180,7 @@ function makeControlArc(layer, x1, y1, x2, y2, bulge = 0.24) {
 function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options = {}) {
   if (sheetKind === 'elevation') return buildElevationSheet(project, floorRooms, options)
   if (sheetKind === 'demolition') return buildDemolitionSheet(project, floorRooms, options)
+  const lv = roomLevel(floorRooms[0])
   const wallT = Math.max(80, Math.min(360, Number(project.wallThicknessMm ?? options.wallThicknessMm ?? 180)))
   const showArch = true
   const showDims = sheetKind === 'arch' || sheetKind === 'combined' || sheetKind === 'ceiling'
@@ -197,6 +200,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
   const modelW = mm(maxX - minX)
   const modelH = mm(maxZ - minZ)
 
+  const hatches=[]
   const lines = []    // { layer, x1, y1, x2, y2, dash? }
   const arcs = []     // { layer, cx, cy, r, a1, a2 } (degrees, CCW in CAD)
   const circles = []  // { layer, cx, cy, r, fill? }
@@ -252,7 +256,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
         addLine('A-DIMS', x, y - 160, x, y + 160)
         addLine('A-DIMS', x - 85, y - 85, x + 85, y + 85)
       }
-      texts.push({ layer: 'A-DIMS', x: (x1 + x2) / 2, y: y + 130, h: 170, text: label, align: 'center' })
+      texts.push({ layer: 'A-DIMS', dim:[x1,y<0?0:modelH,x2,y<0?0:modelH,0,y<0?y:y-modelH], x: (x1 + x2) / 2, y: y + 130, h: 170, text: label, align: 'center' })
     }
     const drawDimV = (y1, y2, x, label) => {
       if (Math.abs(y2 - y1) < 120) return
@@ -261,7 +265,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
         addLine('A-DIMS', x - 160, y, x + 160, y)
         addLine('A-DIMS', x - 85, y - 85, x + 85, y + 85)
       }
-      texts.push({ layer: 'A-DIMS', x: x - 150, y: (y1 + y2) / 2, h: 170, text: label, rot: 90, align: 'center' })
+      texts.push({ layer: 'A-DIMS', dim:[x<0?0:modelW,y1,x<0?0:modelW,y2,x<0?x:x-modelW,0], x: x - 150, y: (y1 + y2) / 2, h: 170, text: label, rot: 90, align: 'center' })
     }
     for (let i = 0; i < xAxes.length - 1; i++) {
       const x1 = mm(xAxes[i] - minX), x2 = mm(xAxes[i + 1] - minX)
@@ -311,6 +315,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
           if (u1 - u0 < 10) return
           const sx = ax + cux * u0, sy = ay + cuy * u0
           const ex = ax + cux * u1, ey = ay + cuy * u1
+          hatches.push([[sx,sy],[ex,ey],[ex+cnx*halfT,ey+cny*halfT],[sx+cnx*halfT,sy+cny*halfT]])
           addLine('A-WALL', sx, sy, ex, ey)
           addLine('A-WALL-IN', sx + cnx * halfT, sy + cny * halfT, ex + cnx * halfT, ey + cny * halfT)
           addLine('A-WALL', sx, sy, sx + cnx * halfT, sy + cny * halfT)
@@ -360,7 +365,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
           let rot = Math.atan2(cuy, cux) * 180 / Math.PI
           if (rot > 90) rot -= 180
           if (rot < -90) rot += 180
-          texts.push({ layer: 'A-DIMS', x: mx, y: my, h: 130, text: String(Math.round(lenMm)), rot, align: 'center' })
+          texts.push({ layer: 'A-DIMS', dim:[ax,ay,ax+cux*lenMm,ay+cuy*lenMm,cnx*160,cny*160], x: mx, y: my, h: 130, text: String(Math.round(lenMm)), rot, align: 'center' })
         }
       }
 
@@ -388,6 +393,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
         if (u1 - u0 < 10) return
         const p0x = ax + ux * u0, p0y = ay + uy * u0
         const p1x = ax + ux * u1, p1y = ay + uy * u1
+        if (cw.material!=='glass') hatches.push([[p0x+nx*halfT,p0y+ny*halfT],[p1x+nx*halfT,p1y+ny*halfT],[p1x-nx*halfT,p1y-ny*halfT],[p0x-nx*halfT,p0y-ny*halfT]])
         addLine(lay, p0x + nx * halfT, p0y + ny * halfT, p1x + nx * halfT, p1y + ny * halfT)
         addLine(lay, p0x - nx * halfT, p0y - ny * halfT, p1x - nx * halfT, p1y - ny * halfT)
         addLine(lay, p0x + nx * halfT, p0y + ny * halfT, p0x - nx * halfT, p0y - ny * halfT)
@@ -413,7 +419,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
             const a0 = Math.atan2(ey - sy, ex - sx) * 180 / Math.PI
             const a1 = Math.atan2(ny * sign, nx * sign) * 180 / Math.PI
             const diff = ((a1 - a0 + 540) % 360) - 180
-            arcs.push({ layer: 'A-DOOR', cx: sx, cy: sy, r: wMm, a0: diff >= 0 ? a0 : a1, a1: diff >= 0 ? a1 : a0 })
+            arcs.push({ layer: 'A-DOOR', cx: sx, cy: sy, r: wMm, a1: diff >= 0 ? a0 : a1, a2: diff >= 0 ? a1 : a0 })
           }
         }
         cur = e
@@ -423,7 +429,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
         let rot = Math.atan2(uy, ux) * 180 / Math.PI
         if (rot > 90) rot -= 180
         if (rot < -90) rot += 180
-        texts.push({ layer: 'A-DIMS', x: (ax + bx) * 0.5 + nx * (halfT + 180), y: (ay + by) * 0.5 + ny * (halfT + 180), h: 120, text: String(Math.round(lenMm)), rot, align: 'center' })
+        texts.push({ layer: 'A-DIMS', dim:[ax,ay,bx,by,nx*halfT,ny*halfT], x: (ax + bx) * 0.5 + nx * (halfT + 180), y: (ay + by) * 0.5 + ny * (halfT + 180), h: 120, text: String(Math.round(lenMm)), rot, align: 'center' })
       }
     }
   }
@@ -704,7 +710,6 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
   addLine('A-TITLE', tbX + tbW * 0.56, tbY, tbX + tbW * 0.56, tbY + tbH)
   addLine('A-TITLE', tbX + tbW * 0.80, tbY, tbX + tbW * 0.80, tbY + tbH)
 
-  const lv = roomLevel(floorRooms[0])
   const floorArea = round2(floorRooms.reduce((s, r) => s + roomArea(r), 0))
   const scaleTxt = `1:${options.paperScale || 50}`
   const dateTxt = new Date().toISOString().slice(0, 10)
@@ -720,7 +725,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
   return {
     title: titleSheet,
     level: lv,
-    sheetKind,
+    sheetKind,hatches,
     bounds: { x: frameX, y: frameY, w: frameW, h: frameH },
     lines,
     arcs,
@@ -1032,7 +1037,8 @@ function buildElevationSheet(project, floorRooms, options = {}) {
     for (const yTick of [0, 450, 1300, hMm - coveH, hMm]) {
       addLine('A-DIMS', dxL - 90, oy + yTick, dxL + 90, oy + yTick)
     }
-    texts.push({ layer: 'A-DIMS', x: dxL - 120, y: oy + hMm / 2, h: 135, text: `净高 ${Math.round(hMm)}`, rot: 90, align: 'center' })
+    texts.push({ layer: 'A-DIMS', dim:[ox,oy,ox,oy+hMm,dxL-ox,0], x: dxL - 120, y: oy + hMm / 2, h: 135, text: `净高 ${Math.round(hMm)}`, rot: 90, align: 'center' })
+    texts.push({layer:'A-DIMS',dim:[ox,oy,ox+wMm,oy,0,-320],x:ox+wMm/2,y:oy-210,h:120,text:String(Math.round(wMm)),align:'center'})
     addLine('A-DIMS', ox, oy - 320, ox + wMm, oy - 320)
     addLine('A-DIMS', ox, oy - 420, ox, oy - 220)
     addLine('A-DIMS', ox + wMm, oy - 420, ox + wMm, oy - 220)
@@ -1188,94 +1194,54 @@ function collectSheets(project, options = {}) {
   return placed
 }
 
-/** 导出标准 AutoCAD R12 DXF (AC1009, 毫米单位, 完整分层与建筑/家具/水电施工图元)。 */
+/** Native R2007 entities. The anonymous dimension block is a display cache for CAD viewers. */
 export function generateCadDxf(project, options = {}) {
-  const sheets = collectSheets(project, options)
-  if (!sheets.length) throw new Error('当前项目没有可导出的房间。')
-
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  const sheets=collectSheets(project,options)
+  if (!sheets.length) throw Error('当前项目没有可导出的房间。')
+  const d=new DxfWriter()
+  d.setUnits(4)
+  d.addLType('DASHED','Dashed',[110,-70])
+  d.addLType('CENTER','Center',[220,-50,40,-50])
+  for (const [name,color,type] of DXF_LAYERS) d.addLayer(name,color,type)
+  Object.assign(d.document.dimStyleStandard,{DIMTXT:150,DIMASZ:80,DIMDEC:0,DIMEXE:90,DIMGAP:40})
+  let index=0
+  const centered={horizontalAlignment:1,verticalAlignment:2}
   for (const s of sheets) {
-    minX = Math.min(minX, s.bounds.x + s.dx)
-    minY = Math.min(minY, s.bounds.y + s.dy)
-    maxX = Math.max(maxX, s.bounds.x + s.dx + s.bounds.w)
-    maxY = Math.max(maxY, s.bounds.y + s.dy + s.bounds.h)
-  }
-
-  const out = []
-  const pair = (code, val) => { out.push(String(code), String(val)) }
-  const fmt = n => Number(n).toFixed(2)
-
-  // HEADER
-  pair(0, 'SECTION'); pair(2, 'HEADER')
-  pair(9, '$ACADVER'); pair(1, 'AC1009')
-  pair(9, '$INSUNITS'); pair(70, 4)
-  pair(9, '$MEASUREMENT'); pair(70, 1)
-  pair(9, '$LTSCALE'); pair(40, 100)
-  pair(9, '$EXTMIN'); pair(10, fmt(minX)); pair(20, fmt(minY)); pair(30, '0.0')
-  pair(9, '$EXTMAX'); pair(10, fmt(maxX)); pair(20, fmt(maxY)); pair(30, '0.0')
-  pair(0, 'ENDSEC')
-
-  // TABLES (LTYPE + LAYER)
-  pair(0, 'SECTION'); pair(2, 'TABLES')
-  pair(0, 'TABLE'); pair(2, 'LTYPE'); pair(70, 3)
-  // CONTINUOUS
-  pair(0, 'LTYPE'); pair(2, 'CONTINUOUS'); pair(70, 0); pair(3, 'Solid line'); pair(72, 65); pair(73, 0); pair(40, '0.0')
-  // DASHED
-  pair(0, 'LTYPE'); pair(2, 'DASHED'); pair(70, 0); pair(3, 'Dashed __ __'); pair(72, 65); pair(73, 2); pair(40, '180.0'); pair(49, '110.0'); pair(49, '-70.0')
-  // CENTER
-  pair(0, 'LTYPE'); pair(2, 'CENTER'); pair(70, 0); pair(3, 'Center ____ _ ____'); pair(72, 65); pair(73, 4); pair(40, '360.0'); pair(49, '220.0'); pair(49, '-50.0'); pair(49, '40.0'); pair(49, '-50.0')
-  pair(0, 'ENDTAB')
-
-  pair(0, 'TABLE'); pair(2, 'LAYER'); pair(70, DXF_LAYERS.length)
-  for (const [name, color, ltype] of DXF_LAYERS) {
-    pair(0, 'LAYER'); pair(2, name); pair(70, 0); pair(62, color); pair(6, ltype)
-  }
-  pair(0, 'ENDTAB')
-  pair(0, 'ENDSEC')
-
-  // ENTITIES
-  pair(0, 'SECTION'); pair(2, 'ENTITIES')
-  for (const s of sheets) {
-    const { dx, dy } = s
-    for (const l of s.lines) {
-      pair(0, 'LINE')
-      pair(8, l.layer)
-      if (l.dash) { pair(6, l.layer === 'A-GRID' ? 'CENTER' : 'DASHED') }
-      pair(10, fmt(l.x1 + dx)); pair(20, fmt(l.y1 + dy)); pair(30, '0.0')
-      pair(11, fmt(l.x2 + dx)); pair(21, fmt(l.y2 + dy)); pair(31, '0.0')
-    }
-    for (const a of s.arcs) {
-      pair(0, 'ARC')
-      pair(8, a.layer)
-      if (a.dash) pair(6, 'DASHED')
-      pair(10, fmt(a.cx + dx)); pair(20, fmt(a.cy + dy)); pair(30, '0.0')
-      pair(40, fmt(a.r))
-      pair(50, fmt(a.a1)); pair(51, fmt(a.a2))
-    }
-    for (const c of s.circles) {
-      pair(0, 'CIRCLE')
-      pair(8, c.layer)
-      pair(10, fmt(c.cx + dx)); pair(20, fmt(c.cy + dy)); pair(30, '0.0')
-      pair(40, fmt(c.r))
-    }
+    const pt=(x,y)=>point3d(x+s.dx,y+s.dy,0)
+    const opts=o=>({layerName:o.layer,...(o.dash?{lineType:o.layer==='A-GRID'?'CENTER':'DASHED'}:{})})
+    for (const l of s.lines) if(l.layer!=='A-DIMS') d.addLine(pt(l.x1,l.y1),pt(l.x2,l.y2),opts(l))
+    for (const a of s.arcs) d.addArc(pt(a.cx,a.cy),a.r,a.a1,a.a2,opts(a))
+    for (const c of s.circles) d.addCircle(pt(c.cx,c.cy),c.r,opts(c))
     for (const t of s.texts) {
-      const tx = t.x + dx
-      const ty = t.y + dy
-      pair(0, 'TEXT')
-      pair(8, t.layer)
-      pair(10, fmt(tx)); pair(20, fmt(ty)); pair(30, '0.0')
-      pair(40, fmt(t.h))
-      pair(1, encodeDxfText(t.text))
-      if (t.rot) pair(50, fmt(t.rot))
-      if (t.align === 'center') {
-        pair(72, 1); pair(73, 2)
-        pair(11, fmt(tx)); pair(21, fmt(ty)); pair(31, '0.0')
+      const pos=pt(t.x,t.y)
+      if (!t.dim) {
+        d.addText(pos,t.h,encodeDxfText(t.text),{...opts(t),rotation:t.rot||0,...(t.align==='center'?{...centered,secondAlignmentPoint:pos}:{})})
+        continue
       }
+      const [x1,y1,x2,y2,ox,oy]=t.dim
+      const a=pt(x1,y1), b=pt(x2,y2), p=pt(x1+ox,y1+oy), q=pt(x2+ox,y2+oy)
+      const name='*D'+(++index)
+      const block=d.document.blocks.addBlock(name,d.document.objects,false)
+      const length=Math.hypot(x2-x1,y2-y1)
+      const u=(x2-x1)/length, v=(y2-y1)/length
+      block.addLine(p,q)
+      for(const [start,end] of [[a,p],[b,q]]) {
+        if (ox || oy) block.addLine(start,end)
+        const dx=(u-v)*65,dy=(v+u)*65
+        block.addLine(point3d(end.x-dx,end.y-dy,0),point3d(end.x+dx,end.y+dy,0))
+      }
+      block.addText(pos,t.h,encodeDxfText(t.text),{...centered,secondAlignmentPoint:pos,rotation:t.rot||0})
+      const dim=d.addAlignedDim(a,b,{layerName:'A-DIMS',blockName:name,styleName:'Standard',definitionPoint:q,middlePoint:pos,
+        text:encodeDxfText(t.text.replace(/[0-9]+$/,'<>'))})
+      dim.dimensionType=33
+    }
+    for (const points of s.hatches||[]) {
+      const paths=new HatchBoundaryPaths()
+      paths.addPolylineBoundary(new HatchPolylineBoundary(points.map(([x,y])=>vertex(x+s.dx,y+s.dy))))
+      d.addHatch(paths,pattern({name:'ANSI31',scale:28}),{layerName:'A-HATCH'})
     }
   }
-  pair(0, 'ENDSEC')
-  pair(0, 'EOF')
-  return out.join('\r\n') + '\r\n'
+  return d.stringify().trimEnd().replace(/\r?\n/g,'\r\n')+'\r\n'
 }
 
 /** 导出高清晰矢量施工蓝图/白图 SVG（支持网页全屏预览与直接打印为高清矢量 PDF）。 */
@@ -1461,8 +1427,8 @@ export function generateBoqCsv(project, { level = null } = {}) {
   row('')
   row('六、材料和独立家具预算（人民币，饰面含 5% 损耗）')
   row('名称','规格','数量','单位','单价','小计')
-  for (const { object, quantity, unit } of budget.rows) {
-    row(object.name, object.spec, quantity, unit, object.unitPrice ?? '待询价', object.unitPrice == null ? '' : round2(object.unitPrice * quantity))
+  for (const { object, quantity, unit, label, price=object.unitPrice } of budget.rows) {
+    row(label||object.name, object.spec, quantity, unit, price ?? '待询价', price == null ? '' : round2(price * quantity))
   }
   row('已报价小计', budget.total, '待询价项', budget.missing)
   return '\uFEFF' + lines.join('\r\n') + '\r\n'

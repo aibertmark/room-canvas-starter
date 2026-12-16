@@ -1,6 +1,10 @@
 // 二维/三维共用的房间轮廓与多边形几何工具，所有长度单位均为米（X 向右、Z 向下）。
 export const EPS = 1e-8
 
+export function partitionLength(w) {
+  return w.arc ? w.arc.radius*Math.abs(w.arc.sweep)*Math.PI/180 : Math.hypot(w.b[0]-w.a[0],w.b[1]-w.a[1])
+}
+
 export function roomContour(room) {
   if (Array.isArray(room.contour) && room.contour.length >= 3) return room.contour
   const { x, z, width, depth } = room

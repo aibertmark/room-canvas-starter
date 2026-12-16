@@ -7,10 +7,10 @@ import { parseDxf } from '../src/dxf.js'
 const exampleSrc = await readFile(new URL('../example/project.json', import.meta.url), 'utf8')
 const exampleProject = () => JSON.parse(exampleSrc)
 
-test('generateCadDxf 导出合法 AutoCAD R12 毫米级施工图，包含建筑墙体、轴网、尺寸、家具与水电全专业图层', () => {
+test('generateCadDxf 导出合法 AutoCAD 2007 毫米级施工图，包含建筑墙体、轴网、尺寸、家具与水电全专业图层', () => {
   const proj = exampleProject()
   const dxf = generateCadDxf(proj, { sheet: 'all', paperScale: 50 })
-  assert.ok(dxf.includes('AC1009'), '应声明 R12 标准版本 AC1009')
+  assert.ok(dxf.includes('AC1021'), '应声明 2007 标准版本 AC1021')
   assert.ok(dxf.includes('$INSUNITS\r\n70\r\n4'), '应设置为毫米单位 ($INSUNITS=4)')
   for (const layer of ['A-WALL', 'A-GRID', 'A-DIMS', 'A-FURN', 'A-CEIL', 'A-CEIL-COVE', 'A-ELEV', 'E-SW-LINK', 'M-WATER', 'E-POWER', 'E-LIGHT', 'E-NET', 'A-TITLE']) {
     assert.ok(dxf.includes(`\r\n${layer}\r\n`), `DXF 应包含标准图层 ${layer}`)
@@ -47,7 +47,7 @@ test('generateCadSvg 与 collectCadSchedules 生成完整矢量施工蓝图、�
     const s = generateCadSvg(proj, { sheet })
     assert.ok(s.startsWith('<svg ') && s.includes('</svg>'), `图纸 ${sheet} 应生成合法 SVG`)
     const d = generateCadDxf(proj, { sheet })
-    assert.ok(d.includes('AC1009') && d.trim().endsWith('EOF'), `图纸 ${sheet} 应生成合法 DXF`)
+    assert.ok(d.includes('AC1021') && d.trim().endsWith('EOF'), `图纸 ${sheet} 应生成合法 DXF`)
   }
   assert.ok(sched.breakerSchedule.rows.length >= 4)
 

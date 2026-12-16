@@ -311,6 +311,8 @@ body[data-workspace=drawing] :is(#blender,#render,#materials,.guide-bar){display
 .study table{width:100%;font-size:13px;text-align:center}
 .study tr:nth-child(odd){background:var(--fill)}
 
+.study>section:first-child{position:sticky;top:-20px;z-index:3;background:white;padding:10px 0}
+.study [role=status]{flex-basis:100%;margin:0;color:var(--green)}
 .study article{overflow-x:auto}
 .study article>section{margin-top:12px}
 .study input[type=checkbox]{width:22px;height:22px;accent-color:var(--green)}

@@ -34,6 +34,7 @@ const allowed = new Set([
   'src/detail.js',
   'src/detail-panel.js',
   'tests/detail.test.mjs',
+  'tests/studio.test.mjs',
   'src/review-panel.js',
   'tests/review.test.mjs',
   'src/dxf.js',
