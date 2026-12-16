@@ -17,6 +17,9 @@ flowchart LR
 | 模块 | 职责 |
 | --- | --- |
 | `server.mjs` | 选定单一数据源，读取已声明的文件，提供页面、依赖与项目读写 API |
+| `mcp/server.mjs` | MCP 入口，注册工具与只读资源，通过 stdio 通信 |
+| `mcp/store.mjs` | 读写事务、尺寸锁保护、版本冲突重试与会话备份 |
+| `mcp/tools.mjs`、`mcp/describe.mjs` | 工具参数与动作规则，以及房间、墙段方位和摘要的描述 |
 | `src/validate.js` | 校验数据结构、尺寸、引用、文件名和路径顶点，拒绝未知字段 |
 | `src/main.js` | 管理视角、房间、工具、昼夜、A/B 方案、键盘与本地下载 |
 | `src/plan.js` | 从房间坐标绘制 SVG、尺寸和可操作的房名 |
@@ -69,3 +72,76 @@ scene.update({
 - `visual.js` 生成供 WebGL 与本机 Blender 构建共用的板件、枢轴和灯位。三维弧面分段表达，DXF 使用原生弧。板件未提供合格加工尺寸时采用示意尺寸。
 - `lighting.js` 在室内透视视图使用屏幕空间环境光遮蔽，受设备能力限制时回退。灯光预算集中在当前房间，地面贴图预计算直接光，窗光使用渐变光束。未求解全局光照、体积散射或完整遮挡。
 - `cad.js` 借助本机依赖 @tarikjabiri/dxf 生成 AC1021 图纸。尺寸图元含匿名显示块，原生填充表示剖切实体，楼板洞口单列 A-VOID 层。
+
+## MCP Server
+
+`mcp/server.mjs` 直接复用 `src/` 的校验、几何、体检、机电、出图与渲染模块，不经过网页服务。标准输出只承载 JSON-RPC，日志写入标准错误。参数结构不使用 `anyOf`、`$ref` 等关键字，以兼容只支持 JSON Schema 子集的客户端。
+
+| 工具 | 用途 |
+| --- | --- |
+| `rc_get_summary`、`rc_get_room_detail` | 全屋摘要与单间详情，含墙段方位、共墙关系和派生门窗 |
+| `rc_edit_room` | 轮廓、层高、标高、去墙、楼板洞口、单墙饰面、风格、锁定实测 |
+| `rc_edit_opening` | 房间墙与独立隔墙的门窗增删移改 |
+| `rc_edit_wall` | 直线隔墙、圆弧墙、弧形落地窗 |
+| `rc_batch_geometry` | 排布、共墙对齐、联动校尺、跨层连接、项目级参数 |
+| `rc_set_style_and_lighting` | 材质、风格、昼夜与色温、A/B 方案、单价规格 |
+| `rc_edit_furniture` | 家具、默认软装拆解、布局优化与规划、定制柜和孔位 |
+| `rc_plan_mep` | 水电生成与增补、线路复核状态、暖通吊顶与地漏沉箱 |
+| `rc_run_audit` | 分级风险、待补资料与材料造价 |
+| `rc_check_circulation` | 同层连续通行与跨层无障碍路径 |
+| `rc_export_cad` | DXF、SVG、CSV，写入 `private/exports/` |
+| `rc_blender_and_render` | Blender 建模、GLB 导出与渲染任务 |
+| `rc_manage_snapshots` | 方案库、撤销与历史备份恢复 |
+
+只读资源有 `roomcanvas://project`、`roomcanvas://summary`、`roomcanvas://rooms/{id}`、`roomcanvas://docs/data` 和 `roomcanvas://docs/architecture`。
+
+编辑类工具用 `action` 选择动作，每个动作声明必填与可选参数，拼错或不适用的参数会报错。多数编辑动作支持 `dryRun` 预演，以及用 `scheme` 指定 A 或 B 方案。返回的 `newRisks` 列出本次修改新增的风险。
+
+### 写入事务
+
+1. 读取磁盘项目并记录内容版本号，在深拷贝上执行变更。
+2. 核对已锁定房间的尺寸、门窗与洞口，再执行 `validateProject()` 严格校验。
+3. 取得跨进程写锁，确认磁盘版本未变。已变化时基于最新版本重新执行，不覆盖其他程序的更新。
+4. 备份旧版，写入临时文件并落盘，最后原子替换。
+
+网页保存与 MCP 共用 `savePrivateProject()`。轮转备份保留 20 份。智能体连续写入会较快挤掉旧备份，因此每个会话首次写入前另存 `session-` 备份，保留 10 份。渲染任务记录由两端共享，各进程只更新自己提交的任务。任务随提交它的 MCP 进程结束而取消。
+
+### 浏览器热同步
+
+`GET /api/events` 以 SSE 推送 `project` 事件和内容版本号，项目文件无法读取时推送 `invalid`。有页面连接时，服务每 600 毫秒检查一次文件状态，因此 MCP、编辑器或其他窗口的写入都能感知。示例模式返回 204，不建立推送。
+
+页面没有未完成的工作时自动载入更新，保留当前视角、楼层与房间，更新前的内容可以撤销。有未保存修改、正在绘制、正在输入或任务进行中时只显示提示条。保存请求通过 `If-Match` 携带版本号，过期时服务返回 409，草稿保留在页面。
+
+### 接入配置
+
+需要 Node.js 22 或更高版本，并先在仓库执行 `npm ci --ignore-scripts`。将路径换成仓库的绝对路径。只读试用时在参数末尾加 `--example` 或 `--tour`。项目数据在其他目录时加 `--root <目录>`，该目录下需有 `private/`。
+
+Antigravity（`~/.gemini/antigravity/mcp_config.json`）、Cursor（`~/.cursor/mcp.json` 或项目内 `.cursor/mcp.json`）与 Claude Desktop（`claude_desktop_config.json`）使用相同格式：
+
+```json
+{
+  "mcpServers": {
+    "room-canvas": {
+      "command": "node",
+      "args": ["/absolute/path/to/room-canvas-starter/mcp/server.mjs"]
+    }
+  }
+}
+```
+
+Codex（`~/.codex/config.toml`）：
+
+```toml
+[mcp_servers.room-canvas]
+command = "node"
+args = ["/absolute/path/to/room-canvas-starter/mcp/server.mjs"]
+tool_timeout_sec = 180
+```
+
+Claude Code：
+
+```sh
+claude mcp add room-canvas -- node /absolute/path/to/room-canvas-starter/mcp/server.mjs
+```
+
+直接登记 `node` 命令。`npm run mcp` 会在标准输出打印脚本信息，只适合手动启动检查；必须经 npm 启动时使用 `npm run --silent mcp`。

@@ -1,14 +1,13 @@
-import {interiors} from './visual.js'
+import {styleThemes,styleMaterials} from './visual.js'
 import {batchDialog,geometryDialog,repairDialog,servicesDialog} from './studio-panel.js'
-import {serviceReport} from './studio.js'
-import { accessDialog, buildingDialog, shopDialog, detailIssues } from './detail-panel.js'
-import { constructionReview } from './review.js'
+import {auditProject} from './studio.js'
+import { accessDialog, buildingDialog, shopDialog } from './detail-panel.js'
 import { housingDialog, routeDialog, cabinetDialog, csv } from './review-panel.js'
 import { cameraSet, optimizePlacement, resolveWalls, inspectDesign, routeInside, estimate, packDesign, unpackDesign } from './design.js'
 import { sheetTitles, collectCadSchedules, generateBoqCsv, generateCadDxf, generateCadSvg } from './cad.js'
 import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrate.js'
 import { createEditor } from './editor.js'
-import { decomposeDefaultFurniture } from './furnish.js'
+import { decomposeDefaultFurniture, furniturePresets } from './furnish.js'
 import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 import { drawPlan } from './plan.js'
@@ -24,17 +23,6 @@ const patternOptions = [
   ['walnut', '烟熏胡桃木'],
   ['oak', '暖橡木 / 实木'],
   ['stone', '水磨石 / 哑光砖']
-]
-const furniturePresets = [
-  { key: 'sofa', name: '米白羊羔绒模块化沙发', size: [2.6, 0.82, 1.0] },
-  { key: 'coffee', name: '鱼肚白双拼圆茶几', size: [1.15, 0.36, 1.05] },
-  { key: 'dining', name: '奢石六人餐桌椅组', size: [2.0, 0.76, 0.96] },
-  { key: 'bed', name: '意式软包双人床', size: [2.05, 1.08, 2.15] },
-  { key: 'tv', name: '胡桃木悬浮电视柜', size: [2.4, 0.48, 0.45] },
-  { key: 'desk', name: '意式胡桃木书桌', size: [1.75, 0.76, 0.78] },
-  { key: 'lamp', name: '香槟金球形落地灯', size: [0.36, 1.68, 0.36] },
-  { key: 'plant', name: '橄榄景树石盆栽', size: [0.85, 1.78, 0.85] },
-  { key: 'wardrobe', name: '高定胡桃木衣柜', size: [2.0, 2.4, 0.6] }
 ]
 const aiStylePresets = [
   ['italian-luxury', '意式轻奢（胡桃木+洞石+雪花石吊灯+古铜玻璃）'],
@@ -74,7 +62,7 @@ function download(project) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 
-function start({ project: initial, source, readOnly }) {
+function start({ project: initial, source, readOnly, revision }) {
   let { project, scheme, other } = unpackDesign(initial)
   function activeDesign() {
     return { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
@@ -407,13 +395,7 @@ function start({ project: initial, source, readOnly }) {
               })
               const d = await r.json().catch(() => ({}))
               if (!r.ok) return notify(d.error || '切换方案失败。', true)
-              historyStack.restoring = true
-              editor.reset(true)
-              ;({ project, scheme, other } = unpackDesign(d.project))
-              base = Object.fromEntries(project.rooms.map(rm => [rm.id, structuredClone(rm.finishes)]))
-              plans.A = structuredClone(base); plans.B = structuredClone(base)
-              historyStack.lastJson = captureSnapshot(); historyStack.dirty = false; historyStack.restoring = false
-              syncRoomCatalog()
+              adoptSaved(d.project, r)
               dlg.close()
               notify(`已切换至方案「${p.title}」（原项目已自动留存备份）。`)
               rebuildSceneNow()
@@ -456,7 +438,7 @@ function start({ project: initial, source, readOnly }) {
         const row = el('div', '', 'history-row')
         const left = el('div')
         const dt = new Date(b.mtime).toLocaleString('zh-CN', { hour12: false })
-        left.append(el('strong', b.title || b.file), el('small', `${dt} · ${b.roomCount} 个空间 · ${(b.size / 1024).toFixed(1)} KB`))
+        left.append(el('strong', b.title || b.file), el('small', `${b.file.startsWith('session-') ? '智能体会话前 · ' : ''}${dt} · ${b.roomCount} 个空间 · ${(b.size / 1024).toFixed(1)} KB`))
         const btnR = button('恢复此版本', async () => {
           btnR.disabled = true
           try {
@@ -467,16 +449,7 @@ function start({ project: initial, source, readOnly }) {
             })
             const body = await r.json().catch(() => ({}))
             if (!r.ok) throw new Error(body.error || '恢复失败')
-            historyStack.restoring = true
-            editor.reset(true)
-            ;({ project, scheme, other } = unpackDesign(body.project))
-            base = Object.fromEntries(project.rooms.map(rm => [rm.id, structuredClone(rm.finishes)]))
-            plans.A = structuredClone(base)
-            plans.B = structuredClone(base)
-            historyStack.lastJson = captureSnapshot()
-            historyStack.dirty = false
-            historyStack.restoring = false
-            syncRoomCatalog()
+            adoptSaved(body.project, r)
             dlg.close()
             notify(`已恢复历史备份「${dt}」（当前改动已自动另存备份）。`)
             rebuildSceneNow()
@@ -493,6 +466,96 @@ function start({ project: initial, source, readOnly }) {
     }
   }
 
+  // ---- 与磁盘项目同步。MCP 或其他窗口写入后，服务端经 SSE 通知新的内容版本。 ----
+  function adoptSaved(packed, response) {
+    historyStack.restoring = true
+    editor.reset(true)
+    ;({ project, scheme, other } = unpackDesign(packed))
+    lighting = normalizeLightMode(project.lighting)
+    kelvin = resolveKelvin(project)
+    base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
+    plans.A = structuredClone(base)
+    plans.B = structuredClone(base)
+    calState.preview = null
+    accentWallIdx = ''
+    if (route && !route.startsWith('__') && !project.routes.some(r => r.id === route)) route = null
+    historyStack.lastJson = captureSnapshot()
+    historyStack.dirty = false
+    historyStack.restoring = false
+    revision = response.headers.get('X-Room-Revision') || revision
+    clearLocalDraft()
+    showExternal(null)
+    syncRoomCatalog()
+    if (!getRoom(furnitureRoomId)) furnitureRoomId = project.rooms[0]?.id || ''
+    if (mepRoomId && !getRoom(mepRoomId)) mepRoomId = ''
+    if (!room && tool === 'sheet') tool = ''
+  }
+
+  let externalRevision = null, loadingExternal = false
+  function showExternal(next) {
+    externalRevision = next
+    $('#external-banner').hidden = !next
+  }
+
+  // Anything a reload would discard: unsaved changes, an active drawing, a half-typed field or a running task.
+  function hasPendingWork() {
+    recordIfMutated()
+    const typing = panel.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)
+    return historyStack.dirty || typing || (tool === 'edit' && editor.isBusy()) || Boolean(document.querySelector('dialog.study[open]')) ||
+      aiPlanState.mepBusy || aiPlanState.furnBusy || aiBusy || blenderBusy
+  }
+
+  async function loadExternal() {
+    if (loadingExternal) return
+    loadingExternal = true
+    try {
+      const res = await fetch('/api/project')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || '读取外部更新失败。')
+      const undo = captureSnapshot(), previous = historyStack.undo
+      const inside = mode !== 'plan' && room
+      const cam = inside && scene?.captureCamera()
+      adoptSaved(data.project, res)
+      if (undo !== historyStack.lastJson) {
+        historyStack.undo = [...previous, undo].slice(-40)
+        historyStack.redo.length = 0
+      }
+      document.body.dataset.source = data.source
+      rebuildSceneNow()
+      if (cam && room === inside) scene?.jumpToCamera(cam)
+      notify('已同步外部更新，可用撤销查看更新前的版本。')
+    } catch (err) {
+      notify(err.message || '读取外部更新失败。', true)
+    } finally {
+      loadingExternal = false
+    }
+  }
+
+  function onExternalRevision(next) {
+    if (next === revision) return showExternal(null)
+    // Our own PUT may be announced before its response arrives. Recheck once the request settles.
+    if (saving || loadingExternal) return setTimeout(() => onExternalRevision(next), 200)
+    if (hasPendingWork()) return showExternal(next)
+    loadExternal().then(() => { if (latestRevision !== revision && latestRevision !== next) onExternalRevision(latestRevision) })
+  }
+
+  let latestRevision = revision
+  function watchExternal() {
+    if (readOnly || !window.EventSource) return
+    const events = new EventSource('/api/events')
+    events.addEventListener('project', e => {
+      latestRevision = JSON.parse(e.data).revision
+      onExternalRevision(latestRevision)
+    })
+    events.addEventListener('invalid', e => notify('磁盘上的项目暂不可用，页面保留当前内容。' + JSON.parse(e.data).error, true))
+    $('#external-load').onclick = loadExternal
+    $('#external-keep').onclick = () => {
+      revision = externalRevision
+      showExternal(null)
+      notify('已保留当前草稿。下次保存会覆盖外部版本，覆盖前自动备份。')
+    }
+  }
+
   let saving = false
   async function persistProject(payload) {
     if (saving) { notify('正在保存，当前修改会保留在草稿中。'); return false }
@@ -503,7 +566,7 @@ function start({ project: initial, source, readOnly }) {
       const sendPut = async data => {
         const res = await fetch('/api/project', {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(revision ? { 'If-Match': revision } : {}) },
           body: JSON.stringify(data)
         })
         const body = await res.json().catch(() => ({}))
@@ -513,7 +576,12 @@ function start({ project: initial, source, readOnly }) {
       if (!res.ok && /routes\[/.test(body.error || '')) {
         throw new Error(body.error + '。原线路已保留，请修正后再保存。')
       }
+      if (res.status === 409) {
+        showExternal(res.headers.get('X-Room-Revision') || latestRevision)
+        throw new Error('外部程序已更新项目，草稿未写入。请在顶部选择载入外部版本或保留草稿。')
+      }
       if (!res.ok) throw new Error(body.error || '当前处于只读模式，无法写入本地项目。')
+      revision = res.headers.get('X-Room-Revision') || revision
       if (before !== captureSnapshot()) {
         notify('已保存先前版本，新修改仍待保存。')
         return false
@@ -1318,32 +1386,21 @@ function start({ project: initial, source, readOnly }) {
     }
 
     // 一键风格换肤（全屋/当前房间同步切换意式轻奢/极简暖白/侘寂原木/现代法式色板）
-    const styleThemes = [
-      { id: 'theme_italian', label: '意式轻奢', floor: { name: '意式暖灰洞石', color: '#cfc5b7', pattern: 'travertine' }, wall: { name: '意式暖奶咖漆', color: '#e6dfd4', pattern: 'plain' }, wood: { name: '烟熏美国黑胡桃', color: '#583f2e', pattern: 'walnut' } },
-      { id: 'theme_minimal', label: '极简暖白', floor: { name: '微水泥浅米灰', color: '#dcd8d0', pattern: 'plain' }, wall: { name: '珍珠暖白艺术漆', color: '#f3f0ea', pattern: 'plain' }, wood: { name: '浅蜜白橡木', color: '#c4a682', pattern: 'oak' } },
-      { id: 'theme_wabi', label: '侘寂原木', floor: { name: '复古暖砂石纹', color: '#c6baa8', pattern: 'stone' }, wall: { name: '莱姆石肌理漆', color: '#dcd2c2', pattern: 'travertine' }, wood: { name: '做旧老榆木', color: '#7d6247', pattern: 'oak' } },
-      { id: 'theme_french', label: '现代法式', floor: { name: '鱼骨拼暖橡木', color: '#c8a77e', pattern: 'oak' }, wall: { name: '奶油象牙白', color: '#f1ece2', pattern: 'plain' }, wood: { name: '法式焦糖胡桃', color: '#6b4d37', pattern: 'walnut' } }
-    ]
     const themeRow = el('div', '', 'preset-grid')
     const selected = rooms.filter(r => !scope || scope === r.id)
     const scopeLabel = scope ? (getRoom(scope)?.name || '当前房间') : '全屋'
     for (const th of styleThemes) {
       themeRow.append(button('风格：' + th.label, () => {
         project.version = 2
-        const decor=interiors[th.id]
         for (const r of selected) r.stylePreset=th.id
         lighting = project.lighting = 'day'
-        kelvin = project.kelvin = th.id === 'theme_wabi' ? 2700 : th.id === 'theme_italian' ? 3000 : th.id === 'theme_french' ? 3500 : 4000
-        for (const sf of ['floor', 'wall', 'wood']) {
-          const mid = `${th.id}_${sf}`
-          const spec = { id:mid,surface:sf,...th[sf],roughness:decor.rough[['floor','wall','wood'].indexOf(sf)],
-            metalness:sf==='wood'?.025:0,bumpScale:th.id==='theme_wabi'?.044:.016,tileMeters:sf==='floor'?1.2:2,
-            grainAngle:th.id==='theme_french' && sf==='floor'?45:0 }
-          const idx = project.materials.findIndex(x => x.id === mid)
-          if (idx >= 0) Object.assign(project.materials[idx],spec)
+        kelvin = project.kelvin = th.kelvin
+        for (const spec of styleMaterials(th)) {
+          const existing = project.materials.find(x => x.id === spec.id)
+          if (existing) Object.assign(existing,spec)
           else project.materials.push(spec)
           scene?.registerMaterial(spec)
-          for (const r of selected) plans[scheme][r.id][sf] = mid
+          for (const r of selected) plans[scheme][r.id][spec.surface] = spec.id
         }
         notify(`已应用「${scopeLabel} · ${th.label}」材质、软装与灯光。`)
         rebuildSceneNow()
@@ -1593,7 +1650,11 @@ function start({ project: initial, source, readOnly }) {
   }
 
   function furniturePanel() {
-    if (!project.items) project.items = []
+    if (!project.items) {
+      project.items = []
+      // An empty list is not an edit. Keep the page clean so external updates can still load by themselves.
+      if (!historyStack.dirty) historyStack.lastJson = captureSnapshot()
+    }
     if (!getRoom(furnitureRoomId)) furnitureRoomId = room || project.rooms[0]?.id || ''
     const targetRoom = getRoom(furnitureRoomId)
 
@@ -2574,15 +2635,9 @@ function start({ project: initial, source, readOnly }) {
 
   function reviewPanel() {
     const model = activeDesign()
-    const issues = [...inspectDesign(model,clearance),...constructionReview(model),...detailIssues(model)]
-    for (const r of model.rooms) for(const result of serviceReport(r)) if(result.risk) issues.push({room:r.id,services:true,text:result.name+' · '+result.description})
+    const { critical: criticalIssues, info: infoIssues } = auditProject(model,clearance)
     const budget = estimate(model)
     const comparison = estimate(other)
-    const isCriticalIssue = issue => Boolean(issue.services) ||
-      /冲突|重叠|超出|侵入|低于|超过|相交|禁止项|未满足|不足|无安全出口|跨越共墙|缺失|错误|失效/.test(issue.text)
-    const criticalIssues = issues.filter(isCriticalIssue)
-    const infoIssues = issues.filter(i => !isCriticalIssue(i))
-
     panel.append(el('h3', `方案 ${scheme} · 碰撞/风险 ${criticalIssues.length} · 待补资料 ${infoIssues.length}`))
     const change = applyAndSave
     for(const it of project.items||[]) if(it.cabinet) panel.append(button('3D 开合 · '+it.name,()=>{
@@ -3296,9 +3351,10 @@ function start({ project: initial, source, readOnly }) {
   notify('')
   checkLocalDraftOnBoot()
   render()
+  watchExternal()
 }
 
 fetch('/api/project').then(r => {
   if (!r.ok) throw Error()
-  return r.json().then(data=>({...data,readOnly:r.headers.get('X-Room-Read-Only')==='1'}))
+  return r.json().then(data=>({...data,readOnly:r.headers.get('X-Room-Read-Only')==='1',revision:r.headers.get('X-Room-Revision')}))
 }).then(start).catch(() => notify('空间加载失败，请运行 npm run check 检查本地数据。', true))

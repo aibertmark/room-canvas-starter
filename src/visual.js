@@ -10,6 +10,19 @@ export const interiors={
   theme_french:{lighting:'cool4000',fabric:'#f5e9d9',accent:'#687e8d',trim:'#d1ab66',radius:.064,rough:[.43,.78,.36],seats:2}
 }
 
+// 一键风格换肤的材质色板与默认色温。
+export const styleThemes = [
+  { id: 'theme_italian', label: '意式轻奢', kelvin: 3000, floor: { name: '意式暖灰洞石', color: '#cfc5b7', pattern: 'travertine' }, wall: { name: '意式暖奶咖漆', color: '#e6dfd4', pattern: 'plain' }, wood: { name: '烟熏美国黑胡桃', color: '#583f2e', pattern: 'walnut' } },
+  { id: 'theme_minimal', label: '极简暖白', kelvin: 4000, floor: { name: '微水泥浅米灰', color: '#dcd8d0', pattern: 'plain' }, wall: { name: '珍珠暖白艺术漆', color: '#f3f0ea', pattern: 'plain' }, wood: { name: '浅蜜白橡木', color: '#c4a682', pattern: 'oak' } },
+  { id: 'theme_wabi', label: '侘寂原木', kelvin: 2700, floor: { name: '复古暖砂石纹', color: '#c6baa8', pattern: 'stone' }, wall: { name: '莱姆石肌理漆', color: '#dcd2c2', pattern: 'travertine' }, wood: { name: '做旧老榆木', color: '#7d6247', pattern: 'oak' } },
+  { id: 'theme_french', label: '现代法式', kelvin: 3500, floor: { name: '鱼骨拼暖橡木', color: '#c8a77e', pattern: 'oak' }, wall: { name: '奶油象牙白', color: '#f1ece2', pattern: 'plain' }, wood: { name: '法式焦糖胡桃', color: '#6b4d37', pattern: 'walnut' } }
+]
+export function styleMaterials(theme) {
+  return ['floor','wall','wood'].map((surface,i)=>({ id:`${theme.id}_${surface}`,surface,...theme[surface],roughness:interiors[theme.id].rough[i],
+    metalness:surface==='wood'?.025:0,bumpScale:theme.id==='theme_wabi'?.044:.016,tileMeters:surface==='floor'?1.2:2,
+    grainAngle:theme.id==='theme_french' && surface==='floor'?45:0 }))
+}
+
 // Components are defined once in finished metres. Parent transforms apply scale only once.
 export function cabinetParts(item) {
   const n=nodeSchedule(item)

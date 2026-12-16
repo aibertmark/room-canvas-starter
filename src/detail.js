@@ -229,3 +229,13 @@ export function holePattern({kind,part,face,x,y,count,pitch,axis,d,depth,spacing
   if(row.some(h=>![h.x,h.y,h.d,h.depth].every(Number.isFinite)||Math.min(h.d,h.depth)<.01||Math.min(h.x,h.y)<0)) throw Error('模板参数无效或生成了负坐标')
   return row
 }
+
+export function detailIssues(p) {
+  const issues=[]
+  for (const link of p.links || []) for (const s of linkIssues(p,link)) issues.push({room:link.a,text:link.name+' · '+s})
+  for (const item of p.items || []) if (item.shop) {
+    for (const text of fabrication(item,item.shop).errors) issues.push({room:item.room,text:item.name+' · '+text})
+  }
+  if (p.building) for (const row of buildingReport(p.building)) if (!/未触发|仅数量达到/.test(row[1])) issues.push({text:row.join(' · ')})
+  return issues
+}

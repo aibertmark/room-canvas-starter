@@ -1,5 +1,7 @@
 import {roomBounds,roomLevel,roomElevation,roomContour,EPS,pointInPolygon} from './geometry.js'
-import {sharedEdges,resolveWalls} from './design.js'
+import {sharedEdges,resolveWalls,inspectDesign} from './design.js'
+import {constructionReview} from './review.js'
+import {detailIssues} from './detail.js'
 
 export function moveRoom(p,r,dx,dz) {
   if (r.geometryLocked) throw Error(r.name+' 尺寸已锁定')
@@ -126,4 +128,13 @@ export function serviceReport(room) {
     push('沉箱','底标高 −'+d.recess+' mm · 最小余量 '+free.toFixed(1)+' mm',free<0)
   }
   return rows
+}
+
+const criticalText=/冲突|重叠|超出|侵入|低于|超过|相交|禁止项|未满足|不足|无安全出口|跨越共墙|缺失|错误|失效/
+/** 汇总全部体检规则并分级，供体检面板与 MCP 共用。 */
+export function auditProject(p,clearance=.8) {
+  const issues=[...inspectDesign(p,clearance),...constructionReview(p),...detailIssues(p)]
+  for(const r of p.rooms) for(const row of serviceReport(r)) if(row.risk) issues.push({room:r.id,services:true,text:row.name+' · '+row.description})
+  const isCritical=i=>Boolean(i.services)||criticalText.test(i.text)
+  return {critical:issues.filter(isCritical),info:issues.filter(i=>!isCritical(i))}
 }

@@ -43,31 +43,45 @@ export function createRenderManager({ root, backends = null } = {}) {
   const rendersDir = path.join(root, 'private', 'renders')
   const jobsFile = path.join(rendersDir, 'jobs.json')
   const activeControllers = new Map()
+  // The viewer and MCP servers share jobs.json. Each process owns the jobs it started and keeps the rest as stored.
+  const own = new Map()
   let jobs = []
-  let loaded = false
+
+  function ownerAlive(job) {
+    if (!Number.isInteger(job.pid) || job.pid === process.pid) return false
+    try {
+      process.kill(job.pid, 0)
+      return true
+    } catch (e) {
+      return e.code === 'EPERM'
+    }
+  }
 
   async function loadJobs() {
-    if (loaded) return jobs
-    loaded = true
+    let stored = []
     try {
       const s = await lstat(jobsFile)
-      if (!s.isFile()) return jobs
-      const parsed = JSON.parse(await readFile(jobsFile, 'utf8'))
-      if (Array.isArray(parsed)) {
-        jobs = parsed.map(j => (j.status === 'running' || j.status === 'queued')
-          ? { ...j, status: 'failed', error: '服务重启中断了未完成的渲染任务。' }
-          : j)
-      }
-    } catch {
-      jobs = []
-    }
+      const parsed = s.isFile() ? JSON.parse(await readFile(jobsFile, 'utf8')) : []
+      if (Array.isArray(parsed)) stored = parsed
+    } catch { /* no history yet */ }
+    const known = new Set(stored.map(j => j.id))
+    jobs = [...[...own.values()].filter(j => !known.has(j.id)).reverse(), ...stored.map(j => own.get(j.id) ||
+      ((j.status === 'running' || j.status === 'queued') && !ownerAlive(j)
+        ? { ...j, status: 'failed', error: '服务重启中断了未完成的渲染任务。' }
+        : j))]
     return jobs
   }
 
-  async function saveJobs() {
+  let writing = Promise.resolve()
+  function saveJobs() {
+    writing = writing.catch(() => {}).then(writeJobs)
+    return writing
+  }
+
+  async function writeJobs() {
     await ensureOrdinaryDir(path.join(root, 'private'))
     await ensureOrdinaryDir(rendersDir)
-    const trimmed = jobs.slice(0, maxJobs)
+    const trimmed = (await loadJobs()).slice(0, maxJobs)
     const tmp = path.join(rendersDir, '.jobs-' + process.pid + '-' + Date.now() + '.tmp')
     await writeFile(tmp, JSON.stringify(trimmed, null, 2) + '\n', 'utf8')
     await rename(tmp, jobsFile)
@@ -130,7 +144,6 @@ export function createRenderManager({ root, backends = null } = {}) {
   }
 
   async function submitJob(rawParams) {
-    await loadJobs()
     const params = normalizeParams(rawParams)
     const backend = registry.get(params.backend)
     const detection = await backend.detect({ root })
@@ -159,9 +172,10 @@ export function createRenderManager({ root, backends = null } = {}) {
       error: null,
       createdAt: new Date().toISOString(),
       finishedAt: null,
-      durationMs: 0
+      durationMs: 0,
+      pid: process.pid
     }
-    jobs.unshift(job)
+    own.set(id, job)
     await saveJobs()
 
     const controller = new AbortController()
@@ -171,6 +185,7 @@ export function createRenderManager({ root, backends = null } = {}) {
     ;(async () => {
       try {
         job.status = 'running'
+        let savedAt = 0
         const blendPath = path.join(root, 'private', 'scene.blend')
         if (params.autoBuild || !(await fileExists(blendPath))) {
           job.stage = '正在自动同步生成 scene.blend…'
@@ -188,6 +203,10 @@ export function createRenderManager({ root, backends = null } = {}) {
             if (typeof patch.progress === 'number') job.progress = patch.progress
             if (patch.stage) job.stage = patch.stage
             if (patch.device) job.device = patch.device
+            if (Date.now() - savedAt > 2000) {
+              savedAt = Date.now()
+              saveJobs().catch(() => {})
+            }
           }
         })
         if (result?.device) job.device = result.device
@@ -215,7 +234,10 @@ export function createRenderManager({ root, backends = null } = {}) {
 
   async function cancelJob(id) {
     const controller = activeControllers.get(id)
-    if (!controller) return { ok: false, reason: '任务不存在或已结束。' }
+    if (!controller) {
+      const other = (await loadJobs()).find(j => j.id === id && (j.status === 'running' || j.status === 'queued'))
+      return { ok: false, reason: other ? '任务由另一进程提交，请在发起端取消。' : '任务不存在或已结束。' }
+    }
     controller.abort()
     return { ok: true, id }
   }
@@ -233,9 +255,7 @@ export function createRenderManager({ root, backends = null } = {}) {
   }
 
   async function recordExternalJob(entry) {
-    await loadJobs()
-    jobs.unshift(entry)
-    if (jobs.length > maxJobs) jobs.length = maxJobs
+    own.set(entry.id, entry)
     await saveJobs().catch(() => {})
     return entry
   }

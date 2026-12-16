@@ -810,3 +810,16 @@ export function decomposeDefaultFurniture(room, existingIds = new Set()) {
       ]
   }
 }
+
+// 一键添加的常用家具，供家具面板与 MCP 共用。
+export const furniturePresets = [
+  { key: 'sofa', name: '米白羊羔绒模块化沙发', size: [2.6, 0.82, 1.0] },
+  { key: 'coffee', name: '鱼肚白双拼圆茶几', size: [1.15, 0.36, 1.05] },
+  { key: 'dining', name: '奢石六人餐桌椅组', size: [2.0, 0.76, 0.96] },
+  { key: 'bed', name: '意式软包双人床', size: [2.05, 1.08, 2.15] },
+  { key: 'tv', name: '胡桃木悬浮电视柜', size: [2.4, 0.48, 0.45] },
+  { key: 'desk', name: '意式胡桃木书桌', size: [1.75, 0.76, 0.78] },
+  { key: 'lamp', name: '香槟金球形落地灯', size: [0.36, 1.68, 0.36] },
+  { key: 'plant', name: '橄榄景树石盆栽', size: [0.85, 1.78, 0.85] },
+  { key: 'wardrobe', name: '高定胡桃木衣柜', size: [2.0, 2.4, 0.6] }
+]

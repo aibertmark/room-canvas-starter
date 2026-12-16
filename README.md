@@ -36,6 +36,39 @@ npm start
 
 A、B 从同一份项目开始，分别编辑布局、材质和价格。切换方案后点项目保存可同时保留两版。单方案导出只包含当前版本。导出的 JSON 只引用素材文件名，保管时请一并留存对应文件。
 
+## 接入 AI 智能体（MCP）
+
+仓库自带本地 MCP Server，通过标准 stdio 协议提供 14 个工具和只读资源，支持 MCP 的智能体可以直接读取、修改、体检和出图。先执行 `npm ci --ignore-scripts`，再把下面的命令登记到客户端，路径换成仓库的绝对路径。
+
+```sh
+# Claude Code
+claude mcp add room-canvas -- node /absolute/path/to/room-canvas-starter/mcp/server.mjs
+
+# Codex
+codex mcp add room-canvas -- node /absolute/path/to/room-canvas-starter/mcp/server.mjs
+```
+
+Antigravity、Cursor 与 Claude Desktop 使用 JSON 配置，文件位置见[架构说明](docs/ARCHITECTURE.md#接入配置)。
+
+```json
+{
+  "mcpServers": {
+    "room-canvas": {
+      "command": "node",
+      "args": ["/absolute/path/to/room-canvas-starter/mcp/server.mjs"]
+    }
+  }
+}
+```
+
+- **读写模式**。默认操作 `private/project.json`。没有个人项目时读取虚构示例，首次写入才创建个人项目。
+- **只读模式**。在 `args` 末尾加 `"--example"` 或 `"--tour"`，修改只做试算，不写盘。
+- **安全写入**。每次修改都先校验再备份，随后原子替换。校验失败时文件保持原样。已锁定的实测尺寸需先单独解锁。
+- **实时联动**。同时运行 `npm start`，智能体写入后页面自动刷新二维和三维视图。页面有未保存修改时只给出提示，由你选择载入外部版本或保留草稿。
+- **回滚**。让智能体执行 `rc_manage_snapshots` 的 `undo`，或在页面的历史备份中恢复。智能体每次会话首次写入前另存一份备份。
+
+智能体读取的户型数据会进入它所用的模型服务，接入前请确认该服务的数据处理方式。工具默认只用本地规则，云端 AI 规划与云端渲染须显式开启。
+
 ## 体检与复核
 
 用进阶样板体验下面的操作。普通模式下，专业弹窗点“应用”会保存整个项目，包括 A/B 两案及其他未保存修改。请看保存结果，失败后可重试。普通编辑与换材仍需点“保存修改”。只读样板允许试算和下载。
@@ -69,7 +102,7 @@ A、B 从同一份项目开始，分别编辑布局、材质和价格。切换�
 ## 接入自己的项目
 
 1. 按 [数据说明](docs/DATA.md) 创建 `private/project.json`，将要显示的本地图纸和贴图放入 `private/assets/`。
-2. 执行 `npm run check`，修正报出的字段或资源问题。修改文件后重启服务并刷新浏览器。
+2. 执行 `npm run check`，修正报出的字段或资源问题。服务运行时修改文件，已打开的页面会自动载入。
 3. `npm start` 优先读取个人项目。没有个人项目时读取示例。使用 `npm run example` 可强制查看虚构项目。
 
 个人资料不会自动上传。应用仅监听本机回环地址，同一台设备上的其他进程仍可能访问正在运行的服务。请勿把个人资料放进源码、文档或公开示例。将资料交给编程助手前，请检查当前工具的内容处理设置与可用权限。对外分享代码前，用 `npm run check:public` 检查 Git 暂存区，再人工复核变更和提交历史。

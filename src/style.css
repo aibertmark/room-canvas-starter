@@ -338,3 +338,5 @@ body[data-workspace=drawing] :is(#blender,#render,#materials,.guide-bar){display
 .study details{margin:12px 0;padding:10px;background:var(--fill);border-radius:8px}
 .study summary{cursor:pointer;color:var(--green)}
 .study details[open] summary{margin-bottom:12px}
+.external-banner{top:96px;z-index:14;background:#eaf5f2;border-color:#7fb8a8;color:#174a3d}
+@media(max-width:760px){.external-banner{top:46px}}

@@ -47,7 +47,9 @@ async function ensureDir(directory) {
     await ordinary(directory, true)
   } catch (e) {
     if (e.code !== 'ENOENT') throw Error('目录类型不合法，不能使用符号链接')
-    await mkdir(directory)
+    // Another process may create it first. Check the winner is still an ordinary directory.
+    await mkdir(directory).catch(err => { if (err.code !== 'EEXIST') throw err })
+    await ordinary(directory, true)
   }
 }
 
@@ -78,11 +80,13 @@ export async function loadProject({ root = here, example = false } = {}) {
   const folder = path.join(root, source)
   const filename = example === 'tour' ? 'tour.json' : 'project.json'
   const file = path.join(folder, filename)
-  let input
+  let input, revision
   try {
     await ordinary(folder, true)
     await ordinary(file, false, maxProjectBytes)
-    input = JSON.parse(await readFile(file, 'utf8'))
+    const raw = await readFile(file, 'utf8')
+    revision = revisionOf(source, raw)
+    input = JSON.parse(raw)
   } catch {
     throw Error('检查 ' + source + '/' + filename + ' 的 JSON 格式、大小和文件类型。')
   }
@@ -93,10 +97,43 @@ export async function loadProject({ root = here, example = false } = {}) {
   } catch {
     throw Error('检查 ' + source + '/assets 中的图纸、贴图和模型，须存在且为合规大小的普通文件。')
   }
-  return { source, project, assets }
+  return { source, project, assets, revision }
 }
 
-export async function savePrivateProject(input, { root = here } = {}) {
+/** 内容版本号。浏览器与 MCP 用它判断磁盘项目是否已被另一方更新。 */
+const revisionOf = (source, raw) => source + '-' + createHash('sha256').update(raw).digest('hex').slice(0, 16)
+
+// mkdir is atomic across processes, so the viewer and any number of MCP servers share one writer at a time.
+async function withProjectLock(privateDir, task) {
+  const lock = path.join(privateDir, '.project.lock')
+  const deadline = Date.now() + 8000
+  for (;;) {
+    try {
+      await mkdir(lock)
+      break
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e
+      const stat = await lstat(lock).catch(() => null)
+      if (stat && Date.now() - stat.mtimeMs > 30000) {
+        await rm(lock, { recursive: true, force: true })
+        continue
+      }
+      if (Date.now() > deadline) throw Object.assign(new Error('项目正被另一进程写入，请稍后重试。'), { status: 423 })
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+  }
+  try {
+    return await task()
+  } finally {
+    await rm(lock, { recursive: true, force: true })
+  }
+}
+
+/**
+ * 校验、备份并原子替换个人项目。
+ * expectedRevision 为读取时的版本号，磁盘内容已变化时以 409 拒绝，避免覆盖他人的更新。
+ */
+export async function savePrivateProject(input, { root = here, expectedRevision = null } = {}) {
   const project = validateProject(input)
   const serialized = JSON.stringify(project, null, 2) + '\n'
   if (Buffer.byteLength(serialized) > maxProjectBytes) throw Error('格式化后的项目超过 4 MiB，请精简数据后再保存。')
@@ -111,33 +148,156 @@ export async function savePrivateProject(input, { root = here } = {}) {
   }
   await ensureDir(privateDir)
   const target = path.join(privateDir, 'project.json')
-  let hasExisting = false
-  try {
-    await ordinary(target, false, maxProjectBytes)
-    hasExisting = true
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw Error('private/project.json 须为普通文件，不能使用符号链接。')
-  }
-  if (hasExisting) {
-    const backupDir = path.join(privateDir, '.backups')
-    await ensureDir(backupDir)
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-    await copyFile(target, path.join(backupDir, 'project-' + stamp + '-' + randomUUID() + '.json'))
-    const backups = (await readdir(backupDir))
-      .filter(name => /^project-.*\.json$/.test(name))
-      .sort()
-    for (const stale of backups.slice(0, Math.max(0, backups.length - maxBackups))) {
-      await rm(path.join(backupDir, stale), { force: true })
+  await withProjectLock(privateDir, async () => {
+    let existing = null
+    try {
+      await ordinary(target, false, maxProjectBytes)
+      existing = await readFile(target, 'utf8')
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw Error('private/project.json 须为普通文件，不能使用符号链接。')
     }
-  }
-  const temp = path.join(privateDir, 'project.json.tmp-' + randomUUID())
+    if (expectedRevision) {
+      const unchanged = existing === null
+        ? expectedRevision.startsWith('example-')
+        : expectedRevision === revisionOf('private', existing)
+      if (!unchanged) throw Object.assign(new Error('项目已被其他程序更新，本次未写入。请载入最新版本后再保存。'), { status: 409, code: 'REVISION_CONFLICT' })
+    }
+    if (existing !== null) {
+      const backupDir = path.join(privateDir, '.backups')
+      await ensureDir(backupDir)
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+      await copyFile(target, path.join(backupDir, 'project-' + stamp + '-' + randomUUID() + '.json'))
+      const backups = (await readdir(backupDir))
+        .filter(name => /^project-.*\.json$/.test(name))
+        .sort()
+      for (const stale of backups.slice(0, Math.max(0, backups.length - maxBackups))) {
+        await rm(path.join(backupDir, stale), { force: true })
+      }
+    }
+    await replaceFile(target, serialized)
+  })
+  return { source: 'private', project, assets, revision: revisionOf('private', serialized) }
+}
+
+async function replaceFile(target, text) {
+  const temp = target + '.tmp-' + randomUUID()
   try {
-    await writeFile(temp, serialized, { encoding:'utf8', flag:'wx' })
+    await writeFile(temp, text, { encoding: 'utf8', flag: 'wx', flush: true })
     await rename(temp, target)
   } finally {
-    await rm(temp, {force:true})
+    await rm(temp, { force: true })
   }
-  return { source: 'private', project, assets }
+}
+
+// ---- 方案库、历史备份与原始结构基准。HTTP 接口与 MCP 共用。 ----
+const badRequest = message => Object.assign(new Error(message), { status: 400 })
+const safeSlug = /^[a-z0-9][a-z0-9_-]{0,47}$/i
+const safeBackup = /^(?:project|session)-[a-z0-9_.-]+\.json$/i
+
+async function readStored(file, missing) {
+  try {
+    await ordinary(file, false, maxProjectBytes)
+  } catch (e) {
+    throw e.code === 'ENOENT' ? Object.assign(new Error(missing), { status: 404 }) : e
+  }
+  return JSON.parse(await readFile(file, 'utf8'))
+}
+
+async function describeStored(directory, names) {
+  const rows = []
+  for (const name of names) {
+    const file = path.join(directory, name)
+    const stat = await lstat(file).catch(() => null)
+    if (!stat || !stat.isFile() || stat.size > maxProjectBytes) continue
+    let title = '', roomCount = 0
+    try {
+      const parsed = JSON.parse(await readFile(file, 'utf8'))
+      title = String(parsed.title || '')
+      roomCount = Array.isArray(parsed.rooms) ? parsed.rooms.length : 0
+    } catch { /* keep the entry visible even if unreadable */ }
+    rows.push({ file: name, size: stat.size, mtime: stat.mtime.toISOString(), title, roomCount })
+  }
+  return rows
+}
+
+export async function listBackups({ root = here } = {}) {
+  const directory = path.join(root, 'private', '.backups')
+  const names = (await readdir(directory).catch(() => [])).filter(name => safeBackup.test(name)).sort().reverse()
+  const recent = names.filter(name => name.startsWith('project-')).slice(0, maxBackups)
+  return describeStored(directory, [...recent, ...names.filter(name => name.startsWith('session-'))])
+}
+
+export async function restoreBackup(file, options = {}) {
+  if (typeof file !== 'string' || !safeBackup.test(file)) throw badRequest('备份文件名不合法。')
+  const { root = here } = options
+  const parsed = await readStored(path.join(root, 'private', '.backups', file), '未找到该历史备份。')
+  return savePrivateProject(parsed, options)
+}
+
+/** 智能体连续写入会挤掉轮转备份，因此会话首次写入前另存一份，保留最近 10 份。 */
+export async function keepSessionBackup({ root = here } = {}) {
+  const privateDir = path.join(root, 'private')
+  const source = path.join(privateDir, 'project.json')
+  try {
+    await ordinary(source, false, maxProjectBytes)
+  } catch (e) {
+    if (e.code === 'ENOENT') return null
+    throw e
+  }
+  const directory = path.join(privateDir, '.backups')
+  await ensureDir(directory)
+  const name = 'session-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID().slice(0, 8) + '.json'
+  await copyFile(source, path.join(directory, name))
+  const names = (await readdir(directory)).filter(n => /^session-.*\.json$/.test(n)).sort()
+  for (const stale of names.slice(0, Math.max(0, names.length - 10))) await rm(path.join(directory, stale), { force: true })
+  return name
+}
+
+export async function listProjects({ root = here } = {}) {
+  const directory = path.join(root, 'private', 'projects')
+  const names = (await readdir(directory).catch(() => [])).filter(name => name.endsWith('.json') && safeSlug.test(name.slice(0, -5))).sort()
+  return (await describeStored(directory, names)).map(row => {
+    const slug = row.file.replace(/\.json$/i, '')
+    return { slug, ...row, title: row.title || slug }
+  })
+}
+
+export async function saveProjectAs(project, { root = here, title, slug, overwrite = true } = {}) {
+  title = String(title || project?.title || '未命名方案').trim().slice(0, 80)
+  const normalized = String(slug || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_')
+  slug = safeSlug.test(normalized) ? normalized : 'plan_' + Date.now().toString(36)
+  const valid = validateProject({ ...project, title })
+  const directory = path.join(root, 'private', 'projects')
+  await ensureDir(path.join(root, 'private'))
+  await ensureDir(directory)
+  const target = path.join(directory, slug + '.json')
+  if (!overwrite && await lstat(target).catch(() => null)) throw Object.assign(new Error('方案 ' + slug + ' 已存在，请换标识或明确允许覆盖。'), { status: 409 })
+  await replaceFile(target, JSON.stringify(valid, null, 2) + '\n')
+  return { slug, title, roomCount: valid.rooms.length }
+}
+
+function projectFile(root, slug) {
+  if (typeof slug !== 'string' || !safeSlug.test(slug)) throw badRequest('方案标识不合法。')
+  return path.join(root, 'private', 'projects', slug + '.json')
+}
+
+export async function switchProject(slug, options = {}) {
+  const parsed = await readStored(projectFile(options.root || here, slug), '未找到该方案。')
+  return savePrivateProject(parsed, options)
+}
+
+export async function deleteProject(slug, { root = here } = {}) {
+  const file = projectFile(root, slug)
+  await ordinary(file, false, maxProjectBytes)
+  await rm(file)
+}
+
+export async function loadBaseline({ root = here } = {}) {
+  try {
+    return await readStored(path.join(root, 'private', 'baseline.json'), '')
+  } catch {
+    return null
+  }
 }
 
 function readBuffer(req, limit) {
@@ -212,6 +372,68 @@ export async function createViewer({ root = here, example = false } = {}) {
   const map = html.match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]
   const hash = createHash('sha256').update(map).digest('base64')
 
+  // External writers (MCP, editors) replace the file directly. Reload before any handler that reads `current`.
+  const projectPath = path.join(root, 'private', 'project.json')
+  const signature = async () => {
+    const s = await lstat(projectPath).catch(() => null)
+    return s ? [s.ino, s.size, s.mtimeMs].join(':') : 'none'
+  }
+  let seen = null
+  async function syncCurrent() {
+    if (example) return
+    const now = await signature()
+    if (now === seen) return
+    current = await loadProject({ root })
+    seen = now
+  }
+
+  const clients = new Set()
+  let announced = null, watchTimer = null, polling = false, beat = 0
+  const emit = (res, event, data) => res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n')
+  async function watchProject() {
+    if (polling) return
+    polling = true
+    try {
+      const now = await signature()
+      if (now !== announced) {
+        announced = now
+        try {
+          await syncCurrent()
+          for (const c of clients) emit(c, 'project', { revision: current.revision, source: current.source })
+        } catch (err) {
+          for (const c of clients) emit(c, 'invalid', { error: err.message })
+        }
+      }
+      if (++beat % 40 === 0) for (const c of clients) c.write(': keep-alive\n\n')
+    } finally {
+      polling = false
+    }
+  }
+  // Poll one stat while a page is connected. Unlike fs.watch this survives atomic renames on every platform.
+  async function subscribe(req, res) {
+    if (clients.size >= 16) {
+      res.writeHead(503)
+      return res.end()
+    }
+    const now = await signature()
+    await syncCurrent().catch(() => {})
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive' })
+    res.write('retry: 2000\n')
+    emit(res, 'project', { revision: current.revision, source: current.source })
+    if (!clients.size) announced = now
+    clients.add(res)
+    watchTimer ??= setInterval(() => watchProject().catch(() => {}), 600)
+    res.on('close', () => {
+      clients.delete(res)
+      if (!clients.size) {
+        clearInterval(watchTimer)
+        watchTimer = null
+      }
+    })
+  }
+  const readsCurrent = new Set(['/api/project/calibrate', '/api/cad/export', '/api/baseline', '/api/projects/save-as',
+    '/api/mep/plan', '/api/furniture/plan'])
+
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -228,6 +450,18 @@ export async function createViewer({ root = here, example = false } = {}) {
         (req.headers.origin && req.headers.origin !== 'http://' + local) ||
         ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return send(403, 'Forbidden')
     const url = req.url.split('?')[0]
+
+    if (req.method === 'GET' && url === '/api/events') {
+      // 204 tells EventSource to stop reconnecting. The fictional samples never change.
+      return example ? send(204, '') : subscribe(req, res)
+    }
+    if (readsCurrent.has(url)) {
+      try {
+        await syncCurrent()
+      } catch (err) {
+        return send(409, JSON.stringify({ error: err.message }), '.json')
+      }
+    }
 
     if (req.method === 'POST' && url === '/api/assets') {
       if (example) return send(405, JSON.stringify({ error: '示例模式为只读，无法上传素材。' }), '.json')
@@ -532,7 +766,7 @@ export async function createViewer({ root = here, example = false } = {}) {
           if (!result.ok) {
             return send(400, JSON.stringify({ error: result.validationError || result.conflicts[0] || '尺寸校正存在冲突。', result }), '.json')
           }
-          current = await savePrivateProject(result.project, { root })
+          current = await savePrivateProject(result.project, { root, expectedRevision: current.revision })
           return send(200, JSON.stringify({ ok: true, saved: true, project: current.project, result }), '.json')
         }
         return send(200, JSON.stringify({ ok: result.ok, saved: false, result }), '.json')
@@ -552,14 +786,7 @@ export async function createViewer({ root = here, example = false } = {}) {
         const wallThicknessMm = Number(query.get('wall') || 180)
         const theme = query.get('theme') === 'blueprint' ? 'blueprint' : 'light'
         const elevationRoomId = query.get('room') || null
-        let baseline = null
-        if (!example) {
-          try {
-            const bp = path.join(root, 'private', 'baseline.json')
-            await ordinary(bp, false, maxProjectBytes)
-            baseline = JSON.parse(await readFile(bp, 'utf8'))
-          } catch { /* no baseline yet */ }
-        }
+        const baseline = example ? null : await loadBaseline({ root })
         const opts = { sheet, level, paperScale, wallThicknessMm, theme, elevationRoomId, baseline }
         const tag = `${sheet}${level == null ? '_all' : '_L' + level}`
         if (format === 'svg') {
@@ -582,14 +809,8 @@ export async function createViewer({ root = here, example = false } = {}) {
 
     if (req.method === 'GET' && url === '/api/baseline') {
       if (example) return send(200, JSON.stringify({ exists: false, baseline: null }), '.json')
-      try {
-        const bp = path.join(root, 'private', 'baseline.json')
-        await ordinary(bp, false, maxProjectBytes)
-        const baseline = JSON.parse(await readFile(bp, 'utf8'))
-        return send(200, JSON.stringify({ exists: true, baseline }), '.json')
-      } catch {
-        return send(200, JSON.stringify({ exists: false, baseline: null }), '.json')
-      }
+      const baseline = await loadBaseline({ root })
+      return send(200, JSON.stringify({ exists: Boolean(baseline), baseline }), '.json')
     }
 
     if (req.method === 'POST' && url === '/api/baseline') {
@@ -600,10 +821,7 @@ export async function createViewer({ root = here, example = false } = {}) {
         const valid = validateProject(payload)
         const privateDir = path.join(root, 'private')
         await ensureDir(privateDir)
-        const bp = path.join(privateDir, 'baseline.json')
-        const tmp = path.join(privateDir, '.baseline-' + process.pid + '-' + Date.now() + '.json')
-        await writeFile(tmp, JSON.stringify(valid, null, 2) + '\n', 'utf8')
-        await rename(tmp, bp)
+        await replaceFile(path.join(privateDir, 'baseline.json'), JSON.stringify(valid, null, 2) + '\n')
         return send(200, JSON.stringify({ ok: true, roomCount: valid.rooms.length }), '.json')
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '锁定原始结构失败。' }), '.json')
@@ -613,22 +831,7 @@ export async function createViewer({ root = here, example = false } = {}) {
     if (req.method === 'GET' && url === '/api/projects') {
       if (example) return send(200, JSON.stringify({ projects: [] }), '.json')
       try {
-        const dir = path.join(root, 'private', 'projects')
-        const names = await readdir(dir).catch(() => [])
-        const projects = []
-        for (const n of names.filter(f => /^[a-z0-9][a-z0-9_-]{0,47}\.json$/i.test(f)).sort()) {
-          const fp = path.join(dir, n)
-          const st = await lstat(fp).catch(() => null)
-          if (!st || !st.isFile() || st.size > maxProjectBytes) continue
-          let title = n.replace(/\.json$/i, ''), roomCount = 0
-          try {
-            const p = JSON.parse(await readFile(fp, 'utf8'))
-            title = String(p.title || title)
-            roomCount = Array.isArray(p.rooms) ? p.rooms.length : 0
-          } catch { /* ignore */ }
-          projects.push({ slug: n.replace(/\.json$/i, ''), file: n, title, roomCount, size: st.size, mtime: st.mtime.toISOString() })
-        }
-        return send(200, JSON.stringify({ projects }), '.json')
+        return send(200, JSON.stringify({ projects: await listProjects({ root }) }), '.json')
       } catch (err) {
         return send(500, JSON.stringify({ error: err.message || '读取方案库失败。' }), '.json')
       }
@@ -639,18 +842,8 @@ export async function createViewer({ root = here, example = false } = {}) {
       try {
         const raw = (await readBuffer(req, maxProjectBytes)).toString('utf8').trim()
         const body = raw ? JSON.parse(raw) : {}
-        const title = String(body.title || current.project?.title || '未命名方案').trim().slice(0, 80)
-        const rawSlug = String(body.slug || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_')
-        const slug = (/^[a-z0-9][a-z0-9_-]{0,47}$/.test(rawSlug) ? rawSlug : 'plan_' + Date.now().toString(36))
-        const proj = validateProject({ ...(body.project || current.project), title })
-        const dir = path.join(root, 'private', 'projects')
-        await ensureDir(path.join(root, 'private'))
-        await ensureDir(dir)
-        const target = path.join(dir, slug + '.json')
-        const tmp = path.join(dir, '.save-' + process.pid + '-' + Date.now() + '.json')
-        await writeFile(tmp, JSON.stringify(proj, null, 2) + '\n', 'utf8')
-        await rename(tmp, target)
-        return send(200, JSON.stringify({ ok: true, slug, title, roomCount: proj.rooms.length }), '.json')
+        const saved = await saveProjectAs(body.project || current.project, { root, title: body.title, slug: body.slug })
+        return send(200, JSON.stringify({ ok: true, ...saved }), '.json')
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '另存方案失败。' }), '.json')
       }
@@ -662,11 +855,8 @@ export async function createViewer({ root = here, example = false } = {}) {
         const raw = (await readBuffer(req, 16 * 1024)).toString('utf8').trim()
         const body = raw ? JSON.parse(raw) : {}
         const slug = String(body.slug || '')
-        if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(slug)) return send(400, JSON.stringify({ error: '方案标识不合法。' }), '.json')
-        const fp = path.join(root, 'private', 'projects', slug + '.json')
-        await ordinary(fp, false, maxProjectBytes)
-        const parsed = JSON.parse(await readFile(fp, 'utf8'))
-        current = await savePrivateProject(parsed, { root })
+        current = await switchProject(slug, { root })
+        res.setHeader('X-Room-Revision', current.revision)
         return send(200, JSON.stringify({ ok: true, project: current.project, slug }), '.json')
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '切换方案失败。' }), '.json')
@@ -679,10 +869,7 @@ export async function createViewer({ root = here, example = false } = {}) {
         const raw = (await readBuffer(req, 16 * 1024)).toString('utf8').trim()
         const body = raw ? JSON.parse(raw) : {}
         const slug = String(body.slug || '')
-        if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(slug)) return send(400, JSON.stringify({ error: '方案标识不合法。' }), '.json')
-        const fp = path.join(root, 'private', 'projects', slug + '.json')
-        await ordinary(fp, false, maxProjectBytes)
-        await rm(fp)
+        await deleteProject(slug, { root })
         return send(200, JSON.stringify({ ok: true, deleted: slug }), '.json')
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '删除方案失败。' }), '.json')
@@ -692,23 +879,7 @@ export async function createViewer({ root = here, example = false } = {}) {
     if (req.method === 'GET' && url === '/api/backups') {
       if (example) return send(200, JSON.stringify({ backups: [] }), '.json')
       try {
-        const backupDir = path.join(root, 'private', '.backups')
-        const names = await readdir(backupDir).catch(() => [])
-        const files = names.filter(n => /^project-[a-z0-9_.-]+\.json$/i.test(n)).sort().reverse().slice(0, 20)
-        const backups = []
-        for (const name of files) {
-          const fp = path.join(backupDir, name)
-          const st = await lstat(fp).catch(() => null)
-          if (!st || !st.isFile() || st.size > maxProjectBytes) continue
-          let title = '', roomCount = 0
-          try {
-            const parsed = JSON.parse(await readFile(fp, 'utf8'))
-            title = String(parsed.title || '')
-            roomCount = Array.isArray(parsed.rooms) ? parsed.rooms.length : 0
-          } catch { /* ignore */ }
-          backups.push({ file: name, size: st.size, mtime: st.mtime.toISOString(), title, roomCount })
-        }
-        return send(200, JSON.stringify({ backups }), '.json')
+        return send(200, JSON.stringify({ backups: await listBackups({ root }) }), '.json')
       } catch (err) {
         return send(500, JSON.stringify({ error: err.message || '读取历史备份失败。' }), '.json')
       }
@@ -720,13 +891,8 @@ export async function createViewer({ root = here, example = false } = {}) {
         const raw = (await readBuffer(req, 16 * 1024)).toString('utf8').trim()
         const body = raw ? JSON.parse(raw) : {}
         const file = String(body.file || '')
-        if (!/^project-[a-z0-9_.-]+\.json$/i.test(file)) {
-          return send(400, JSON.stringify({ error: '备份文件名不合法。' }), '.json')
-        }
-        const fp = path.join(root, 'private', '.backups', file)
-        await ordinary(fp, false, maxProjectBytes)
-        const parsed = JSON.parse(await readFile(fp, 'utf8'))
-        current = await savePrivateProject(parsed, { root })
+        current = await restoreBackup(file, { root })
+        res.setHeader('X-Room-Revision', current.revision)
         return send(200, JSON.stringify({ ok: true, project: current.project, restored: file }), '.json')
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '恢复历史备份失败。' }), '.json')
@@ -742,10 +908,15 @@ export async function createViewer({ root = here, example = false } = {}) {
         const raw = (await readBuffer(req, maxProjectBytes)).toString('utf8')
         let parsed
         try { parsed = JSON.parse(raw) } catch { return send(400, JSON.stringify({ error: 'JSON 格式无效。' }), '.json') }
-        current = await savePrivateProject(parsed, { root })
+        current = await savePrivateProject(parsed, { root, expectedRevision: String(req.headers['if-match'] || '') || null })
+        res.setHeader('X-Room-Revision', current.revision)
         return send(200, JSON.stringify({ ok: true, source: current.source, project: current.project }), '.json')
       } catch (err) {
         const status = err.status || 400
+        if (status === 409) {
+          const latest = await loadProject({ root }).catch(() => null)
+          if (latest) res.setHeader('X-Room-Revision', latest.revision)
+        }
         return send(status, JSON.stringify({ error: err.message || '保存失败。' }), '.json')
       }
     }
@@ -756,6 +927,7 @@ export async function createViewer({ root = here, example = false } = {}) {
         if (example) res.setHeader('X-Room-Read-Only','1')
       try {
         current = await loadProject({ root, example })
+        res.setHeader('X-Room-Revision', current.revision)
         return send(200, JSON.stringify({ project: current.project, source: current.source }), '.json')
       } catch (err) {
         return send(500, JSON.stringify({ error: err.message || '加载本地项目失败。' }), '.json')

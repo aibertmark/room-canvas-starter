@@ -34,15 +34,7 @@ function apply(change,p,fn) {
 function report(download,name,rows) {
   download(name+'.csv',csv(rows),'text/csv;charset=utf-8')
 }
-export function detailIssues(p) {
-  const issues=[]
-  for (const link of p.links || []) for (const s of linkIssues(p,link)) issues.push({room:link.a,text:link.name+' · '+s})
-  for (const item of p.items || []) if (item.shop) {
-    for (const text of fabrication(item,item.shop).errors) issues.push({room:item.room,text:item.name+' · '+text})
-  }
-  if (p.building) for (const row of buildingReport(p.building)) if (!/未触发|仅数量达到/.test(row[1])) issues.push({text:row.join(' · ')})
-  return issues
-}
+export { detailIssues } from './detail.js'
 
 export function accessDialog(p,change,download) {
   const {form,view}=dialog('跨层无障碍通行')
