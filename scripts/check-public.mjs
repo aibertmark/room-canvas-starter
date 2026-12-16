@@ -20,6 +20,7 @@ const allowed = new Set([
   'docs/CLOUD_RENDER.md',
   'docs/DATA.md',
   'example/project.json',
+  'example/tour.json',
   'index.html',
   'package-lock.json',
   'package.json',
@@ -86,7 +87,8 @@ for (const entry of entries) {
     /(?:github_pat_|gh[pousr]_|sk-)[\w-]{15,}/,
     /-----BEGIN [A-Z ]*PRIVATE KEY-----/
   ].some(rule => rule.test(text))
-  const changed = name === 'example/project.json' && createHash('sha256').update(bytes).digest('hex') !== exampleHash
+  const expected = name === 'example/tour.json' ? 'b744528d6c25308e4dc975aacc274e2db5600285328cdb2baad508b807565409' : name === 'example/project.json' ? exampleHash : null
+  const changed = expected && createHash('sha256').update(bytes).digest('hex') !== expected
   if (risk || changed) {
     console.error(name, changed ? '示例与公开版本不一致' : '可能包含个人资料或密钥')
     unsafe++

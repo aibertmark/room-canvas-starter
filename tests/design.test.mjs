@@ -163,3 +163,14 @@ test('校尺失败不丢失、缩小既有洞口',()=>{
   assert.equal(result.project.rooms[0].openings[0].width,3)
   assert.equal(p.rooms[0].openings[0].offset,.5)
 })
+
+test('进阶样板在异形厨房推导共墙门，保留窗台和楼层', async () => {
+  const { loadProject } = await import('../server.mjs')
+  const { project, source } = await loadProject({ example: 'tour' })
+  assert.equal(source, 'example')
+  const [, kitchen, study] = resolveWalls(project).rooms
+  assert.equal(kitchen.contour.length, 6)
+  assert.equal(kitchen.openings.find(o => o.kind === 'window').sill, .95)
+  assert.equal(kitchen.openings.find(o => o.kind === 'door').wall, 5)
+  assert.equal(study.level, 2)
+})

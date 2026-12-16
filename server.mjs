@@ -76,14 +76,15 @@ async function checkAsset(folder, name) {
 export async function loadProject({ root = here, example = false } = {}) {
   const source = !example && await hasLocal(root) ? 'private' : 'example'
   const folder = path.join(root, source)
-  const file = path.join(folder, 'project.json')
+  const filename = example === 'tour' ? 'tour.json' : 'project.json'
+  const file = path.join(folder, filename)
   let input
   try {
     await ordinary(folder, true)
     await ordinary(file, false, maxProjectBytes)
     input = JSON.parse(await readFile(file, 'utf8'))
   } catch {
-    throw Error('检查 ' + source + '/project.json 的 JSON 格式、大小和文件类型。')
+    throw Error('检查 ' + source + '/' + filename + ' 的 JSON 格式、大小和文件类型。')
   }
   const project = validateProject(input)
   const assets = collectProjectAssets(project)
@@ -779,7 +780,7 @@ export async function createViewer({ root = here, example = false } = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const example = process.argv.includes('--example')
+  const example = process.argv.includes('--tour') ? 'tour' : process.argv.includes('--example')
   try {
     if (process.argv.includes('--check')) {
       const { project, source } = await loadProject({ example })

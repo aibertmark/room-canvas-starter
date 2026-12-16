@@ -26,6 +26,7 @@
 !/cloud/Dockerfile.runpod
 !/example/
 !/example/project.json
+!/example/tour.json
 
 # Keep local inputs and generated outputs outside the index.
 /private/

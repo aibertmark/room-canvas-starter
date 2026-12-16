@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node server.mjs",
     "example": "node server.mjs --example",
+    "tour": "node server.mjs --tour",
     "check": "node server.mjs --check",
     "test": "node --test tests/*.test.mjs",
     "check:public": "node scripts/check-public.mjs"
