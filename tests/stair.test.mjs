@@ -39,16 +39,35 @@ test('构件不越出梯井，电梯筒逐层相接', () => {
       assert.equal(positions.length % 9, 0)
       assert.ok(positions.every(Number.isFinite))
       if (material !== 'wood') continue
+      // Handrails sit on the slab edge, half their width outside the opening.
       for (let i = 0; i < positions.length; i += 3) {
-        assert.ok(positions[i] >= rect.x0 - 1e-6 && positions[i] <= rect.x1 + 1e-6)
-        assert.ok(positions[i + 2] >= rect.z0 - 1e-6 && positions[i + 2] <= rect.z1 + 1e-6)
+        assert.ok(positions[i] >= rect.x0 - .03 && positions[i] <= rect.x1 + .03)
+        assert.ok(positions[i + 2] >= rect.z0 - .03 && positions[i + 2] <= rect.z1 + .03)
       }
     }
   }
   const span = g => { const ys = g.parts.find(p => p.material === 'glass').positions.filter((_, i) => i % 3 === 1); return [Math.min(...ys), Math.max(...ys)] }
   assert.ok(span(groups[0])[0] <= -3.2 + 1e-9)
   for (let i = 1; i < groups.length; i++) assert.ok(span(groups[i - 1])[1] >= core.floors[i].elev - 1e-9)
-  assert.ok(!groups.at(-1).parts.some(p => p.material === 'wood'))
+  // The top floor has guards but no steps.
+  assert.ok(!groups.at(-1).parts.some(p => p.material === 'wash'))
+})
+
+test('每级踏步都有藏光，靠墙段装扶手支架，临空段用护栏', () => {
+  const core = stairCore(house()), groups = stairParts(core)
+  for (const [i, flight] of core.flights.entries()) {
+    const led = groups[i].parts.find(p => p.material === 'led').positions, ys = led.filter((_, k) => k % 3 === 1)
+    for (let n = 1; n < flight.risers; n++) {
+      const top = flight.base + flight.riser * n
+      assert.ok(ys.some(y => y < top - .04 && y > top - .06), '第 ' + n + ' 级')
+    }
+    const wash = groups[i].parts.find(p => p.material === 'wash')
+    assert.equal(wash.positions.length / 3, wash.alphas.length)
+  }
+  // The well stands 10 cm from the west wall. North and south are open floor.
+  const { rect } = core, middle = (rect.z0 + rect.z1) / 2
+  assert.equal(core.walled(0, [rect.x0 - .3, middle]), true)
+  assert.equal(core.walled(0, [(rect.x0 + rect.x1) / 2, rect.z0 - .3]), false)
 })
 
 test('平面标注：中间层北上南下，镜像后互换，首末层只有单向', () => {

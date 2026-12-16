@@ -2,7 +2,9 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import {fits,cameraSet} from './design.js'
 import {visualModel,cabinetView} from './visual.js'
 import {cabinetReview} from './review.js'
-import {ambientPass,roomLighting} from './lighting.js'
+import {modelMaterials} from './models.js'
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
+import {ambientPass,roomLighting,washMesh} from './lighting.js'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -52,6 +54,36 @@ function buildProceduralItem(item, palette, wood, style) {
       pivot.add(mesh)
     }
     grp.userData.cabinet={groups,front,wood,progress:0,target:0}
+    return grp
+  }
+  if (item._model) {
+    // One mesh per material keeps a fully furnished house light.
+    const groups = new Map()
+    for (const part of item._model) {
+      const [w, h, d] = part.size
+      const geo = part.shape === 'box' ? (part.round > .004 ? new RoundedBoxGeometry(w, h, d, 2, part.round) : new THREE.BoxGeometry(w, h, d))
+        : part.shape === 'sphere' ? new THREE.SphereGeometry(.5, 20, 14) : new THREE.CylinderGeometry(.5, .5, 1, 28)
+      if (part.shape === 'sphere') geo.scale(w, h, d)
+      if (part.shape === 'cylinder') {
+        if (part.axis === 'x') geo.rotateZ(Math.PI / 2)
+        if (part.axis === 'z') geo.rotateX(Math.PI / 2)
+        geo.scale(w, h, d)
+      }
+      geo.translate(...part.center)
+      if (!groups.has(part.material)) groups.set(part.material, [])
+      groups.get(part.material).push(geo.index ? geo.toNonIndexed() : geo)
+    }
+    for (const [key, list] of groups) {
+      const [color, roughness, metalness] = modelMaterials[key] || modelMaterials.dark
+      const mat = key === 'wood' ? wood : new THREE.MeshStandardMaterial({ color, roughness, metalness,
+        ...(key === 'glow' ? { emissive: 0xffd9a0, emissiveIntensity: 1 } : {}), ...(key === 'glass' ? { transparent: true, opacity: .24, depthWrite: false } : {}) })
+      if (style && key === 'fabric') mat.color.set(style.fabric)
+      if (style && key === 'accent') mat.color.set(style.accent)
+      if (style && key === 'metal') mat.color.set(style.trim)
+      const mesh = new THREE.Mesh(mergeGeometries(list), mat)
+      mesh.userData.isGlass = key === 'glass'
+      grp.add(mesh)
+    }
     return grp
   }
   const box = (mat, w, h, d, x = 0, y = h / 2, z = 0) => {
@@ -220,6 +252,19 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   ceiling.position.y = h
   ceiling.visible = false
   if (!isOutdoor) root.add(ceiling)
+  const ceilingKit = new THREE.Group()
+  ceilingKit.visible = false
+  for (const { material, positions } of data._ceiling || []) {
+    if (material === 'wash') continue
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    geo.translate(-bounds.x, -elev, -bounds.z)
+    geo.computeVertexNormals()
+    const mat = material === 'led' ? new THREE.MeshBasicMaterial({ color: 0xffe2b4, side: THREE.DoubleSide }) : palette.trim.clone()
+    mat.side = THREE.DoubleSide
+    ceilingKit.add(new THREE.Mesh(geo, mat))
+  }
+  root.add(ceilingKit)
 
   const wallsGroup = new THREE.Group()
   root.add(wallsGroup)
@@ -416,6 +461,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       }
     }
     ceiling.visible = !isOutdoor && (forceFull || progress > 0.97)
+    ceilingKit.visible = ceiling.visible
   }
   function shade(grey) {
     greyMode = grey
@@ -597,7 +643,7 @@ export function createScene(host, project, {
     clay: plain(0xe4e7e8),
     frame: plain(0x3a342f, { roughness: 0.38, metalness: 0.45, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
     glass: new THREE.MeshStandardMaterial({
-      color: 0xd4e6ee, roughness: 0.08, metalness: 0.15, transparent: true, opacity: 0.26, depthWrite: false
+      color: 0xd4e6ee, roughness: 0.42, metalness: 0, transparent: true, opacity: 0.16, depthWrite: false
     }),
     glassGrey: new THREE.MeshStandardMaterial({
       color: 0xcbd5dc, roughness: 0.25, transparent: true, opacity: 0.22, depthWrite: false
@@ -747,7 +793,7 @@ export function createScene(host, project, {
   const stairMaterials = project._stair ? {
     wood: surfaces.create('wood'),
     plaster: new THREE.MeshStandardMaterial({ color: 0xf1ece4, roughness: 0.84, side: THREE.DoubleSide }),
-    metal: new THREE.MeshStandardMaterial({ color: 0xa28150, roughness: 0.28, metalness: 0.78, side: THREE.DoubleSide }),
+    metal: new THREE.MeshStandardMaterial({ color: 0xb98457, roughness: 0.32, metalness: 0.55, side: THREE.DoubleSide }),
     marble: new THREE.MeshStandardMaterial({ color: 0xece5d9, roughness: 0.24, metalness: 0.04, side: THREE.DoubleSide }),
     dark: new THREE.MeshStandardMaterial({ color: 0x242220, roughness: 0.34, metalness: 0.65, side: THREE.DoubleSide }),
     led: new THREE.MeshStandardMaterial({ color: 0xfff0d4, emissive: 0xffc67c, emissiveIntensity: 1.25, side: THREE.DoubleSide }),
@@ -760,7 +806,9 @@ export function createScene(host, project, {
     for (const { level, parts } of project._stair.groups) {
       const grp = new THREE.Group()
       const meshes = []
-      for (const { material, positions } of parts) {
+      for (const part of parts) {
+        const { material, positions } = part
+        if (material === 'wash') { grp.add(washMesh(part)); continue }
         const geo = new THREE.BufferGeometry()
         geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
         geo.setAttribute('uv', new THREE.Float32BufferAttribute(Array.from({ length: positions.length / 3 }, (_, i) => [positions[i * 3] / 2, positions[i * 3 + 2] / 2]).flat(), 2))
@@ -783,6 +831,7 @@ export function createScene(host, project, {
   scene.add(receiver)
 
   const sky = new THREE.HemisphereLight(0xfffcf8, 0xc7d2e1)
+  const skyTone = sky.color.clone()
   const sun = new THREE.DirectionalLight()
   sun.target.position.copy(center)
   sun.position.copy(center).addScaledVector(new THREE.Vector3(-0.56, 1, 0.42), extent)
@@ -1441,7 +1490,19 @@ export function createScene(host, project, {
     if (active) {
       lamp.position.copy(active.center)
       lamp.position.y = active.elev + active.data.height - 0.18
-      lamp.intensity = lerp(4.0, lerp(0.78, 2.35, warmFactor), light) * smoothstep(travel, 0.45, 1)
+      const inside = smoothstep(travel, 0.45, 1)
+      lamp.intensity = lerp(4.0, lerp(0.78, 2.35, warmFactor), light) * inside
+      if (active.data._ceiling?.length) {
+        // 藏光空间：压低均匀环境光，让边吊与踏步的光成为主角。补光放低，天花不留灯斑
+        lamp.position.y = active.elev + active.data.height * 0.5
+        lamp.intensity *= 0.42
+        sky.intensity *= lerp(1, 0.62, inside)
+        sun.intensity *= lerp(1, 0.78, inside)
+        if (envRT) scene.environmentIntensity *= lerp(1, 0.8, inside)
+        sky.color.copy(skyTone).lerp(lampColor, 0.34 * inside)
+      } else sky.color.copy(skyTone)
+    } else {
+      sky.color.copy(skyTone)
     }
   }
 

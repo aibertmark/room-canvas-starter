@@ -6,6 +6,8 @@ import { contourBounds, formatLevel, holesFit, pointInPolygon, polygonsOverlap, 
 
 const TAU = Math.PI * 2
 const railHeight = .95
+// Tread overhang, in radians around the shaft.
+const nosing = .045
 
 export function stairWellRect(project) {
   const w = project.render?.layout?.stairWell
@@ -62,7 +64,12 @@ export function stairCore(project) {
     const from = floors[i], rise = to.elev - from.elev, risers = Math.max(2, Math.ceil(rise / .185 - 1e-9))
     return { from: from.level, to: to.level, room: from.room, base: from.elev, rise, risers, riser: rise / risers, angles: treadAngles(risers - 1) }
   })
-  return { rect, center: [cx, cz], facing, upSide: sideOf(-dir), dir, edge, depth, half, local, rElev, rIn, floors, flights, at, reach, samples,
+  // A point just outside the well is walled when no room of this flight's storeys continues there.
+  const walled = (index, [x, z]) => [floors[index], floors[index + 1]].every(f => {
+    const room = project.rooms.find(r => r.id === f.room)
+    return !containsWell(room, rect) || !pointInPolygon(x, z, roomContour(room))
+  }) && containsWell(project.rooms.find(r => r.id === floors[index].room), rect)
+  return { walled, rect, center: [cx, cz], facing, upSide: sideOf(-dir), dir, edge, depth, half, local, rElev, rIn, floors, flights, at, reach, samples,
     style: { stair: layout.stairStyle || 'curved_smooth', elevator: layout.elevatorStyle || 'bronze-cylinder', rail: layout.railStyle || 'glass_bronze', tread: layout.stairTread || 'wood', led: layout.ledTreads !== false } }
 }
 
@@ -72,6 +79,8 @@ export function stairParts(core) {
   const metal = style.elevator === 'black-cylinder' ? 'dark' : 'metal'
   return floors.map((floor, index) => {
     const buckets = new Map()
+    const wash = { material: 'wash', positions: [], alphas: [] }
+    const glow = (points, alphas) => { for (const i of [0, 1, 2, 0, 2, 3]) { wash.positions.push(...points[i]); wash.alphas.push(alphas[i]) } }
     const quad = (material, a, b, c, d) => {
       if (!buckets.has(material)) buckets.set(material, [])
       buckets.get(material).push(...a, ...b, ...c, ...a, ...c, ...d)
@@ -111,9 +120,15 @@ export function stairParts(core) {
         quad(metal, [x, y + height, z], [p[0][0], y + height, p[0][1]], [p[1][0], y + height, p[1][1]], [x, y + height, z])
       }
     }
+    // Handrail with its light tucked underneath.
+    const rail = points => {
+      ribbon('wood', points, .058, railHeight - .042, railHeight)
+      ribbon(metal, points, .034, railHeight - .06, railHeight - .042)
+      if (style.led) ribbon('led', points, .01, railHeight - .063, railHeight - .06)
+    }
     const guard = points => {
       if (style.rail === 'solid_plaster') return ribbon('plaster', points, .08, 0, railHeight)
-      ribbon(metal, points, .045, railHeight - .04, railHeight)
+      rail(points)
       if (style.rail === 'glass_bronze') ribbon('glass', points, .012, .02, railHeight - .05)
       else for (let i = 1; i < points.length; i++) {
         const [a, b] = [points[i - 1], points[i]], n = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[2] - a[2]) / .13))
@@ -129,20 +144,49 @@ export function stairParts(core) {
       for (let i = 0; i < angles.length - 1; i++) {
         const list = samples(angles[i], angles[i + 1]), top = base + riser * (i + 1), slope = line(i)
         sector(style.tread, list, () => rIn, reach, () => top, () => top - .045)
-        if (style.stair !== 'floating_cantilever') sector('plaster', list, () => rIn, reach, () => top - .046, s => Math.max(base - .13, Math.min(top - .06, slope(s) - .15)))
-        if (style.led) sector('led', [angles[i] + .004, angles[i] + .022], () => rIn + .05, s => reach(s) - .05, () => top - .047, () => top - .058)
+        // The tread overhangs its riser. A lip at the nosing hides the strip, only the riser lights up.
+        const face = angles[i] + nosing, end = Math.min(angles[i + 1] + nosing, angles.at(-1))
+        if (style.stair !== 'floating_cantilever') sector('plaster', samples(face, end), () => rIn, reach, () => top - .046, s => Math.max(base - .13, Math.min(top - .06, slope(s) - .15)))
+        if (style.led) {
+          sector(style.tread, [angles[i], angles[i] + .008], () => rIn, reach, () => top - .045, () => top - .064)
+          sector('led', [angles[i] + .014, angles[i] + .028], () => rIn + .04, s => reach(s) - .04, () => top - .046, () => top - .053)
+          const s = face - .003, [ax, az] = at(s, rIn + .03), [bx, bz] = at(s, reach(s) - .03), low = top - riser + .004
+          glow([[ax, top - .05, az], [bx, top - .05, bz], [bx, low, bz], [ax, low, az]], [.95, .95, .12, .12])
+          const front = Math.max(angles[0], face - .17), [cx1, cz1] = at(front, rIn + .03), [dx1, dz1] = at(front, reach(front) - .03)
+          if (i) glow([[ax, low, az], [bx, low, bz], [dx1, low, dz1], [cx1, low, cz1]], [.5, .5, 0, 0])
+        }
       }
       // Handrail follows the nosing line just inside the well edge.
-      const path = []
+      const runs = []
       for (let i = 0; i < angles.length - 1; i++) for (const s of samples(angles[i], angles[i + 1])) {
         const y = line(i)(s), r = reach(s), u = r * Math.cos(s), v = -dir * r * Math.sin(s)
         if (u > edge - .02) continue
-        const [x, z] = local(Math.max(edge - depth + .05, Math.min(edge - .05, u)), Math.max(.05 - half, Math.min(half - .05, v)))
-        path.push([x, y, z])
+        const lu = Math.max(edge - depth + .08, Math.min(edge - .05, u)), lv = Math.max(.08 - half, Math.min(half - .08, v))
+        // Which side of the well this point runs along, and whether a wall stands there.
+        const back = Math.abs(lu - (edge - depth + .08)) < 1e-6, normal = back ? [-1, 0] : [0, Math.sign(lv)]
+        const wall = core.walled(index, local(lu + normal[0] * .3, lv + normal[1] * .3))
+        const [x, z] = local(lu, lv)
+        if (runs.at(-1)?.wall !== wall) runs.push({ wall, points: runs.length ? [runs.at(-1).points.at(-1)] : [], sides: [] })
+        const run = runs.at(-1)
+        run.points.push([x, y, z])
+        run.sides.push([x, y, z, ...local(lu + normal[0] * .075, lv + normal[1] * .075)])
       }
-      // The lowest flight stands free in the room. Upper flights sit between walls and floor guards.
-      if (!index) guard(path)
-      else ribbon(metal, path, .04, railHeight - .04, railHeight)
+      // A wall carries a bracketed handrail. Anywhere else the open side needs a full guard.
+      for (const { wall, points, sides } of runs) {
+        if (points.length < 2) continue
+        if (!wall) { guard(points); continue }
+        rail(points)
+        let walked = .3
+        for (let i = 0; i < sides.length; i++) {
+          const [x, y, z, wx, wz] = sides[i]
+          if (i) walked += Math.hypot(x - sides[i - 1][0], z - sides[i - 1][2])
+          if (walked >= .55) { ribbon(metal, [[x, y, z], [wx, y, wz]], .016, railHeight - .085, railHeight - .06); walked = 0 }
+          if (i && style.led) {
+            const [, py, , px, pz] = sides[i - 1], h = railHeight - .07
+            glow([[px, py + h, pz], [wx, y + h, wz], [wx, y + h - .42, wz], [px, py + h - .42, pz]], [.6, .6, 0, 0])
+          }
+        }
+      }
     }
     if (index) {
       const on = (u, v) => { const [x, z] = local(u, v); return [x, floor.elev, z] }
@@ -172,7 +216,7 @@ export function stairParts(core) {
         sector(metal, disc, () => 0, () => rElev - .05, () => y0 + 2.42, () => y0 + 2.37)
       }
     }
-    return { level: floor.level, room: floor.room, parts: [...buckets].map(([material, positions]) => ({ material, positions })) }
+    return { level: floor.level, room: floor.room, parts: [...[...buckets].map(([material, positions]) => ({ material, positions })), ...(wash.positions.length ? [wash] : [])] }
   })
 }
 

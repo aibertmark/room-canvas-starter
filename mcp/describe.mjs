@@ -111,7 +111,7 @@ export function describeRoom(project, key) {
       neighbors: edges.filter(e => e.w.index === w.index).map(e => ({ room: e.other.id, wall: e.v.index, from: round(e.lo), to: round(e.hi) })),
       openings: room.openings.filter(o => o.wall === w.index).map(describeOpening)
     })),
-    finishes: room.finishes, stylePreset: room.stylePreset || null, voids: room.voids || [], drawing: room.drawing || null,
+    finishes: room.finishes, ceiling: room.ceiling || null, stylePreset: room.stylePreset || null, voids: room.voids || [], drawing: room.drawing || null,
     furnitureMode: room.customFurnished || room.kind === 'empty' ? 'independent' : 'defaults',
     furniture: furnishings(project, room).map(describeItem),
     routes: project.routes.filter(r => r.room === room.id).map(({ id, name, kind, status, detail, points }) => ({ id, name, kind, status: status || 'design', detail, points })),

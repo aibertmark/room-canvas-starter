@@ -55,10 +55,22 @@ function windowBeam(l) {
   return mesh
 }
 
+/** 灯带洗亮表面的渐变。顶点透明度由几何模块给出。 */
+export function washMesh({positions,alphas}) {
+  const geo=new T.BufferGeometry()
+  geo.setAttribute('position',new T.Float32BufferAttribute(positions,3))
+  geo.setAttribute('color',new T.Float32BufferAttribute(alphas.flatMap(a=>[1,1,1,a]),4))
+  const mesh=new T.Mesh(geo,new T.MeshBasicMaterial({color:0xffe2b4,vertexColors:true,transparent:true,opacity:.5,depthWrite:false,blending:T.AdditiveBlending,side:T.DoubleSide,toneMapped:false}))
+  mesh.userData.noSSAO=true
+  mesh.userData.isGlass=true
+  mesh.raycast=()=>{}
+  return mesh
+}
+
 export function roomLighting(room) {
   const rig=new T.Group()
   room.root.add(rig)
-  const fixtures=[],beams=[]
+  const fixtures=[],beams=[],washes=[]
   const glow=new T.MeshBasicMaterial({color:0xffebc3,toneMapped:false})
   let baked=false
   for(const l of room.data._lights) {
@@ -69,14 +81,24 @@ export function roomLighting(room) {
       continue
     }
     const strip=l.kind==='cove'
+    // 悬浮边吊下只保留光，不画灯具
+    const hidden=Boolean(room.data._ceiling?.length)
     const lamp=new T.Mesh(strip?new T.BoxGeometry(l.length,.018,.035):new T.CylinderGeometry(.06,.06,.016,20),glow)
     lamp.position.fromArray(l.at)
-    rig.add(lamp)
+    if(!hidden) rig.add(lamp)
     const light=new T.PointLight(0xffebcf,0,Math.max(3,room.data.height*1.45),2)
     light.position.copy(lamp.position)
-    light.position.y-=.07
+    // 藏光房间的光源降到边吊以下，避免在天花上留下灯斑
+    light.position.y-=hidden?.75:.07
     fixtures.push(light)
     rig.add(light)
+  }
+  // 藏光在天花上的渐变光晕
+  for(const part of room.data._ceiling||[]) if(part.material==='wash') {
+    const mesh=washMesh(part)
+    mesh.position.set(-room.bounds.x,-room.elev,-room.bounds.z)
+    washes.push(mesh)
+    rig.add(mesh)
   }
   rig.visible=false
   return (enabled,color,daylight)=>{
@@ -85,6 +107,10 @@ export function roomLighting(room) {
     if(baked) room.materials.floor.lightMapIntensity=enabled?1.15-daylight*.75:0
     if(!enabled) return
     glow.color.setHex(color)
+    for(const mesh of washes) {
+      mesh.material.color.setHex(color)
+      mesh.material.opacity=.85-daylight*.25
+    }
     for(const light of fixtures) {
       light.color.setHex(color)
       light.intensity=1.4-daylight*.85

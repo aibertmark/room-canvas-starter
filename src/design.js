@@ -1,5 +1,6 @@
 import { wallPieces,slabHoles,partitionLength, largestInscribedRect, roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
 import { decomposeDefaultFurniture } from './furnish.js'
+import { isFlat } from './models.js'
 import { stairCore, containsWell } from './stair.js'
 
 export function furnishings(project, room) {
@@ -141,7 +142,11 @@ export function inspectDesign(project, clearance=.8) {
   }).filter(x=>x.poly.length)
   for (const room of model.rooms) {
     const warn = text => issues.push({ room:room.id,text })
-    const items=furnishings(project,room)
+    const items=furnishings(project,room).filter(it=>{
+      if (!isFlat(it)) return true
+      if (!fits(room,it)) warn(it.name+' 超出房间边界')
+      return false
+    })
     const boxes=items.map(it=>footprint(room,it))
     const walls=roomWalls(room)
     // Upper floors report the slab opening through fits(). The lowest floor has steps but no opening.
@@ -238,7 +243,8 @@ export function optimizePlacement(room, items, clearance=.8, priority = () => 0)
     if (sweep?.length) blocked.push(sweep)
   }
   const area = it => (it.size?.[0] || .9)*(it.size?.[2] || .9)*(it.scale?.[0] || 1)*(it.scale?.[2] || 1)
-  for (const item of [...items].sort((a,b)=>priority(b)-priority(a)||area(b)-area(a))) {
+  placed.push(...items.filter(isFlat))
+  for (const item of items.filter(it=>!isFlat(it)).sort((a,b)=>priority(b)-priority(a)||area(b)-area(a))) {
     const [x,y,z]=item.position
     const candidates=[[x,z]]
     const step=Math.max(.08,Math.max(b.width,b.depth)/52)

@@ -240,10 +240,16 @@ export function validateProject(value,{repair=false}={}) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource', 'housing','voids','services','stylePreset']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource', 'housing','voids','services','stylePreset','ceiling']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
+    if(room.ceiling!==undefined) {
+      fields(room.ceiling,at+'.ceiling',['type'],['width','drop'])
+      choice(room.ceiling.type,at+'.ceiling.type',['floating'])
+      if(room.ceiling.width!==undefined) range(room.ceiling.width,at+'.ceiling.width',.15,1.5)
+      if(room.ceiling.drop!==undefined) range(room.ceiling.drop,at+'.ceiling.drop',.12,.8)
+    }
     if(room.stylePreset!==undefined) choice(room.stylePreset,at+'.stylePreset',['theme_italian','theme_minimal','theme_wabi','theme_french'])
     if (room.geometryLocked !== undefined && typeof room.geometryLocked !== 'boolean') fail(at+'.geometryLocked', '须为布尔值')
     if (room.housing !== undefined) {

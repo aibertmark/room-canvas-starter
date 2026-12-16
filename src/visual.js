@@ -1,4 +1,6 @@
 import {sceneModel} from './design.js'
+import {ceilingParts} from './ceiling.js'
+import {itemModel} from './models.js'
 import {stairCore,stairParts,containsWell} from './stair.js'
 import {nodeSchedule} from './review.js'
 import {fabrication} from './detail.js'
@@ -89,7 +91,8 @@ export function visualModel(p) {
     // The flight passes through the ceiling of every room it leaves.
     for(const r of model.rooms) if(leaving.has(roomLevel(r)) && containsWell(r,core.rect)) r._ceilingHoles=[{x:x0,z:z0,width:x1-x0,depth:z1-z0}]
   }
-  model.items=model.items.map(it=>it.cabinet?{...it,_parts:cabinetParts(it)}:it)
+  for(const r of model.rooms) if(r.ceiling) r._ceiling=ceilingParts(r,(p.wallThicknessMm||180)/2000)
+  model.items=model.items.map(it=>it.cabinet?{...it,_parts:cabinetParts(it)}:{...it,_model:itemModel(it)})
   return model
 }
 

@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from '../src/blender.js'
 import { generateBoqCsv, generateCadDxf, generateCadSvg, sheetTitles } from '../src/cad.js'
 import { calibrateProjectDimensions } from '../src/calibrate.js'
-import { cameraSet, estimate, optimizePlacement, resolveWalls, routeInside } from '../src/design.js'
+import { cameraSet, estimate, inspectDesign, optimizePlacement, resolveWalls, routeInside } from '../src/design.js'
 import { accessibleRoute, buildingReport, fabrication, holePattern, linkFields, linkIssues, linkKeys, machiningFields, signature } from '../src/detail.js'
 import { planFurnitureWithAI } from '../src/furniture-ai.js'
 import { decomposeDefaultFurniture, furniturePresets } from '../src/furnish.js'
@@ -13,6 +13,7 @@ import { arcPoint, formatLevel, roomBounds, roomContour, roomElevation, roomLeve
 import { planMepWithAI } from '../src/mep-ai.js'
 import { buildBreakerSchedule } from '../src/mep.js'
 import { cabinetDefaults, cabinetReview, checks, circulation, defaults as reviewDefaults, nodeSchedule } from '../src/review.js'
+import { ceilingDefaults } from '../src/ceiling.js'
 import { placeStair, removeStair, stairCore, stairOptions, suggestStair } from '../src/stair.js'
 import { alignShared, arrange, auditProject, moveRoom, serviceReport } from '../src/studio.js'
 import { styleMaterials, styleThemes } from '../src/visual.js'
@@ -525,6 +526,7 @@ export function createTools(store) {
       color: z.string().regex(/^#[0-9a-fA-F]{6}$/).describe('颜色 #rrggbb').optional(), pattern: choice(['oak', 'stone', 'plain', 'marble', 'travertine', 'walnut'], '纹理').optional(),
       texture: text(120, 'private/assets 内已有的图片文件名').optional(), roughness: number(0, 1, '粗糙度').optional(), metalness: number(0, 1, '金属度').optional(), bumpScale: number(0, .2, '凹凸').optional(),
       tileMeters: number(.05, 20, '纹理重复周期，米').optional(), grainAngle: number(-360, 360, '纹理方向，度').optional(),
+      ceiling: choice(['floating', 'flat'], '悬浮边吊（藏光，见光不见灯）或平顶').optional(), edgeWidth: number(.15, 1.5, '边吊宽，米，默认 ' + ceilingDefaults.width).optional(), drop: number(.12, .8, '下挂高度，米，默认 ' + ceilingDefaults.drop).optional(),
       lighting: choice(['day', 'night'], '昼夜').optional(), kelvin: int(2000, 6500, '色温 K').optional(), to: choice(['A', 'B'], '目标方案').optional(),
       target: choice(['material', 'item', 'wall'], '计价对象类型').optional(), id: text(48, '计价对象 ID').optional(), unitPrice: number(0, 1e9, '人民币单价').optional(), spec: text(100, '品牌、型号或规格').optional(),
       clear: clear(['pattern', 'texture', 'roughness', 'metalness', 'bumpScale', 'tileMeters', 'grainAngle', 'unitPrice', 'spec']).optional(), ...common
@@ -567,6 +569,14 @@ export function createTools(store) {
           return { lighting: p.lighting, kelvin }
         })
       } },
+      set_ceiling: { about: '设置吊顶。悬浮边吊把灯带藏在翻边内，不显示灯具。庭院与露台不受影响。', need: ['ceiling'], may: ['rooms', 'edgeWidth', 'drop'], run: args => edit(args, p => {
+        const rooms = pickRooms(p, args.rooms).filter(r => !['courtyard', 'terrace'].includes(r.kind))
+        for (const r of rooms) {
+          if (args.ceiling === 'flat') delete r.ceiling
+          else r.ceiling = { ...ceilingDefaults, ...r.ceiling, ...(args.edgeWidth ? { width: args.edgeWidth } : {}), ...(args.drop ? { drop: args.drop } : {}) }
+        }
+        return { rooms: rooms.map(r => r.id), clearHeights: Object.fromEntries(rooms.map(r => [r.id, round(r.height - (r.ceiling?.drop || 0), 2)])) }
+      }) },
       set_price: { about: '录入材质、独立家具或独立墙的单价与规格。', need: ['target', 'id'], may: ['unitPrice', 'spec', 'clear'], run: args => edit(args, p => {
         const key = ({ material: 'materials', item: 'items', wall: 'walls' })[args.target]
         const row = args.target === 'item' ? itemOf(p, args.id) : find(p[key], args.id, '计价对象')
@@ -608,6 +618,8 @@ export function createTools(store) {
       asset: text(120, 'private/assets 内已有的 GLB/GLTF 文件名').optional(), unitPrice: number(0, 1e9, '单件价格').optional(), spec: text(100, '规格').optional(), clear: clear(['asset', 'unitPrice', 'spec']).optional(),
       clearance: number(0, 3, '门前预留，米，默认 0.8').optional(), brief: text(1000, '布局需求，如“床靠东墙，增加书桌”').optional(), replaceExisting: flag('允许替换该房间已有独立家具').optional(),
       allowCloudAI: flag('允许把房间尺寸与需求发给已配置的云端模型，默认 false，仅用本地规则。须先征得用户同意').optional(),
+      layout: z.array(z.strictObject({ preset: choice(furniturePresets.map(f => f.key), '款式').optional(), id: text(48, '家具 ID').optional(), name: text(80, '名称，决定造型').optional(),
+        position: triple('[x, y, z]，米'), rotationDeg: number(-360, 360, '水平转角，度').optional(), size: triple('宽、高、深，米').optional() })).min(1).max(80).describe('整间家具清单').optional(),
       cabinet: cabinetShape.optional(), shop: shopShape.optional(), pattern: patternShape.optional(), ...common
     },
     actions: {
@@ -638,6 +650,22 @@ export function createTools(store) {
         const ids = args.items.map(id => itemOf(p, id).id)
         p.items = p.items.filter(i => !ids.includes(i.id))
         return { deleted: ids }
+      }) },
+      furnish_room: { about: '按清单一次摆好整间，替换该房间全部独立家具。每项需 preset，或 name 与 size。有碰撞、挡门或越界时整体拒绝并列出问题。', need: ['room', 'layout'], may: ['replaceExisting'], run: args => edit(args, p => {
+        const room = findRoom(p, args.room), existing = (p.items || []).filter(i => i.room === room.id)
+        if (existing.length && !args.replaceExisting) throw Error('该房间已有 ' + existing.length + ' 件独立家具。确认替换请设 replaceExisting=true。')
+        p.items = (p.items || []).filter(i => i.room !== room.id)
+        const added = args.layout.map((row, i) => {
+          const preset = furniturePresets.find(f => f.key === row.preset)
+          if (!preset) requireAll(row, ['name', 'size'], '第 ' + (i + 1) + ' 项')
+          const item = itemArgs({ id: idFor(p.items, row.id, 'item'), name: preset?.name, room: room.id, position: row.position, rotation: [0, 0, 0], scale: [1, 1, 1], size: preset && [...preset.size], source: 'procedural' }, row)
+          p.items.push(item)
+          return item
+        })
+        room.customFurnished = true
+        const clashes = inspectDesign(p).filter(i => i.room === room.id && added.some(a => i.text.includes(a.name)))
+        if (clashes.length) throw Error('布局有冲突，未写入：' + [...new Set(clashes.map(i => i.text))].slice(0, 20).join('；'))
+        return { replaced: existing.length, items: added.map(i => ({ id: i.id, name: i.name })) }
       }) },
       unpack_defaults: { about: '把默认软装拆为独立家具。', need: ['room'], run: args => edit(args, p => {
         const room = findRoom(p, args.room)

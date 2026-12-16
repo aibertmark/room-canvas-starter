@@ -1,5 +1,6 @@
 import { wallPieces,slabHoles,contourBounds, contourWalls, roomContour, roomWalls, roomLevel, roomElevation, roomCentroid,
   openingSill, pointInPolygon, polygonsOverlap, EPS } from './geometry.js'
+import { isFlat } from './models.js'
 import { resolveWalls, sharedEdges, footprint, furnishings, doorSweep } from './design.js'
 
 export const defaults = { width:800, height:2000, sill:0 }
@@ -60,7 +61,7 @@ export function circulation(project,from,to,rules=project.review || defaults,ope
       if (!r.openWalls?.includes(w.index)) solids.push(...solidParts(w,r.openings.filter(o=>o.wall===w.index),rules,0,half))
     }
     for (const it of furnishings(model,r)) {
-      if (top(it)<=0 || it.position[1]*1000>=rules.height) continue
+      if (isFlat(it) || top(it)<=0 || it.position[1]*1000>=rules.height) continue
       solids.push(footprint(r,it))
       if (opened && it.cabinet) solids.push(...sweep(r,it,1))
     }
@@ -193,7 +194,7 @@ export function cabinetReview(model,room,item,progress=1) {
       if (poly.length && openingSill(o)<top(item) && openingSill(o)+o.height>item.position[1]) swings.push(poly)
     }
     for (const it of furnishings(model,r)) {
-      if ((!it.preview && it.id===item.id) || !spans(item,it)) continue
+      if (isFlat(it) || (!it.preview && it.id===item.id) || !spans(item,it)) continue
       const box=footprint(r,it)
       blocks.push(box)
       if (polys.some(p=>polygonsOverlap(p,box))) issues.add('开启碰到 '+it.name)

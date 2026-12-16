@@ -9,6 +9,7 @@ import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrat
 import { createEditor } from './editor.js'
 import { decomposeDefaultFurniture, furniturePresets } from './furnish.js'
 import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { ceilingDefaults } from './ceiling.js'
 import { stairCore, stairOptions, suggestStair, withStair, removeStair } from './stair.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 import { drawPlan } from './plan.js'
@@ -1409,6 +1410,22 @@ function start({ project: initial, source, readOnly, revision }) {
       }))
     }
 
+    const ceilingRow = el('div', '', 'preset-grid')
+    const indoor = selected.filter(r => !['courtyard', 'terrace'].includes(r.kind))
+    for (const [type, label] of [['floating', '悬浮边吊 · 见光不见灯'], ['flat', '平顶']]) {
+      const b = button(label, () => {
+        project.version = 2
+        for (const r of indoor) {
+          if (type === 'floating') r.ceiling = { ...ceilingDefaults, ...r.ceiling }
+          else delete r.ceiling
+        }
+        notify(`已将「${scopeLabel}」改为${label}。`)
+        rebuildSceneNow()
+      })
+      pressed(b, indoor.length > 0 && indoor.every(r => (r.ceiling ? 'floating' : 'flat') === type))
+      ceilingRow.append(b)
+    }
+
     const tabs = el('div', '', 'tabs categories')
     for (const [id, label] of Object.entries(surfaces)) {
       const b = button(label, () => { surface = id; if (id !== 'wall') accentWallIdx = ''; render() })
@@ -1643,7 +1660,7 @@ function start({ project: initial, source, readOnly, revision }) {
       }
     }, 'primary')
     panel.append(button(ao?'环境光遮蔽 SSAO · 开':'环境光遮蔽 SSAO · 关',()=>{ao=!ao;render()},'full'))
-    panel.append(target, themeRow,el('small','套用 PBR 表面、程序化家具与全局色温。保留独立墙材和外部模型。'), tabs, ...(wallSelWrap ? [wallSelWrap] : []), grid, optics, phMatBox, customBox,
+    panel.append(target, themeRow, el('small', '吊顶'), ceilingRow, el('small','套用 PBR 表面、程序化家具与全局色温。保留独立墙材和外部模型。'), tabs, ...(wallSelWrap ? [wallSelWrap] : []), grid, optics, phMatBox, customBox,
       button('恢复所选范围的' + surfaces[surface], () => {
         for (const r of selected) plans[scheme][r.id][surface] = base[r.id][surface]
         render()
@@ -3451,6 +3468,22 @@ function start({ project: initial, source, readOnly, revision }) {
   document.body.dataset.source = source
   notify('')
   checkLocalDraftOnBoot()
+  // 直达链接，例如 #level=1&room=hall&mode=plan。只接受当前项目中存在的楼层与房间
+  function openLink() {
+    const link = new URLSearchParams(location.hash.slice(1))
+    const lv = Number(link.get('level')), target = getRoom(link.get('room'))
+    if (['plan', 'model', 'real'].includes(link.get('mode'))) mode = link.get('mode')
+    if (link.has('level') && distinctLevels().includes(lv)) {
+      level = lv
+      room = null
+    }
+    if (target) {
+      room = target.id
+      level = roomLevel(target)
+    }
+  }
+  openLink()
+  window.addEventListener('hashchange', () => { openLink(); render() })
   render()
   watchExternal()
 }

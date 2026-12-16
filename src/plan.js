@@ -1,4 +1,5 @@
 import { stairCore, stairPlan } from './stair.js'
+import { isFlat } from './models.js'
 import { furnishings, fits } from './design.js'
 import { formatLevel,partitionLength,slabHoles,wallPieces,contourBounds,roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 
@@ -326,7 +327,7 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
   const roomMap = new Map(rooms.map(r => [r.id, { room: r, bounds: roomBounds(r) }]))
   const interactive = Boolean(furnitureView?.interactive)
   layer.setAttribute('pointer-events', interactive ? 'auto' : 'none')
-  const visible = items.filter(it => roomMap.has(it.room))
+  const visible = items.filter(it => roomMap.has(it.room)).sort((a, b) => isFlat(b) - isFlat(a))
   if (!visible.length) return
 
   const round2 = v => Number(v.toFixed(2))

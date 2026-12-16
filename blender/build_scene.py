@@ -376,6 +376,11 @@ def build_materials(project: dict, assets_dir: str):
         walnut_accent.use_nodes = True
     build_procedural_pbr(walnut_accent, "#4b382b", "wood", "walnut")
 
+    travertine_accent = bpy.data.materials.new("RC_Lux_Travertine")
+    if bpy.app.version < (5, 0, 0) and hasattr(travertine_accent, "use_nodes"):
+        travertine_accent.use_nodes = True
+    build_procedural_pbr(travertine_accent, "#d9cab4", "wall", "travertine")
+
     palette = {
         "trim": simple_mat("RC_Trim", "#f2ece3", roughness=0.58),
         "slab": simple_mat("RC_Slab", "#9e968c", roughness=0.82),
@@ -392,6 +397,18 @@ def build_materials(project: dict, assets_dir: str):
         "marble": marble_accent,
         "walnut": walnut_accent,
         "foliage": simple_mat("RC_OliveLeaf", "#53684a", roughness=0.72),
+        "model_linen": simple_mat("RC_Linen", "#f4efe7", roughness=0.92, sheen=0.4),
+        "model_travertine": travertine_accent,
+        "model_plaster": simple_mat("RC_StepPlaster", "#f1ece4", roughness=0.8),
+        "model_foliage": simple_mat("RC_GardenLeaf", "#5d7347", roughness=0.8),
+        "model_maple": simple_mat("RC_Maple", "#a4552f", roughness=0.8),
+        "model_moss": simple_mat("RC_Moss", "#6f7f48", roughness=0.98, sheen=0.4),
+        "model_stone": simple_mat("RC_Stone", "#8d867b", roughness=0.9),
+        "model_gravel": simple_mat("RC_Gravel", "#d8d0c2", roughness=0.98),
+        "model_steel": simple_mat("RC_Steel", "#b9b4ac", roughness=0.3, metallic=0.85),
+        "model_white": simple_mat("RC_Ceramic", "#f8f6f1", roughness=0.12, coat=0.5),
+        "model_mirror": simple_mat("RC_Mirror", "#e8eceb", roughness=0.02, metallic=1.0),
+        "model_screen": simple_mat("RC_Screen", "#0d0f12", roughness=0.12),
         "cove_led": emissive_mat("RC_CoveLED", (1.0, 0.78, 0.52, 1.0), 6.5),
     }
     return mats, palette
@@ -556,15 +573,21 @@ def build_stair_core(core, mats, palette, project, collection):
     if not core:
         return
     hall = next((r for r in project["rooms"] if r.get("kind") == "open_hall"), project["rooms"][0])
+    stair_wood = mats.get(hall["finishes"].get("wood")) or palette["walnut"]
+    build_mesh_parts([(f"RC_Stair_{g['level']}", part) for g in core["groups"] for part in g["parts"]], stair_wood, palette, collection)
+
+
+def build_mesh_parts(named_parts, wood, palette, collection):
+    """把 JS 端给出的三角面转为网格。wash 只用于实时预览，离线渲染由灯带真实照明。"""
     materials = {
-        "wood": mats.get(hall["finishes"].get("wood")) or palette["walnut"], "plaster": palette["trim"], "marble": palette["marble"], "metal": palette["brass"],
+        "wood": wood, "plaster": palette["trim"], "marble": palette["marble"], "metal": palette["brass"],
         "dark": palette["frame"], "glass": palette["glass"], "led": palette["cove_led"],
     }
-    for group in core["groups"]:
-        for part in group["parts"]:
+    for prefix, part in named_parts:
+        if part["material"] != "wash":
             values = part["positions"]
             verts = [rc_to_bl(*values[i:i + 3]) for i in range(0, len(values), 3)]
-            mesh = bpy.data.meshes.new(f"RC_Stair_{group['level']}_{part['material']}")
+            mesh = bpy.data.meshes.new(f"{prefix}_{part['material']}")
             mesh.from_pydata(verts, [], [(i, i + 1, i + 2) for i in range(0, len(verts), 3)])
             bm = bmesh.new()
             bm.from_mesh(mesh)
@@ -634,8 +657,9 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
 
         # 室内顶棚 3000K 暗藏式悬浮灯带（意式轻奢标志性氛围光）
         if not is_outdoor and length > 0.6:
-            put_segment(f"RC_CoveLED_{rid}_{wall['index']}", palette["cove_led"], 0.12, length - 0.12, h - 0.055, h - 0.035, 0.025, t + 0.05, col_level)
-            put_segment(f"RC_CoveLip_{rid}_{wall['index']}", palette["trim"], 0.06, length - 0.06, h - 0.09, h - 0.055, 0.08, t + 0.04, col_level)
+            if not room.get("_ceiling"):
+                put_segment(f"RC_CoveLED_{rid}_{wall['index']}", palette["cove_led"], 0.12, length - 0.12, h - 0.055, h - 0.035, 0.025, t + 0.05, col_level)
+                put_segment(f"RC_CoveLip_{rid}_{wall['index']}", palette["trim"], 0.06, length - 0.06, h - 0.09, h - 0.055, 0.08, t + 0.04, col_level)
 
         widx = wall["index"]
         wf_id = (room.get("wallFinishes") or {}).get(str(widx))
@@ -1124,6 +1148,26 @@ def build_procedural_item_bl(item, world_loc, euler, scale, wood_mat, palette, c
         return
 
     # 注：Three.js 局部 (x, y, z) 映射到 Blender 局部 (x, -z, y)
+    if item.get("_model"):
+        shared = {"wood": wood_mat, "fabric": palette["boucle"], "accent": palette["leather"], "rug": palette["rug"], "marble": palette["marble"],
+                  "metal": palette["brass"], "dark": palette["frame"], "glass": palette["glass"], "glow": palette["cove_led"], "taupe": palette["taupe"]}
+        for part in item["_model"]:
+            w, h, d = part["size"]
+            x, y, z = part["center"]
+            mat = shared.get(part["material"]) or palette[f"model_{part['material']}"]
+            if part["shape"] == "box":
+                pbox(x, -z, y, w, d, h, mat, bevel=part["round"], smooth=part["round"] > 0.03)
+            elif part["shape"] == "sphere":
+                psph(x, -z, y, 0.5, mat, (w, d, h))
+            else:
+                axis = part["axis"]
+                length = w if axis == "x" else d if axis == "z" else h
+                obj = pcyl(x, -z, y, (d if axis == "x" else w) * 0.5, length, mat)
+                if axis == "x":
+                    obj.rotation_euler = Euler((0.0, math.pi * 0.5, 0.0), "XYZ")
+                elif axis == "z":
+                    obj.rotation_euler = Euler((math.pi * 0.5, 0.0, 0.0), "XYZ")
+        return anchor
     if any(k in label for k in ("nightstand", "床头柜")):
         pbox(0, 0, (sh - 0.14) * 0.5 + 0.10, sw, sd, max(0.1, sh - 0.14), wood_mat, bevel=0.01)
         pbox(0, 0, sh - 0.02, sw * 1.02, sd * 1.02, 0.035, palette["marble"], bevel=0.008)
@@ -1518,6 +1562,8 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
 
     imported_items, slot_items, furnished_rooms = build_items(project, assets_dir, mats, palette, col_furniture)
     build_stair_core(project.get("_stair"), mats, palette, project, col_furniture)
+    for room in project.get("rooms", []):
+        build_mesh_parts([(f"RC_FloatingCeiling_{room['id']}", part) for part in room.get("_ceiling") or []], palette["walnut"], palette, col_furniture)
     setup_world_and_lights(project, col_lights, assets_dir)
     cam_count = setup_cameras(project, col_cameras)
     configure_render(project)
