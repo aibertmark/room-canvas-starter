@@ -346,7 +346,7 @@ const models = [
     b.box('marble', w, .05, d, 0, h - .05, 0, .008)
     bottles(b, w * .3, h, -d * .2, 4)
   }],
-  [/酒柜|水吧/, (b, w, h, d) => {
+  [/酒柜|水吧/, (b, w, h, d, label) => {
     base(b, w, .9, d, Math.max(2, Math.round(w / .55)))
     const deep = Math.min(.34, d), z = -d / 2 + deep / 2, rise = h - 1.3
     b.box('travertine', w, .4, .02, 0, .9, -d / 2 + .01, .002)
@@ -359,6 +359,12 @@ const models = [
       if (i < rows) { b.box('glow', w - .1, .01, .014, 0, y + .026, -d / 2 + .03, .001); bottles(b, w - .2, y + .025, z, Math.round(w / .17)) }
     }
     b.box('steel', .28, .34, .32, -w / 2 + .3, .9, .04, .03)
+    if (/水吧/.test(label)) {
+      // Bar sink at the far end from the coffee machine.
+      b.box('steel', .42, .012, .34, w / 2 - .36, .896, .05, .02)
+      b.box('dark', .37, .012, .29, w / 2 - .36, .9, .05, .02)
+      tap(b, w / 2 - .36, .9, -.15, .28)
+    }
   }],
   [/台盆|洗手台/, (b, w, h, d) => {
     const top = .84, twin = w > 1.35
@@ -481,7 +487,7 @@ export function itemModel(item) {
   const hit = models.find(([pattern]) => pattern.test(label))
   if (!hit) return null
   const b = builder(), [w, h, d] = item.size || [.9, .8, .9]
-  hit[1](b, w, h, d)
+  hit[1](b, w, h, d, label)
   return b.parts
 }
 
