@@ -3330,6 +3330,14 @@ function start({ project: initial, source, readOnly, revision }) {
   $('#walk-floor-down').onclick = e => { scene?.stepFloor(-1); e.currentTarget.blur() }
   $('#walk-room-prev').onclick = e => { scene?.stepRoom(-1); e.currentTarget.blur() }
   $('#walk-room-next').onclick = e => { scene?.stepRoom(1); e.currentTarget.blur() }
+  $('#experience').onclick=()=>{
+    if(!project.rooms.length) return notify('请先绘制房间')
+    const id=room||project.rooms.find(r=>roomLevel(r)===level)?.id||project.rooms[0].id
+    switchMode('real')
+    tool=''
+    enter(id)
+    scene?.startExperience(id,scheme)
+  }
   $('#walk-enter-toggle').onclick = e => {
     e.currentTarget.blur()
     if (room) return home()

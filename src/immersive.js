@@ -1,0 +1,630 @@
+import * as T from 'three'
+import {roomLevel,roomElevation,formatLevel,roomArea,roomBounds} from './geometry.js'
+import {clamp,distance,navigation,routeTo,stairPath,liftStops,presets,mood,segmentGap} from './walk.js'
+import {devices} from './devices.js'
+
+function soundscape() {
+  let ctx,bed,gain
+  function enable() {
+    if(!window.AudioContext) return false
+    if(!ctx) {
+      ctx=new AudioContext()
+      const buf=ctx.createBuffer(1,ctx.sampleRate*3,ctx.sampleRate)
+      const a=buf.getChannelData(0)
+      let s=0
+      for(let i=0;i<a.length;i++) a[i]=s=.97*s+.03*(Math.random()*2-1)
+      bed=ctx.createBufferSource()
+      bed.buffer=buf;bed.loop=true
+      gain=ctx.createGain();gain.gain.value=.09
+      bed.connect(gain).connect(ctx.destination);bed.start()
+    }
+    ctx.resume()
+    return true
+  }
+  function tone(hz=490,d=.14) {
+    if(!ctx||ctx.state!=='running') return
+    const osc=ctx.createOscillator(),amp=ctx.createGain(),t=ctx.currentTime
+    osc.frequency.value=hz
+    osc.frequency.exponentialRampToValueAtTime(hz*.44,t+d)
+    amp.gain.setValueAtTime(.07,t)
+    amp.gain.exponentialRampToValueAtTime(.0001,t+d)
+    osc.connect(amp).connect(ctx.destination);osc.start();osc.stop(t+d)
+  }
+  return {enable,tone,mute:()=>ctx?.suspend(),air:on=>{if(gain) gain.gain.value=on?.21:.075},close:()=>ctx?.close()}
+}
+
+function radar(canvas,nav,l,q,yaw,rotating,stops) {
+  const c=canvas.getContext('2d'),zones=nav.zones.filter(v=>v.level===l)
+  c.clearRect(0,0,400,400)
+  const scale=400/Math.max(8,...zones.flatMap(v=>v.ring.map(pt=>2.12*distance(pt,q))))
+  c.save();c.translate(200,200)
+  if(rotating) c.rotate(yaw)
+  c.scale(scale,scale);c.translate(-q[0],-q[1])
+  function path(points) {
+    c.beginPath()
+    points.forEach(([x,z])=>c.lineTo(x,z))
+  }
+  for(const z of zones) {
+    path(z.ring);c.fillStyle=nav.inRoom(q,l)===z.r?'#61877e':'#364d4c';c.fill()
+    for(const h of z.holes) {path(h);c.fillStyle='#0e1e20';c.fill()}
+  }
+  for(const v of nav.boxes) if(v.level===l&&(!v.sample||nav.showSamples)) {
+    c.save();c.translate(...v.center);c.rotate(-v.yaw)
+    c.fillStyle='#172e2f';c.fillRect(-v.width/2,-v.depth/2,v.width,v.depth);c.restore()
+  }
+  c.lineWidth=3/scale
+  for(const w of nav.lines) if(w.level===l) {path([w.a,w.b]);c.strokeStyle='#e1ebe6';c.stroke()}
+  for(const v of nav.doors) if(v.level===l&&!v.progress) {path([v.left,v.right]);c.strokeStyle='#ffc589';c.stroke()}
+  for(const s of stops) if(s.level===l) {c.fillStyle='#e1b36a';c.fillRect(s.at[0]-.16,s.at[1]-.16,.32,.32)}
+  c.restore();c.save();c.translate(200,200)
+  if(!rotating) c.rotate(-yaw)
+  const grad=c.createLinearGradient(0,-100,0,0)
+  grad.addColorStop(0,'#85fbda00');grad.addColorStop(1,'#b0ffe0aa')
+  c.fillStyle=grad;path([[0,0],[-72,-100],[72,-100]]);c.fill()
+  c.fillStyle='#fff';path([[0,-16],[10,10],[0,6],[-10,10]]);c.fill()
+  c.restore()
+}
+
+export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToColor,itemHolders,toggleCabinet,animateCabinets,finish,initial}) {
+  const nav=navigation(p),stops=liftStops(p),core=p._stair
+  const key='rc.walk.2.'+JSON.stringify([p.title,initial.scheme,p.rooms.map(r=>[r.id,r.name,roomLevel(r)])])
+  let saved={}
+  try {saved=JSON.parse(localStorage.getItem(key))||{}}catch{}
+  const settings=Object.create(null),doors=Object.assign(Object.create(null),saved.doors)
+  for(const r of p.rooms) settings[r.id]={...mood('回家'),k:initial.kelvin||3500,...saved.rooms?.[r.id]}
+  let night=saved.night??initial.night,show=saved.show??true,rotate=true
+  let room=p.rooms.find(r=>r.id===id)||p.rooms[0],pos,yaw=0,pitch=-.06
+  let tour=null,trip=null,carAt=stops.find(s=>s.level===saved.car)||stops[0],sound=false,closed=false,xr
+  const modal=document.createElement('dialog')
+  modal.className='rc-tour'
+  modal.setAttribute('aria-label','沉浸体验')
+  modal.innerHTML=`
+    <div class="rt-screen"></div>
+    <div class="rt-top"><button data-do="exit" aria-label="退出">← 退出</button><select aria-label="漫游房间"></select><button data-do="auto">自动导览</button><button data-do="controls">空间控制</button></div>
+    <button class="rt-map" title="切换朝向跟随或北向固定"><canvas width="400" height="400"></canvas><span></span></button>
+    <div class="rt-dot"></div><div class="rt-note" role="status"></div>
+    <div class="rt-pad rt-left"><i></i></div><div class="rt-pad rt-right"><i></i></div>
+    <button class="rt-use" hidden></button>
+    <div class="rt-bottom"><span>WASD 移动　拖动环视　E 互动</span><button data-do="lock">自由环视</button><button data-do="audio">音效</button><button data-do="full">全屏</button><button data-do="vr">VR</button></div>
+    <section class="rt-controls" hidden><div class="rt-head"><strong>空间控制</strong><button data-do="controls">关闭</button></div>
+    <div class="rt-moods"></div><div class="rt-range"></div><div class="rt-objects"></div>
+    <label class="rt-file">电视 · 选择本地视频<input type="file" accept="video/*"></label>
+    <div class="rt-transit"></div><div class="rt-options"></div><small>体验样件与设备状态仅保存在本机浏览器，不改变施工图。视频仅本次使用。</small></section>
+    <div class="rt-caption"></div><div class="rt-fade"></div>`
+  const $=s=>modal.querySelector(s),panel=$('.rt-controls'),pick=$('select'),hint=$('.rt-use')
+  const abort=new AbortController()
+  const on=(el,type,fn,cap=false)=>el.addEventListener(type,fn,{signal:abort.signal,capture:cap})
+  const audio=soundscape()
+  const camera=new T.PerspectiveCamera(70,1,.035,500),rig=new T.Group()
+  rig.add(camera);scene.add(rig)
+  const parent=canvas.parentNode
+  const keys=new Set(),sticks=[[0,0],[0,0]]
+  let noticeUntil=0,near,prev=performance.now(),stepTravel=0,lastMap=0
+  const message=text=>{ $('.rt-note').textContent=text;noticeUntil=performance.now()+3000 }
+  function save() {
+    try {
+      localStorage.setItem(key,JSON.stringify({rooms:settings,doors,night,show,car:carAt?.level}))
+    } catch {message('浏览器未允许保存，本次体验仍可继续')}
+  }
+  const setShow=()=>{nav.showSamples=show}
+  const shaft=(a,b)=>!a?.shaft||a.shaft===b?.shaft
+  const routes=s=>stops.filter(v=>v!==s&&shaft(s,v))
+  const world=devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders})
+  setShow()
+  for(const [key,e] of itemHolders) if(e.cabinet&&!!e.cabinet.target!==!!doors['cab:'+key]) toggleCabinet(key)
+  function spawn(r,near) {return nav.spawn(r,near)}
+  const entrance=r=>{
+    const b=roomBounds(r)
+    const tv=p.items.find(i=>i.room===r.id&&/电视|tv/i.test(i.name))
+    return tv?[b.x+b.width-tv.position[0],b.z+b.depth-tv.position[2]]:undefined
+  }
+  pos=spawn(room,entrance(room))
+  if(!pos) {
+    room=p.rooms.find(r=>(pos=spawn(r)))
+    if(!room) {world.dispose();rig.removeFromParent();throw Error('没有可用的安全落脚点，请检查房间与家具间距')}
+  }
+  for(const r of p.rooms) pick.add(new Option(formatLevel(roomLevel(r))+' · '+r.name,r.id))
+  document.body.append(modal)
+  $('.rt-screen').append(canvas)
+  modal.showModal()
+  const level=()=>roomLevel(room)
+  const eye=r=>Math.min(1.58,r.height-.18)
+  let base=roomElevation(room)
+  const forward=(from,to)=>Math.atan2(from[0]-to[0],from[1]-to[1])
+  function faceRoom() {
+    const b=roomBounds(room),center=[b.x+b.width/2,b.z+b.depth/2]
+    const tv=p.items.find(i=>i.room===room.id&&/电视|tv/i.test(i.name))
+    yaw=forward(pos,tv?[b.x+tv.position[0],b.z+tv.position[2]]:center)
+    pitch=-.11
+  }
+  function change(r) {
+    if(world.video.src) {
+      if(settings[r.id].tv) world.video.play().catch(()=>{})
+      else world.video.pause()
+    }
+    room=r;pick.value=r.id;base=roomElevation(r)
+    controls()
+  }
+  function go(r,at) {
+    const to=spawn(r,at||entrance(r))
+    if(!to) {message('目标房间没有安全落脚点');pick.value=room.id;return false}
+    pos=to;change(r);faceRoom()
+    $('.rt-fade').animate([{opacity:1},{opacity:0}],{duration:430})
+    return true
+  }
+  function stopTour() {
+    if(tour&&window.speechSynthesis) speechSynthesis.cancel()
+    tour=null;$('.rt-caption').textContent='';$('[data-do=auto]').textContent='自动导览'
+  }
+  function narrate() {
+    const line=room.name+'，'+roomArea(room).toFixed(1)+' 平方米，层高 '+room.height+' 米。'+
+      ((room.openings||[]).some(o=>o.kind==='window')?'这里可切换窗帘和日光。':'可在空间控制中调整灯光。')
+    $('.rt-caption').textContent=line
+    if(window.speechSynthesis) {
+      speechSynthesis.cancel()
+      const utter=new SpeechSynthesisUtterance(line)
+      utter.lang='zh-CN';speechSynthesis.speak(utter)
+    }
+    tour.wait=9
+  }
+  function guide(dt) {
+    if(tour.wait>0) {yaw-=dt*.16;tour.wait-=dt;return}
+    if(!tour.path) {
+      const next=tour.rooms.shift()
+      if(!next) {stopTour();message('导览结束');return}
+      const path=roomLevel(next)===level()?routeTo(nav,pos,next):null
+      if(!path) {if(go(next)) narrate();return}
+      tour.path=path
+    }
+    const to=tour.path[0],d=distance(pos,to)
+    if(d<.045) {
+      tour.path.shift()
+      if(!tour.path.length) {tour.path=null;narrate()}
+      return
+    }
+    const a=forward(pos,to)-yaw
+    yaw+=Math.atan2(Math.sin(a),Math.cos(a))*Math.min(1,dt*6)
+    const delta=to.map((v,i)=>(v-pos[i])*Math.min(1,dt*1.05/d))
+    const next=nav.move(pos,level(),...delta)
+    if(distance(pos,next)<.00001) {stopTour();message('路径受阻，导览已暂停')}
+    pos=next
+  }
+
+  function act(r,k) {
+    if(trip) return
+    stopTour()
+    const t=settings[r.id]
+    if(k==='lift') return callLift()
+    if(k==='tv'&&world.video.src) {
+      if(t.tv) world.video.pause()
+      else world.video.play().catch(()=>message('视频播放失败'))
+    }
+    if(k.startsWith('opening:')) {
+      const v=nav.doors.find(v=>v.id===k)
+      if(!doors[k]&&v&&!v.sliding&&distance(pos,v.center)<.65) message('请留意门扇开启方向')
+      if(doors[k]&&v&&segmentGap(pos,v.left,v.right)<.24) return message('请先走出门框再关门')
+      doors[k]=!doors[k]
+      audio.tone(165,.35)
+    } else if(k.startsWith('cab:')) {
+      if(toggleCabinet(k.slice(4))) doors[k]=!!itemHolders.get(k.slice(4)).cabinet.target
+    } else {
+      if(!t) return
+      if(k==='power') {
+        const val=t.down||t.main||t.cove?0:85
+        t.down=t.main=t.cove=val
+      } else if(['down','cove','main'].includes(k)) t[k]=t[k]?0:90
+      else t[k]=!t[k]
+      audio.tone(['bar','fridge'].includes(k)?180:640)
+    }
+    save();controls()
+  }
+  function btn(where,name,fn,pressed) {
+    const b=document.createElement('button')
+    b.textContent=name
+    if(pressed!==undefined) b.setAttribute('aria-pressed',String(!!pressed))
+    b.onclick=fn;where.append(b)
+    return b
+  }
+  const options=$('.rt-options')
+  function controls() {
+    const t=settings[room.id],area=$('.rt-range'),items=$('.rt-objects'),transit=$('.rt-transit')
+    area.replaceChildren();items.replaceChildren();transit.replaceChildren();options.replaceChildren()
+    for(const [k,label] of [['main','吊灯'],['down','筒灯'],['cove','灯带'],['k','色温']]) {
+      const row=document.createElement('label'),slider=document.createElement('input'),value=document.createElement('output')
+      slider.type='range';slider.setAttribute('aria-label',label)
+      slider.min=k==='k'?2000:0;slider.max=k==='k'?6500:100;slider.step=k==='k'?100:1
+      slider.value=t[k]
+      const read=()=>value.textContent=t[k]+(k==='k'?' K':'%')
+      read()
+      slider.oninput=()=>{t[k]=+slider.value;read()}
+      slider.onchange=()=>{save();controls()}
+      row.append(label,slider,value);area.append(row)
+    }
+    btn(items,night?'切换白天':'切换夜晚',()=>{night=!night;save();controls()})
+    btn(items,'灯光总开关',()=>act(room,'power'),t.main||t.down||t.cove)
+    const available=k=>world.targets.some(v=>v.r===room&&v.key===k&&(show||!v.sample))
+    for(const [k,label] of Object.entries({curtain:'布帘',sheer:'纱帘',window:'窗扇',tv:'电视',ac:'空调',bar:'迷你吧',fridge:'冰箱'})) {
+      if(available(k)) btn(items,label,()=>act(room,k),t[k])
+    }
+    for(const v of nav.doors) if(v.level===level()&&(v.r===room||room.openings?.some(o=>o.id===v.o.id)||segmentGap(pos,v.left,v.right)<1.6)) {
+      btn(items,(v.sliding?'推拉门':'平开门')+' '+v.o.id,()=>act(room,v.id),doors[v.id])
+      btn(items,'改为'+(v.sliding?'平开':'推拉'),()=>{
+        v.sliding=!v.sliding;doors[v.id+'slide']=v.sliding;v.pose(v.progress);save();controls()
+      })
+    }
+    for(const [id,e] of itemHolders) if(e.cabinet&&e.roomId===room.id) btn(items,e.item.name,()=>act(room,'cab:'+id),e.cabinet.target)
+    $('.rt-file').hidden=!available('tv')
+    for(const f of core?.flights||[]) if(f.from===level()||f.to===level()) {
+      const up=f.from===level()
+      btn(transit,(up?'步行上楼 · ':'步行下楼 · ')+formatLevel(up?f.to:f.from),()=>stairs(f,up))
+    }
+    const s=stopHere()
+    if(s&&routes(s).length) {
+      btn(transit,s.open?'关闭电梯门':'呼叫电梯',callLift)
+      if(s.open) for(const to of routes(s)) btn(transit,'乘梯至 '+formatLevel(to.level),()=>ride(s,to))
+    }
+    btn(options,'体验样件',()=>{
+      show=!show;setShow()
+      if(!nav.clear(pos,level())) pos=spawn(room)||pos
+      save();controls()
+    },show)
+    btn(options,'恢复初始',()=>{
+      for(const r of p.rooms) Object.assign(settings[r.id],mood('回家'),{k:initial.kelvin||3500})
+      for(const v of nav.doors) {v.sliding=v.o.swing==='none'||v.o.width>=1.55;v.pose(0)}
+      for(const k of Object.keys(doors)) delete doors[k]
+      for(const [id,e] of itemHolders) if(e.cabinet?.target) toggleCabinet(id)
+      night=initial.night;show=true;setShow();save();controls()
+    })
+  }
+  for(const name of Object.keys(presets)) btn($('.rt-moods'),name,()=>{
+    if(trip) return
+    night=['睡眠','观影','回家'].includes(name)
+    for(const r of p.rooms) Object.assign(settings[r.id],mood(name))
+    if(name==='离家') for(const v of nav.doors) if(v.level!==level()||segmentGap(pos,v.left,v.right)>.24) doors[v.id]=false
+    if(world.video.src) {
+      if(settings[room.id].tv) world.video.play().catch(()=>{})
+      else world.video.pause()
+    }
+    message('全屋 · '+name);save();controls()
+  })
+  function stopHere() {return stops.find(s=>s.level===level()&&s.room===room.id)||stops.find(s=>s.level===level())}
+  function park(s) {if(s) world.car.position.set(s.center[0],s.elev,s.center[1])}
+  park(carAt)
+  function callLift() {
+    const s=stopHere()
+    if(!s||trip) return
+    stopTour()
+    if(s.open) {s.open=false;controls();return}
+    for(const v of stops) v.open=false
+    if(!shaft(s,carAt)) park(s)
+    if(distance(pos,s.at)>1.2||room.id!==s.room) {
+      if(!go(p.rooms.find(r=>r.id===s.room),s.exit)) return
+    }
+    yaw=forward(pos,s.at)
+    const start=world.car.position.clone(),end=new T.Vector3(s.center[0],s.elev,s.center[1])
+    const duration=.7+Math.abs(start.y-end.y)/2
+    message('电梯到站中')
+    trip={duration,step:f=>world.car.position.lerpVectors(start,end,f),end:()=>{
+      carAt=s;s.open=true;save();audio.tone(940,.42);controls();panel.hidden=false;message('电梯已到，请选择楼层')
+      $('.rt-transit').scrollIntoView({block:'nearest'})
+    }}
+  }
+  function ride(s,to) {
+    if(trip||!s.open) return
+    const dest=p.rooms.find(r=>r.id===to.room),exit=spawn(dest,to.exit)
+    if(!exit) return message('目标层没有可用落脚点')
+    stopTour();panel.hidden=true
+    const start=pos,dy=to.elev-s.elev,duration=3.6+Math.abs(dy)/1.5
+    const mix=(a,b,t)=>a.map((x,i)=>x+(b[i]-x)*t)
+    trip={duration,step:f=>{
+      const t=f*duration
+      if(t<1) {
+        pos=mix(start,s.center,t)
+        yaw=forward(s.center,s.exit)+Math.PI*(1-t)
+      } else {
+        s.open=false
+        const a=clamp((t-1.65)/(duration-3.3),0,1)
+        const h=a*a*(3-2*a)
+        trip.inCar=a>0&&a<1
+        base=s.elev+dy*h
+        pos=mix(s.center,to.center,h)
+        world.car.position.set(pos[0],base,pos[1])
+        if(t>duration-1.65) {
+          to.open=true
+          pos=mix(to.center,exit,clamp(t-duration+1,0,1))
+          yaw=forward(to.center,to.exit)
+        }
+      }
+      $('.rt-caption').textContent='电梯 · '+formatLevel(s.level)+' → '+formatLevel(to.level)
+    },end:()=>{
+      pos=exit;carAt=to;change(dest);park(to);audio.tone(950,.32);save();message('已到 '+formatLevel(to.level))
+    }}
+  }
+  function stairs(f,up) {
+    if(trip) return
+    stopTour()
+    const path=stairPath(core,f,up)
+    const start=core.floors.find(v=>v.level===level()),end=core.floors.find(v=>v.level===(up?f.to:f.from))
+    const dest=p.rooms.find(r=>r.id===end.room),exit=spawn(dest,path.at(-1))
+    if(!exit) return message('请检查楼梯出口空间')
+    if(!go(p.rooms.find(r=>r.id===start.room),path[0])) return
+    panel.hidden=true
+    path[0]=[...pos,base];path[path.length-1]=[...exit,end.elev]
+    let previous=-1
+    trip={duration:(path.length-1)*.43,step:f=>{
+      const t=f*(path.length-1),i=Math.min(path.length-2,Math.floor(t)),a=path[i],b=path[i+1],u=t-i
+      pos=[a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]
+      base=a[2]+(b[2]-a[2])*u*u*(3-2*u)
+      const next=path[i+2]||b
+      yaw=forward(a,b)+Math.atan2(Math.sin(forward(b,next)-forward(a,b)),Math.cos(forward(b,next)-forward(a,b)))*u
+      pitch=up?-.12:-.5
+      if(i!==previous) {audio.tone(104);previous=i}
+      $('.rt-caption').textContent=(up?'上楼':'下楼')+' · '+(i+1)+' / '+(path.length-1)
+    },end:()=>{pos=exit;change(dest);pitch=-.1;message('已到 '+formatLevel(level()))}}
+  }
+  function transit(dt) {
+    const a=trip
+    a.time=(a.time||0)+dt
+    const f=Math.min(1,a.time/a.duration)
+    a.step(f)
+    if(f>=1) {trip=null;$('.rt-caption').textContent='';a.end()}
+  }
+  function nearby() {
+    let best=1.65,hit
+    const add=(q,label,fn)=>{
+      const d=distance(q,pos)
+      if(d<best) {best=d;hit={label,fn}}
+    }
+    for(const v of nav.doors) if(v.level===level()) add(v.center,doors[v.id]?'关门':'开门',()=>act(v.r,v.id))
+    for(const v of world.targets) {
+      if(room!==v.r||v.key.startsWith('opening:')||v.key==='lift') continue
+      let visible=true
+      for(let o=v.obj;o;o=o.parent) if(!o.visible) visible=false
+      if(!visible) continue
+      const at=v.obj.getWorldPosition(new T.Vector3())
+      add([at.x,at.z],v.label,v.action)
+    }
+    for(const [id,e] of itemHolders) if(e.roomId===room.id&&e.cabinet) {
+      const v=e.holder.getWorldPosition(new T.Vector3())
+      add([v.x,v.z],e.item.name,()=>act(room,'cab:'+id))
+    }
+    const s=stopHere()
+    if(s&&routes(s).length) add(s.at,s.open?'选择楼层':'呼叫电梯',()=>{
+      if(!s.open) callLift()
+      else {panel.hidden=false;$('.rt-transit').scrollIntoView({block:'nearest'})}
+    })
+    for(const f of core?.flights||[]) if(f.from===level()||f.to===level()) {
+      const up=f.from===level()
+      add(stairPath(core,f,up)[0],up?'步行上楼':'步行下楼',()=>stairs(f,up))
+    }
+    near=hit;hint.hidden=!hit||!panel.hidden||!!trip||!!tour
+    if(hit) hint.textContent='E　'+hit.label
+  }
+  const ray=new T.Raycaster()
+  function use(x,y) {
+    ray.setFromCamera({x,y},camera)
+    const hits=ray.intersectObjects(scene.children,true)
+    for(const h of hits) {
+      const chain=[]
+      for(let v=h.object;v;v=v.parent) chain.push(v)
+      if(chain.some(v=>!v.visible)) continue
+      const fixture=h.object.userData.fixture
+      if(fixture) return act(p.rooms.find(r=>r.id===fixture.room),fixture.kind)
+      const obj=chain.find(v=>v.userData.use||v.userData.rcItemId)
+      if(obj?.userData.use) return obj.userData.use()
+      if(obj?.userData.rcItemId&&itemHolders.get(obj.userData.rcItemId)?.cabinet) return act(room,'cab:'+obj.userData.rcItemId)
+      if(h.object.isMesh&&!h.object.material.transparent) break
+    }
+  }
+  function look(dx,dy) {
+    if(trip) return
+    yaw-=dx;pitch=clamp(pitch-dy,-1.32,1.32)
+  }
+  const surface=$('.rt-screen')
+  let drag
+  on(surface,'pointerdown',e=>{
+    e.stopPropagation()
+    if(document.pointerLockElement) return
+    surface.setPointerCapture(e.pointerId)
+    drag=[e.clientX,e.clientY,0]
+  },true)
+  on(surface,'pointermove',e=>{
+    e.stopPropagation()
+    if(!drag||document.pointerLockElement) return
+    const dx=e.clientX-drag[0],dy=e.clientY-drag[1]
+    drag=[e.clientX,e.clientY,drag[2]+Math.abs(dx)+Math.abs(dy)]
+    look(dx*.004,dy*.004)
+  },true)
+  on(surface,'pointerup',e=>{
+    e.stopPropagation()
+    if(document.pointerLockElement) use(0,0)
+    else if(drag&&drag[2]<7) use(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2)
+    drag=null
+  },true)
+  on(surface,'click',e=>e.stopPropagation(),true)
+  on(surface,'wheel',e=>{e.preventDefault();e.stopPropagation()},true)
+  on(document,'mousemove',e=>{if(document.pointerLockElement===surface) look(e.movementX*.002,e.movementY*.002)})
+  modal.querySelectorAll('.rt-pad').forEach((el,i)=>{
+    function pad(e) {
+      if(!el.hasPointerCapture(e.pointerId)) return
+      const box=el.getBoundingClientRect()
+      const x=e.clientX-box.left-box.width/2,z=e.clientY-box.top-box.height/2
+      const d=Math.max(32,Math.hypot(x,z))
+      sticks[i]=[x/d,z/d]
+      el.firstChild.style.transform='translate('+x/d*30+'px,'+z/d*30+'px)'
+    }
+    on(el,'pointerdown',e=>{el.setPointerCapture(e.pointerId);pad(e)})
+    on(el,'pointermove',pad)
+    on(el,'lostpointercapture',()=>{sticks[i]=[0,0];el.firstChild.style.transform=''})
+  })
+  on(window,'keydown',e=>{
+    e.stopImmediatePropagation()
+    if(e.key==='Escape') {
+      e.preventDefault()
+      if(document.pointerLockElement) document.exitPointerLock()
+      else if(!panel.hidden) panel.hidden=true
+      else close()
+      return
+    }
+    if(['INPUT','SELECT'].includes(e.target.tagName)) return
+    if(e.code==='KeyE'&&!e.repeat&&!trip&&!tour) near?.fn()
+    if(e.code==='KeyM'&&!e.repeat) panel.hidden=!panel.hidden
+    keys.add(e.code)
+  },true)
+  on(window,'keyup',e=>keys.delete(e.code),true)
+  on(window,'blur',()=>{keys.clear();sticks[0]=sticks[1]=[0,0]})
+  on(modal,'cancel',e=>{e.preventDefault();close()})
+  hint.onclick=()=>near?.fn()
+  $('.rt-map').onclick=()=>{rotate=!rotate}
+  pick.onchange=()=>{
+    if(trip) {pick.value=room.id;return}
+    stopTour();go(p.rooms.find(r=>r.id===pick.value))
+  }
+  $('.rt-file input').onchange=async e=>{
+    const file=e.target.files[0]
+    if(!file) return
+    try {await world.play(file);settings[room.id].tv=true;save();controls()}
+    catch {message('视频无法播放，请选择浏览器支持的本地视频')}
+  }
+  const actions={
+    exit:close,controls:()=>{panel.hidden=!panel.hidden},
+    auto:()=>{
+      if(trip) return
+      if(tour) return stopTour()
+      panel.hidden=true
+      tour={rooms:p.rooms.filter(r=>r!==room).sort((a,b)=>Number(roomLevel(b)===level())-Number(roomLevel(a)===level()))}
+      $('[data-do=auto]').textContent='停止导览';narrate()
+    },
+    lock:async()=>{await surface.requestPointerLock()},
+    full:async()=>{if(document.fullscreenElement) await document.exitFullscreen();else await document.documentElement.requestFullscreen()},
+    audio:()=>{
+      sound=!sound
+      if(sound) sound=audio.enable()
+      else audio.mute()
+      $('[data-do=audio]').setAttribute('aria-pressed',String(sound))
+      if(sound) audio.tone()
+    },
+    vr:async()=>{
+      if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr')) return message('需要支持 WebXR 的浏览器与 VR 头显')
+      if(xr) return xr.end()
+      const session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']})
+      if(closed) return session.end()
+      xr=session
+      renderer.xr.enabled=true
+      renderer.xr.setReferenceSpaceType('local')
+      on(session,'select',()=>{
+        if(trip) return
+        const s=stopHere()
+        if(s?.open&&distance(pos,s.at)<1.8&&routes(s).length) {
+          const next=routes(s).find(v=>v.level>level())||routes(s)[0]
+          return ride(s,next)
+        }
+        near?.fn()
+      })
+      on(session,'end',()=>{xr=null;renderer.xr.enabled=false;resize()})
+      await renderer.xr.setSession(session)
+    }
+  }
+  for(const b of modal.querySelectorAll('[data-do]')) b.onclick=async()=>{
+    try {await actions[b.dataset.do]()}catch {message('当前设备或浏览器不支持此操作，或授权已取消')}
+  }
+  function resize() {
+    if(xr) return
+    camera.aspect=innerWidth/innerHeight
+    camera.updateProjectionMatrix()
+    renderer.setSize(innerWidth,innerHeight,false)
+  }
+  on(window,'resize',resize)
+  function walk(dt) {
+    let turn=sticks[1][0],tilt=sticks[1][1],dx=sticks[0][0],dz=sticks[0][1],direction=yaw
+    if(xr) {
+      for(const hand of xr.inputSources) {
+        const axes=hand.gamepad?.axes
+        if(!axes?.length) continue
+        const [u,v]=axes.slice(-2).map(a=>Math.abs(a)<.17?0:a)
+        if(hand.handedness==='left') {dx+=u;dz+=v}
+        else turn+=u
+      }
+      const gaze=renderer.xr.getCamera().getWorldDirection(new T.Vector3())
+      direction=Math.atan2(-gaze.x,-gaze.z)
+    }
+    const down=s=>Number(keys.has(s))
+    look((turn+down('ArrowRight')-down('ArrowLeft'))*dt*1.9,(tilt+down('ArrowDown')-down('ArrowUp'))*dt*1.45)
+    dx+=down('KeyD')-down('KeyA')
+    dz+=down('KeyS')-down('KeyW')
+    if(!dx&&!dz) return
+    stopTour()
+    const speed=dt*1.52/Math.max(1,Math.hypot(dx,dz)),c=Math.cos(direction),s=Math.sin(direction)
+    const next=nav.move(pos,level(),(dx*c+dz*s)*speed,(dz*c-dx*s)*speed)
+    stepTravel+=distance(pos,next)
+    if(stepTravel>.66) {audio.tone(115,.13);stepTravel=0}
+    pos=next
+  }
+  function frame(now) {
+    if(closed) return
+    const dt=clamp((now-prev)/1000,0,.09)
+    prev=now
+    if(trip) transit(dt)
+    else {
+      walk(dt)
+      if(tour) guide(dt)
+      const next=nav.inRoom(pos,level())
+      if(next&&next!==room) change(next)
+    }
+    rig.position.set(pos[0],base+eye(room),pos[1])
+    rig.rotation.y=yaw
+    if(!xr) {camera.position.set(0,0,0);camera.rotation.set(pitch,0,0)}
+    world.update(dt,now,room,show)
+    const carClosed=!!trip?.inCar
+    for(const v of rooms) v.root.visible=!carClosed
+    world.enclose(carClosed)
+    animateCabinets(now)
+    const t=settings[room.id]
+    audio.air(t.ac)
+    const daylight=night?0:(t.curtain?1:.16)*(t.sheer?1:.68)*(t.window?1:.92)
+    const col=kelvinToColor(t.k)
+    sky.intensity=.24+1.47*daylight
+    sun.intensity=.13+1.94*daylight
+    scene.environmentIntensity=.12+daylight*.32
+    scene.background.setHex(night?0x1a2937:0xc6deeb)
+    lamp.color.copy(col)
+    const rm=rooms.find(v=>v.data===room)
+    lamp.position.copy(rm.center)
+    lamp.position.y=rm.elev+room.height*(room.ceiling?.5:1)-(room.ceiling?0:.35)
+    lamp.intensity=t.main*.046
+    for(const v of rooms) {
+      v.lightRig(v===rm,col.getHex(),daylight,settings[v.data.id])
+    }
+    if(now-shadowTime>150) {shadowTime=now;renderer.shadowMap.needsUpdate=true}
+    renderer.render(scene,camera)
+    if(now-lastMap>80) {
+      lastMap=now
+      radar($('.rt-map canvas'),nav,level(),pos,yaw,rotate,stops)
+      $('.rt-map span').textContent=formatLevel(level())+' · '+(rotate?'朝向跟随':'北向固定')
+      if(now>noticeUntil) $('.rt-note').textContent=''
+      nearby()
+    }
+  }
+  const wasFull=!!document.fullscreenElement
+  const initialShadows=renderer.shadowMap.autoUpdate
+  renderer.shadowMap.autoUpdate=false
+  renderer.shadowMap.needsUpdate=true
+  let shadowTime=0
+  function close() {
+    if(closed) return
+    closed=true;save();stopTour()
+    abort.abort()
+    if(document.pointerLockElement===surface) document.exitPointerLock()
+    if(!wasFull&&document.fullscreenElement) document.exitFullscreen().catch(()=>{})
+    renderer.setAnimationLoop(null)
+    renderer.shadowMap.autoUpdate=initialShadows;renderer.shadowMap.needsUpdate=true
+    if(xr) xr.end().catch(()=>{})
+    renderer.xr.enabled=false
+    audio.close();world.dispose();rig.removeFromParent()
+    parent.append(canvas);modal.close();modal.remove()
+    finish()
+  }
+  change(room);faceRoom();resize()
+  renderer.setAnimationLoop(frame)
+  return close
+}

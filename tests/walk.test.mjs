@@ -1,0 +1,80 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {visualModel} from '../src/visual.js'
+import {navigation,doorSegment,routeTo,liftStops,stairPath,mood,distance} from '../src/walk.js'
+import {stairCore} from '../src/stair.js'
+
+const rect=(id,x=0,level=1)=>({id,name:id,x,z:0,width:4,depth:4,height:2.8,level,elevation:(level-1)*3,kind:'empty',openings:[]})
+function suite() {
+  const a=rect('a'),b=rect('b',4)
+  a.openings.push({id:'entry',wall:1,kind:'door',offset:1.5,width:1,height:2.1})
+  return visualModel({rooms:[a,b],items:[],walls:[],routes:[]})
+}
+
+test('镜像门共享开合状态，手动行走和导览均受门阻挡',()=>{
+  const p=suite(),nav=navigation(p)
+  assert.equal(nav.doors.length,1)
+  assert.ok(nav.move([3,2],1,2,0)[0]<4)
+  assert.equal(routeTo(nav,[3,2],p.rooms[1]),null)
+  const door=nav.doors[0]
+  door.progress=1
+  assert.equal(nav.inRoom(nav.move([3,2],1,2,0),1).id,'b')
+  assert.ok(routeTo(nav,[3,2],p.rooms[1]).length>2)
+  assert.ok(nav.move([3,1],1,3,0)[0]<4)
+  door.sliding=true
+  assert.deepEqual(doorSegment(door,1),[[4,2.5],[4,3.5]])
+  assert.equal(nav.clear([4,2],1),true)
+})
+
+test('旋转家具、楼板洞口、独立隔墙和外墙均不可穿越',()=>{
+  const p=suite()
+  p.rooms[0].voids=[{x:1,z:1,width:.5,depth:.5}]
+  p.walls=[{a:[2,0],b:[2,4]}]
+  p.items=[{room:'b',position:[2,0,2],size:[2,1,.5],rotation:[0,Math.PI/2,0]}]
+  const nav=navigation(p)
+  assert.equal(nav.clear([6,1.2],1),false)
+  assert.equal(nav.clear([6.8,2],1),true)
+  assert.equal(nav.clear([1.2,1.2],1),false)
+  assert.ok(nav.move([1,2],1,12,0)[0]<2)
+  assert.ok(nav.move([1,2],1,0,-10)[1]>.18)
+  assert.ok(nav.clear(nav.spawn(p.rooms[0]),1))
+})
+
+test('窗洞、过低门洞和过高门槛不会误放行',()=>{
+  for(const patch of [{kind:'window'},{height:1.4},{sill:.5}]) {
+    const p=suite()
+    for(const r of p.rooms) Object.assign(r.openings[0],patch)
+    const nav=navigation(p)
+    for(const d of nav.doors) d.progress=1
+    assert.equal(nav.clear([4,2],1),false)
+  }
+})
+
+test('不同朝向楼梯逐级对齐，倒序下楼，电梯停靠同标高',()=>{
+  for(const facing of ['east','west','north','south']) {
+    const core=stairCore({rooms:[rect('a'),rect('b',0,2)],render:{layout:{stairWell:{x:.8,z:.8,width:2.4,depth:2.4,facing}}}})
+    const f=core.flights[0],path=stairPath(core,f)
+    assert.equal(path.length,f.risers+1)
+    assert.deepEqual(path,stairPath(core,f,false).reverse())
+    path.forEach(([x,z,y],i)=>{
+      assert.ok(Math.abs(y-f.riser*i)<1e-6)
+      assert.ok(distance([x,z],core.center)>core.rElev)
+    })
+    assert.deepEqual(liftStops({_stair:core}).map(s=>s.elev),[0,3])
+  }
+})
+
+test('进阶样板的电梯连接和场景样件不会修改设计数据',()=>{
+  const p=JSON.parse(readFileSync(new URL('../example/tour.json',import.meta.url)))
+  const before=JSON.stringify(p),model=visualModel(p)
+  const stops=liftStops(model)
+  assert.deepEqual(stops.map(s=>s.room),['hall1','hall2'])
+  assert.ok(stops[1].elev>stops[0].elev)
+  const nav=navigation(model)
+  for(const r of model.rooms) assert.ok(nav.spawn(r))
+  assert.equal(JSON.stringify(p),before)
+  assert.equal(mood('观影').tv,true)
+  assert.equal(mood('离家').main,0)
+  assert.equal(mood('睡眠').curtain,false)
+})

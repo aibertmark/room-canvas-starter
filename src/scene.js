@@ -1,3 +1,4 @@
+import { immerse } from './immersive.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {fits,cameraSet} from './design.js'
 import {visualModel,cabinetView} from './visual.js'
@@ -356,7 +357,8 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
         wallBox(palette.frame, f0, f1, fy1 - bar, fy1, frameThick, t / 2)
         wallBox(palette.frame, f0, f0 + bar, fy0 + bar, fy1 - bar, frameThick, t / 2)
         wallBox(palette.frame, f1 - bar, f1, fy0 + bar, fy1 - bar, frameThick, t / 2)
-        wallBox(palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, t / 2, true, true)
+        const glassPane=wallBox(palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, t / 2, true, true)
+        if(glassPane) glassPane.userData.windowId=o.id
       } else if (o.kind === 'door') {
         wallBox(palette.frame, f0, f0 + bar, fy0, fy1, frameThick, t / 2)
         wallBox(palette.frame, f1 - bar, f1, fy0, fy1, frameThick, t / 2)
@@ -632,6 +634,7 @@ export function createScene(host, project, {
 
   let disposed = false
   let frame = 0
+  let closeTour=null
   function redraw() {
     if (!disposed && !frame) frame = requestAnimationFrame(tick)
   }
@@ -1687,10 +1690,11 @@ export function createScene(host, project, {
 
   function tick(now) {
     frame = 0
-    if (!disposed) paint(now)
+    if (!disposed&&!closeTour) paint(now)
   }
 
   function resize() {
+    if(closeTour) return
     width = Math.max(1, host.clientWidth)
     height = Math.max(1, host.clientHeight)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(4000000 / (width * height))))
@@ -1993,6 +1997,7 @@ export function createScene(host, project, {
 
   function dispose() {
     if (disposed) return
+    closeTour?.()
     disposed = true
     cancelAnimationFrame(frame)
     handlers.abort()
@@ -2089,5 +2094,23 @@ export function createScene(host, project, {
     return hostRoom.data.id
   }
 
-  return { update, toggleCabinet, registerMaterial, updateItemTransform, captureCamera, jumpToCamera, setWalkKey, stepFloor, stepRoom, snapshot, dispose }
+  function startExperience(id,scheme) {
+    if(closeTour||disposed) return
+    heldWalk.clear()
+    clearFloorHover()
+    for(const r of rooms) {r.root.visible=true;r.section(1,true)}
+    for(const g of stairGroups) g.visible=true
+    for(const w of customWalls) {
+      w.root.visible=true
+      for(const p of w.sectionParts) {
+        p.mesh.visible=true;p.mesh.position.y=(p.y1+p.y0)/2;p.mesh.scale.y=p.y1-p.y0
+      }
+    }
+    const finish=()=>{closeTour=null;resize();redraw()}
+    try {
+      closeTour=immerse({p:project,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToColor,itemHolders,toggleCabinet,animateCabinets,finish,
+        initial:{scheme,night:state.lighting==='night',kelvin:state.kelvin}})
+    } catch(err) {finish();onNotice?.(err.message);console.error(err)}
+  }
+  return { startExperience, update, toggleCabinet, registerMaterial, updateItemTransform, captureCamera, jumpToCamera, setWalkKey, stepFloor, stepRoom, snapshot, dispose }
 }
