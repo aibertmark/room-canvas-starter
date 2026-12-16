@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { planFurnitureWithAI } from '../src/furniture-ai.js'
-import { autoCalibrateProjectOnSave, chooseFurniturePlacement, largestInscribedRect, pointInPolygon, roomContour } from '../src/geometry.js'
+import { straightenGeometry, chooseFurniturePlacement, largestInscribedRect, pointInPolygon, roomContour } from '../src/geometry.js'
 import { buildBreakerSchedule } from '../src/mep.js'
 import { planMepWithAI } from '../src/mep-ai.js'
 import { validateProject } from '../src/validate.js'
@@ -94,7 +94,7 @@ test('chooseFurniturePlacement 遵守建筑物理法则：1:1 人体尺度不放
   assert.ok(deskPlace.side === 'W' || deskPlace.side === 'E', '应优先背靠实墙而非门墙')
 })
 
-test('autoCalibrateProjectOnSave 保存前自动拉正微倾墙角、吸附邻房接缝、拉直隔墙并校准越界门窗', () => {
+test('straightenGeometry 按需拉正微倾墙角、吸附邻房接缝、拉直隔墙并校准越界门窗', () => {
   const proj = {
     version: 2,
     title: '保存自动校准测试',
@@ -117,7 +117,7 @@ test('autoCalibrateProjectOnSave 保存前自动拉正微倾墙角、吸附邻�
     materials: [],
     routes: []
   }
-  const st = autoCalibrateProjectOnSave(proj)
+  const st = straightenGeometry(proj)
   assert.ok(st.fixedAngles >= 1, '应自动拉正微倾墙角')
   assert.ok(st.fixedOpenings >= 1, '应自动拉回越界门窗偏移')
   assert.ok(st.fixedWalls >= 1, '应自动拉直隔墙并贴合主墙')

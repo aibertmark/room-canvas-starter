@@ -1,3 +1,4 @@
+import { routeInside, resolveWalls } from './design.js'
 // 所有坐标均为米。房间默认从 (x, 0, z) 向坐标正方向延伸，v2 支持多边形轮廓与门窗开口；共用边界不算重叠。
 import {
   EPS, contourBounds, contourWalls, isSimplePolygon, openingSill,
@@ -191,7 +192,8 @@ export function validateProject(value) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+  if (value.wallThicknessMm !== undefined) integer(value.wallThicknessMm, 'wallThicknessMm', 80, 360)
   text(value.title, 'title', 100)
 
   const materials = group(value.materials, 'materials', 3, 256,
@@ -307,7 +309,8 @@ export function validateProject(value) {
   })
 
   group(value.routes, 'routes', 0, 512,
-    ['kind', 'room', 'detail', 'points'], [], (route, at) => {
+    ['kind', 'room', 'detail', 'points'], ['status'], (route, at) => {
+      if (route.status !== undefined) choice(route.status, at + '.status', ['proposed', 'verified', 'design'])
       choice(route.kind, at + '.kind', ['water', 'power', 'light', 'network'])
       const owner = rooms.get(route.room)
       if (!owner) fail(at + '.room', '未找到引用的房间')
@@ -329,6 +332,7 @@ export function validateProject(value) {
         }
         if (i > 0 && point.every((v, k) => v === route.points[i - 1][k])) fail(field, '与前一个点重合')
       }
+      if (route.status === 'verified' && !routeInside(value,route)) fail(at, '已复核线路中段离开空间，请重新确认')
       if (!touchesOwner) fail(at + '.points', '至少一个点须位于所属房间内或边界上')
     })
 
@@ -431,5 +435,8 @@ export function validateProject(value) {
     }
   }
 
+  const issues = []
+  resolveWalls(value, issues)
+  if (issues.length) fail('rooms', issues[0].text)
   return value
 }

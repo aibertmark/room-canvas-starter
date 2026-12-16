@@ -1,5 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
-import { lstat } from 'node:fs/promises'
+import { resolveWalls } from './design.js'
+import { randomUUID } from 'node:crypto'
+import { lstat, readFile, writeFile, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -74,11 +76,15 @@ export async function buildBlenderScene({ root = repoRoot, exportGlb = false } =
   const blendPath = path.join(root, 'private', 'scene.blend')
   const glbPath = path.join(root, 'private', 'assets', 'blender_preview.glb')
   const scriptPath = path.join(repoRoot, 'blender', 'build_scene.py')
-  const args = ['-b', '--python-exit-code', '1', '--python', scriptPath, '--', '--project', projectPath, '--output', blendPath]
+  const snapshot = path.join(root, 'private', '.build-' + randomUUID() + '.json')
+  const model = resolveWalls(JSON.parse(await readFile(projectPath, 'utf8')))
+  const args = ['-b', '--python-exit-code', '1', '--python', scriptPath, '--', '--project', snapshot, '--output', blendPath]
   if (exportGlb) args.push('--export-glb', glbPath)
 
   const started = Date.now()
+  await writeFile(snapshot, JSON.stringify(model), { mode: 0o600, flag: 'wx' })
   const { stdout } = await execFileAsync(info.binary, args, { timeout: 120000, maxBuffer: 8 * 1024 * 1024 })
+    .finally(() => unlink(snapshot))
   const summary = parseMarkedJson(stdout, 'RC_BUILD_RESULT:')
   const blendStat = await statFile(blendPath)
   if (!blendStat) throw new Error('Blender 执行结束，但未生成 private/scene.blend。')

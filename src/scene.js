@@ -1,3 +1,4 @@
+import { resolveWalls } from './design.js'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -180,7 +181,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
   const wallsGroup = new THREE.Group()
   root.add(wallsGroup)
   const sectionParts = []
-  const t = Math.min(0.055, w / 12, d / 12)
+  const t = layoutOpts.wallThicknessMm / 2000
   const openingsByWall = new Map()
   for (const o of data.openings || []) {
     if (!openingsByWall.has(o.wall)) openingsByWall.set(o.wall, [])
@@ -584,8 +585,8 @@ export function createScene(host, project, {
   const hits = new Map()
   const itemHolders = new Map()
   const maxLevel = project.rooms.length ? Math.max(...project.rooms.map(roomLevel)) : 1
-  const layoutOpts = { ...(project.render?.layout || {}), maxLevel }
-  const rooms = project.rooms.map(room => buildRoom(
+  const layoutOpts = { ...(project.render?.layout || {}), maxLevel, wallThicknessMm: project.wallThicknessMm ?? 180 }
+  const rooms = resolveWalls(project).rooms.map(room => buildRoom(
     room, surfaces, palette, itemsByRoom.get(room.id) || [], loadModel,
     (mesh, roomId) => hits.set(mesh, roomId), redraw, itemHolders, layoutOpts
   ))

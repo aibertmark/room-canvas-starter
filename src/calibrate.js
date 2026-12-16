@@ -304,7 +304,7 @@ export function calibrateProjectDimensions(sourceProject, spec = {}) {
   }
 
   const syncGlobalAxes = spec.syncGlobalAxes !== false
-  const recomputeMep = spec.recomputeMep !== false
+  const recomputeMep = spec.recomputeMep === true
   const conflictPolicy = spec.conflictPolicy || 'strict'
   const overallSpec = spec.overall || {}
   const floorSpecs = spec.floors || {}
@@ -606,6 +606,7 @@ export function calibrateProjectDimensions(sourceProject, spec = {}) {
       next.routes = generateArchitecturalMep(next)
     } else {
       for (const route of next.routes) {
+        if (route.status === 'verified') route.status = 'design'
         route.points = (route.points || []).map(([px, py, pz]) => [round3(globalMapX(px)), mapY(py), round3(globalMapZ(pz))])
       }
     }

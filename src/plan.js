@@ -1,3 +1,4 @@
+import { furnishings, fits } from './design.js'
 import { roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 
 const svgNS = 'http://www.w3.org/2000/svg'
@@ -386,7 +387,7 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
       }, shortName)
     }
 
-    if (interactive) {
+    if (interactive && !item.preview) {
       let dragging = false
       let moved = false
       let offX = 0, offZ = 0
@@ -418,6 +419,7 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
         const [wx, wz] = toWorld(e.clientX, e.clientY)
         const nextLx = round2(Math.max(halfX, Math.min(b.width - halfX, snap05(wx + offX - b.x))))
         const nextLz = round2(Math.max(halfZ, Math.min(b.depth - halfZ, snap05(wz + offZ - b.z))))
+        if (!fits(info.room, { ...item, position: [nextLx, item.position[1], nextLz] })) return
         if (nextLx !== curLx || nextLz !== curLz) {
           moved = true
           curLx = nextLx
@@ -468,6 +470,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const { materials } = project
   const hideRooms = Boolean(edit?.hideRooms && project.floorplan)
   const rooms = hideRooms ? [] : (level == null ? project.rooms : project.rooms.filter(r => roomLevel(r) === level))
+  const items = edit || mepView ? [] : rooms.flatMap(r => furnishings(project, r))
   const boxes = rooms.map(roomBounds)
   let left = boxes.length ? Math.min(...boxes.map(b => b.x)) : Infinity
   let top = boxes.length ? Math.min(...boxes.map(b => b.z)) : Infinity
@@ -1288,7 +1291,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
     renderCustomWalls()
-    drawFurniture2d(furnitureLayer, project.items || [], rooms, x, y, left, top, scale, toWorld, furnitureView)
+    drawFurniture2d(furnitureLayer, items, rooms, x, y, left, top, scale, toWorld, furnitureView)
     drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, toWorld, mepView)
     renderCameras2d()
     renderMeasure()

@@ -1,8 +1,9 @@
+import { inspectDesign, routeInside } from './design.js'
 import { collectCadSchedules, generateBoqCsv, generateCadDxf, generateCadSvg } from './cad.js'
 import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrate.js'
 import { createEditor } from './editor.js'
 import { decomposeDefaultFurniture } from './furnish.js'
-import { autoCalibrateProjectOnSave, formatLevel, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 import { drawPlan } from './plan.js'
 import { createScene } from './scene.js'
@@ -116,7 +117,7 @@ function start({ project, source }) {
     rooms: {},
     filterLevel: '',
     syncGlobalAxes: true,
-    recomputeMep: true,
+    recomputeMep: false,
     conflictPolicy: 'strict',
     preview: null
   }
@@ -328,7 +329,7 @@ function start({ project, source }) {
   async function saveGlobalProject() {
     if (!project.rooms.length) return notify('请先添加至少 1 个房间再保存。')
     const next = { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
-    for (const r of project.rooms) r.finishes = structuredClone(plans[scheme][r.id] || r.finishes)
+
     return persistProject(next)
   }
 
@@ -467,13 +468,8 @@ function start({ project, source }) {
 
   async function persistProject(payload) {
     try {
-      // 保存前自动校准微倾墙角（0°/90°）、贴合相邻房墙微缝、拉直隔墙并防门窗越界
-      const calStats = autoCalibrateProjectOnSave(payload)
-      const calAny = (calStats.fixedAngles + calStats.snappedSeams + calStats.fixedWalls + calStats.fixedOpenings) > 0
-      if (calAny) {
-        project.rooms = payload.rooms
-        if (payload.walls) project.walls = payload.walls
-      }
+      const before = captureSnapshot()
+      payload = structuredClone(payload)
       const sendPut = async data => {
         const res = await fetch('/api/project', {
           method: 'PUT',
@@ -483,33 +479,26 @@ function start({ project, source }) {
         const body = await res.json().catch(() => ({}))
         return { res, body }
       }
-      let { res, body } = await sendPut(payload)
-      let autoSyncedMep = false
-      // 若因拖动/缩短墙体导致旧水电管线越界，自动按最新户型重算水电后完成保存，不阻断用户保存
-      if (!res.ok && res.status === 400 && /routes\[/.test(body.error || '') && payload.rooms?.length) {
-        const rebuilt = generateArchitecturalMep(payload)
-        payload = { ...payload, routes: rebuilt }
-        project.routes = rebuilt
-        autoSyncedMep = true
-        ;({ res, body } = await sendPut(payload))
+      const { res, body } = await sendPut(payload)
+      if (!res.ok && /routes\[/.test(body.error || '')) {
+        throw new Error(body.error + '。原线路已保留，请修正后再保存。')
       }
       if (!res.ok) throw new Error(body.error || '当前处于只读模式，无法写入本地项目。')
-      base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
+      if (before !== captureSnapshot()) {
+        notify('已保存先前版本，新修改仍待保存。')
+        return false
+      }
+      for (const r of payload.rooms) {
+        const target = getRoom(r.id)
+        if (target) target.finishes = structuredClone(r.finishes)
+      }
+      base = Object.fromEntries(payload.rooms.map(r => [r.id, structuredClone(r.finishes)]))
       document.body.dataset.source = body.source || 'private'
       historyStack.lastJson = captureSnapshot()
       historyStack.dirty = false
       clearLocalDraft()
       syncHistoryUI()
-      if (calAny || autoSyncedMep) rebuildSceneNow()
-      const notes = []
-      if (calStats.fixedAngles) notes.push(`拉正 ${calStats.fixedAngles} 处墙角`)
-      if (calStats.snappedSeams) notes.push(`贴合 ${calStats.snappedSeams} 处接缝`)
-      if (calStats.fixedWalls) notes.push(`校准 ${calStats.fixedWalls} 道隔墙`)
-      if (calStats.fixedOpenings) notes.push(`规整 ${calStats.fixedOpenings} 处门窗`)
-      if (autoSyncedMep) notes.push('同步贴合水电管线')
-      notify(notes.length
-        ? `保存前已自动校准（${notes.join('、')}），并保存到 private/project.json！`
-        : '已保存到 private/project.json（自动保留历史备份）。')
+      notify('已保存到 private/project.json（自动保留历史备份）。')
       return true
     } catch (err) {
       notify(err.message || '保存失败，请检查本地项目配置。')
@@ -536,7 +525,7 @@ function start({ project, source }) {
         return false
       }
       const next = { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
-      for (const r of project.rooms) r.finishes = structuredClone(plans[scheme][r.id] || r.finishes)
+
       return persistProject(next)
     },
     notify
@@ -618,12 +607,6 @@ function start({ project, source }) {
       }
     } else if (tool === 'lines') {
       room = null
-      if (!project.routes.length && project.rooms.length) {
-        project.routes = generateArchitecturalMep(project)
-        if (project.routes.length) {
-          notify(`已按当前户型自动生成 ${project.routes.length} 条全屋水电走线方案。`)
-        }
-      }
       route = project.routes.length ? (mepKind === 'all' ? '__all__' : '__kind__:' + mepKind) : null
     } else if (tool === 'edit') {
       mode = 'plan'
@@ -1956,6 +1939,7 @@ function start({ project, source }) {
   function autoGenerateMepRoutes() {
     const next = generateArchitecturalMep(project)
     if (!next.length) return notify('当前空间不足以生成水电回路，请先添加至少 1 个室内房间。')
+    if (project.routes.length && !confirm('将替换全部现有线路，生成待复核建议。继续？')) return
     project.routes = next
     mepKind = 'all'
     mepRoomId = ''
@@ -2063,7 +2047,8 @@ function start({ project, source }) {
         })
         const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data.error || 'AI 水电规划失败。')
-        project.routes = data.routes || []
+        if (!data.routes?.length || (project.routes.length && !confirm('用新建议替换全部现有线路？'))) return
+        project.routes = data.routes.map(rt => ({ ...rt, status: 'proposed' }))
         mepKind = 'all'
         mepRoomId = ''
         route = '__all__'
@@ -2136,7 +2121,7 @@ function start({ project, source }) {
       if (!list.length) continue
       panel.append(el('h3', title + '（' + list.length + '）'))
       for (const line of list) {
-        const b = button(line.name, () => {
+        const b = button((line.status === 'verified' ? '已核 · ' : line.status === 'proposed' ? '建议 · ' : '待核 · ') + line.name, () => {
           route = line.id === route ? (mepKind === 'all' ? '__all__' : '__kind__:' + mepKind) : line.id
           render()
         }, 'line')
@@ -2153,6 +2138,12 @@ function start({ project, source }) {
             info.append(el('p', name + '　' + point.map(v => +v.toFixed(2)).join(' / ') + ' m'))
           }
           if (line.points.length > 12) info.append(el('small', `…其余 ${line.points.length - 12} 个点位已在视图中完整绘制`))
+          info.append(button(line.status === 'verified' ? '撤销复核' : '标记已复核并计量', () => {
+            if (line.status === 'verified') line.status = 'design'
+            else if (!routeInside(project,line)) return notify('线路越界，请先修正。')
+            else line.status = 'verified'
+            render()
+          }, 'mini'))
           panel.append(info)
         }
       }
@@ -2383,7 +2374,7 @@ function start({ project, source }) {
       level: cadOpts.level === '' ? null : Number(cadOpts.level),
       elevationRoomId: cadOpts.elevationRoomId || null,
       paperScale: Number(cadOpts.paperScale || 50),
-      wallThicknessMm: Number(cadOpts.wallThicknessMm || 180),
+      wallThicknessMm: Number(project.wallThicknessMm ?? 180),
       theme: cadOpts.theme,
       baseline: cadOpts.baseline
     }
@@ -2399,7 +2390,7 @@ function start({ project, source }) {
     const svg = generateCadSvg(project, opts)
     const dlg = $('#cad-dialog')
     const canvas = $('#cad-canvas')
-    $('#cad-dialog-title').textContent = `${project.title} · CAD 施工图预览（比例 1:${opts.paperScale} · 单位 mm）`
+    $('#cad-dialog-title').textContent = `${project.title} · 草案 · 打印选实际大小 100%（比例 1:${opts.paperScale} · 单位 mm）`
     canvas.innerHTML = svg
     const svgEl = canvas.querySelector('svg')
     const zoomIn = $('#cad-zoom')
@@ -2417,7 +2408,15 @@ function start({ project, source }) {
       downloadText(cadExportFileTag(opts) + '.svg', svg, 'image/svg+xml;charset=utf-8')
       notify('已导出高清矢量施工图纸 (.svg)。')
     }
-    $('#cad-print').onclick = () => window.print()
+    $('#cad-print').onclick = () => {
+      const page = document.createElement('style')
+      const w = svgEl.getAttribute('width'), h = svgEl.getAttribute('height')
+      if (!w || !h) return notify('当前没有可打印的图纸。')
+      page.textContent = `@page {size: ${w} ${h}; margin:0} @media print {#cad-canvas svg {width:${w}!important;height:${h}!important} #cad-dialog[open]{display:block!important;margin:0!important}}`
+      document.head.append(page)
+      window.addEventListener('afterprint', () => page.remove(), { once: true })
+      window.print()
+    }
     $('#cad-close').onclick = () => dlg.close()
     dlg.showModal()
   }
@@ -2475,8 +2474,8 @@ function start({ project, source }) {
 
     const wallSel = el('select')
     for (const w of [120, 180, 200, 240]) wallSel.add(new Option(`${w} mm 双线墙体`, String(w)))
-    wallSel.value = String(cadOpts.wallThicknessMm)
-    wallSel.onchange = () => { cadOpts.wallThicknessMm = Number(wallSel.value) }
+    wallSel.value = String(opts.wallThicknessMm)
+    wallSel.onchange = () => { project.version = 2; project.wallThicknessMm = Number(wallSel.value); rebuildSceneNow() }
 
     const themeSel = el('select')
     themeSel.add(new Option('白底黑线工程图（适合直接打印 / 导出 PDF）', 'light'))
@@ -2489,7 +2488,7 @@ function start({ project, source }) {
       el('small', '导出楼层范围'), lvSel,
       ...(cadOpts.sheet === 'elevation' ? [el('small', '立面图目标空间（选单间即出完整 A/B/C/D 四面立面）'), elevRoomSel] : []),
       ...(cadOpts.sheet === 'demolition' ? [lockBaseBtn] : []),
-      el('small', '图签标注比例与双线墙厚'), scaleSel, wallSel,
+      el('small', '打印比例与全屋墙厚（轮廓为轴线，室内占半厚）'), scaleSel, wallSel,
       el('small', '预览与打印配色风格'), themeSel
     )
     panel.append(el('h3', 'CAD 施工图配置（标准毫米制）'), form)
@@ -2564,8 +2563,7 @@ function start({ project, source }) {
       <table class="brief-table"><thead><tr><th>编号</th><th>回路名称</th><th>线缆/管径</th><th>空开/阀门</th><th>负荷</th><th>估长</th></tr></thead><tbody>${brkRowsHtml}</tbody></table>
       ${furnRowsHtml ? `<h3>三、独立软装家具与 3D 资产清单（共 ${(project.items || []).length} 件）</h3><table class="brief-table"><thead><tr><th>所在房间</th><th>家具名称</th><th>宽×深×高</th><th>资产来源</th></tr></thead><tbody>${furnRowsHtml}</tbody></table>` : ''}
       <h3>四、施工技术交底要点</h3>
-      <p>1. 所有给水走顶保温下返，强弱电分槽间距 ≥ 480 mm；卫生间设 DN110 排污立管、305 mm 马桶坑距与 i=1.5% 坡度防臭地漏。</p>
-      <p>2. 本交底书可配合「施工图」导出的标准毫米级 AutoCAD DXF 与 BOQ Excel 清单同步移交施工队与主材供应商。</p>
+      <p>设计草案 · 请核对现场条件、线路来源和设备资料。自动估算及未复核项目不得用于施工或下单。</p>
     `
     $('#brief-print').onclick = () => window.print()
     $('#brief-close').onclick = () => dlg.close()
@@ -2652,6 +2650,7 @@ function start({ project, source }) {
                 rt.points.splice(e + 1, 0, [after[0], after[1], nz])
               }
             }
+            rt.status = 'design'
             notify(`已正交微调「${rt.name}」末端点位至 X=${nx}m, Z=${nz}m（支持 Ctrl+Z 撤销）。`)
             rebuildSceneNow()
           }

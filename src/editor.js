@@ -2,7 +2,6 @@ import {
   EPS, contourBounds, isSimplePolygon, pointInPolygon, polygonsOverlap, roomArea,
   roomContour, roomElevation, roomLevel, roomsVerticallyOverlap, roomWalls, signedArea
 } from './geometry.js'
-import { generateArchitecturalMep } from './mep.js'
 
 const roomKinds = [
   ['empty', '过道 / 走廊 / 纯地板空间'],
@@ -296,13 +295,13 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     project.version = 2
     room.contour = nextContour
     delete room.x; delete room.z; delete room.width; delete room.depth
-    const mepUpdated = syncRoutesWithRooms(project)
+    const invalidRoutes = hasInvalidRoutes(project)
     dirty = true
-    notify(mepUpdated ? '已更新角点坐标，水电管线已自动随新墙体贴合更新。' : '已更新角点坐标。')
+    notify(invalidRoutes ? '已更新角点坐标，原线路越界，已保留待修正。' : '已更新角点坐标。')
     onMutate({ rebuildScene: true })
   }
 
-  function syncRoutesWithRooms(project) {
+  function hasInvalidRoutes(project) {
     if (!project.routes?.length || !project.rooms?.length) return false
     const roomPolys = project.rooms.map(r => ({
       id: r.id,
@@ -324,7 +323,6 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
       if (broken) break
     }
     if (!broken) return false
-    project.routes = generateArchitecturalMep(project)
     return true
   }
 
@@ -354,9 +352,9 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     project.version = 2
     room.contour = nextContour.map(([x, z]) => [Number(x.toFixed(3)), Number(z.toFixed(3))])
     delete room.x; delete room.z; delete room.width; delete room.depth
-    const mepUpdated = syncRoutesWithRooms(project)
+    const invalidRoutes = hasInvalidRoutes(project)
     dirty = true
-    notify(mepUpdated ? okMsg + '（水电管线已自动随新墙体同步贴合）' : okMsg)
+    notify(invalidRoutes ? okMsg + '（原线路越界，已保留待修正）' : okMsg)
     onMutate({ rebuildScene: true })
     return true
   }
@@ -624,6 +622,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     if (!pendingDxf?.rooms?.length) return
     const project = getProject()
     project.version = 2
+    if (replaceAll && project.rooms.length && !confirm('替换户型会移除原房间、家具和线路，继续？')) return
     const targetRooms = replaceAll ? [] : [...project.rooms]
     let added = 0
     for (const candidate of pendingDxf.rooms) {
@@ -642,10 +641,10 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     if (!added) return notify('没有可导入的新房间（均与现有空间重叠）。')
     project.rooms = targetRooms
     if (replaceAll && project.items) project.items = []
-    project.routes = generateArchitecturalMep(project)
+    if (replaceAll) project.routes = []
     dirty = true
     setRoom(targetRooms[0]?.id || null)
-    notify(`已从 DXF 导入 ${added} 个房间，并自动生成 ${project.routes.length} 条水电走线方案。`)
+    notify(`已从 DXF 导入 ${added} 个房间，请复核水电点位。`)
     onMutate({ rebuildScene: true })
   }
 
@@ -690,8 +689,10 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
           })
         }
         project.version = 2
+        if ((project.routes.length || project.items?.length) && !confirm('替换现有户型将清除原线路和家具，继续？')) return
         project.rooms = data.rooms
-        project.routes = generateArchitecturalMep(project)
+        project.routes = []
+        project.items = []
         if (data.pixelsPerMeter) fp.pixelsPerMeter = data.pixelsPerMeter
         hideRooms = false
         dirty = true
@@ -1270,7 +1271,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         const h = Number(hInput.value)
         if (!Number.isFinite(h) || h < 1 || h > 20) { hInput.value = String(activeRoom.height); return }
         activeRoom.height = h
-        syncRoutesWithRooms(project)
+        hasInvalidRoutes(project)
         dirty = true
         onMutate({ rebuildScene: true })
       }
@@ -1309,7 +1310,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         }
         project.version = 2
         activeRoom.elevation = ev
-        syncRoutesWithRooms(project)
+        hasInvalidRoutes(project)
         dirty = true
         onMutate({ rebuildScene: true })
       }
@@ -1376,7 +1377,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         form.append(btn('删除该房间', () => {
           project.rooms = project.rooms.filter(r => r.id !== activeRoom.id)
           project.routes = project.routes.filter(rt => rt.room !== activeRoom.id)
-          syncRoutesWithRooms(project)
+          hasInvalidRoutes(project)
           if (project.items) project.items = project.items.filter(it => it.room !== activeRoom.id)
           if (project.cameras) project.cameras = project.cameras.filter(c => c.room !== activeRoom.id)
           dirty = true

@@ -553,7 +553,7 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
     if not is_outdoor:
         create_polygon_mesh(f"RC_Ceiling_{rid}", contour, elev + h, True, palette["trim"], col_level)
 
-    t = min(0.06, bounds["width"] / 12.0, bounds["depth"] / 12.0)
+    t = room.get("_wallThicknessMm", 180) / 2000.0
     openings_by_wall = {}
     for o in room.get("openings", []):
         openings_by_wall.setdefault(int(o["wall"]), []).append(o)
@@ -1337,6 +1337,7 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
     total_walls = 0
     total_openings = 0
     for room in project.get("rooms", []):
+        room["_wallThicknessMm"] = project.get("wallThicknessMm", 180)
         wc, oc = build_room_geometry(room, mats, palette, col_arch, col_openings)
         total_walls += wc
         total_openings += oc

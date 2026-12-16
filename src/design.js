@@ -1,0 +1,118 @@
+import { roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
+import { decomposeDefaultFurniture } from './furnish.js'
+
+export function furnishings(project, room) {
+  const items = (project.items || []).filter(it => it.room === room.id)
+  if (room.customFurnished || room.kind === 'empty') return items
+  const defaults = decomposeDefaultFurniture(room, new Set(items.map(i => i.id)))
+  return [...defaults.map(it => ({ ...it, preview: true })), ...items]
+}
+
+// One editable opening, two wall faces. Derived faces never enter saved JSON.
+export function resolveWalls(project, issues = []) {
+  const faces = project.rooms.map(r => ({ ...r, openings: (r.openings || []).map(o => ({ ...o })) }))
+  const walls = faces.map(roomWalls)
+  for (const [i, room] of faces.entries()) {
+    for (const o of room.openings) {
+      if (o.mirror) continue
+      const w = walls[i][o.wall]
+      if (!w || room.openWalls?.includes(o.wall)) {
+        issues.push({ room: room.id, text: '洞口所在墙面缺失或已开放' })
+        continue
+      }
+      const at = t => w.a.map((v,k) => v + w.dir[k] * t)
+      const a = at(o.offset), b = at(o.offset + o.width)
+      for (const [j, other] of faces.entries()) {
+        if (i === j || roomLevel(room) !== roomLevel(other) || Math.abs(roomElevation(room) - roomElevation(other)) > EPS) continue
+        for (const v of walls[j]) {
+          if (other.openWalls?.includes(v.index) || !pointOnSegment(...a,v.a,v.b) || !pointOnSegment(...b,v.a,v.b)) continue
+          const dist = p => Math.hypot(p[0]-v.a[0],p[1]-v.a[1])
+          const offset = Math.min(dist(a), dist(b))
+          const hit = other.openings.find(x => x.wall === v.index && x.offset < offset + o.width - EPS && x.offset + x.width > offset + EPS)
+          if (hit) {
+            if (Math.abs(hit.offset-offset) < EPS && Math.abs(hit.width-o.width) < EPS && hit.kind === o.kind && hit.height === o.height && openingSill(hit) === openingSill(o)) hit.mirror = true
+            else issues.push({ room: room.id, text: '共墙洞口冲突 · ' + other.name })
+          } else if (openingSill(o) + o.height > other.height + EPS) {
+            issues.push({ room: room.id, text: '洞口超出邻室高度 · ' + other.name })
+          } else other.openings.push({ ...o, wall: v.index, offset, mirror: true })
+        }
+      }
+    }
+  }
+  return { ...project, rooms: faces }
+}
+
+// Split at every boundary intersection, including collinear segment endpoints.
+function covered(a,b,rooms) {
+  const dx=b[0]-a[0], dz=b[1]-a[1], dy=b[2]-a[2]
+  const cuts=[0,1]
+  for (const r of rooms) {
+    if (dy) cuts.push((r.bottom-a[2])/dy,(r.top-a[2])/dy)
+    for (const w of r.walls) {
+      const x=w.a[0]-a[0], z=w.a[1]-a[1]
+      const [u,v]=w.dir, det=dx*v-dz*u
+      if (Math.abs(det)>EPS) {
+        const s=(x*dz-z*dx)/det
+        if (s>=-EPS && s<=w.length+EPS) cuts.push((x*v-z*u)/det)
+      } else if (Math.abs(x*dz-z*dx)<EPS && (dx || dz)) {
+        for (const p of [w.a,w.b]) cuts.push(dx ? (p[0]-a[0])/dx : (p[1]-a[1])/dz)
+      }
+    }
+  }
+  const sorted=cuts.filter(t=>t>=0 && t<=1).sort((x,y)=>x-y)
+  return sorted.every((v,i)=>{
+    if (!i || v-sorted[i-1]<EPS) return true
+    const t=(v+sorted[i-1])/2, h=a[2]+dy*t
+    return rooms.some(r=>h>=r.bottom-EPS && h<=r.top+EPS && pointInPolygon(a[0]+dx*t,a[1]+dz*t,r.contour))
+  })
+}
+
+const volume = r => ({ walls:roomWalls(r), contour:roomContour(r), bottom:roomElevation(r), top:roomElevation(r)+r.height })
+export function routeInside(project,route) {
+  const spaces=project.rooms.map(volume)
+  const pts=route.points.map(([x,y,z])=>[x,z,y])
+  return pts.every((p,i)=>!i || covered(pts[i-1],p,spaces))
+}
+
+export function footprint(room,item) {
+  const b=roomBounds(room), [x,,z]=item.position, a=item.rotation?.[1] || 0
+  const [w,,d]=item.size || [.9,.8,.9], [sx,,sz]=item.scale || [1,1,1]
+  return [[-1,-1],[1,-1],[1,1],[-1,1]].map(([i,j])=>{
+    const u=i*w*sx/2, v=j*d*sz/2
+    return [b.x+x+u*Math.cos(a)+v*Math.sin(a), b.z+z-u*Math.sin(a)+v*Math.cos(a)]
+  })
+}
+
+export function fits(room,item) {
+  const poly=footprint(room,item), space=volume(room)
+  const pts=poly.map(p=>[...p,space.bottom])
+  return pts.every((p,i)=>covered(p,pts[(i+1)%4],[space]))
+}
+
+export function inspectDesign(project, clearance=.8) {
+  const issues=[]
+  const model=resolveWalls(project,issues)
+  for (const room of model.rooms) {
+    const warn = text => issues.push({ room:room.id,text })
+    const items=furnishings(project,room)
+    const boxes=items.map(it=>footprint(room,it))
+    const walls=roomWalls(room)
+    for (const [i,it] of items.entries()) {
+      if (!fits(room,it)) warn(it.name+' 超出房间边界')
+      for (let j=0;j<i;j++) {
+        const top = item => item.position[1]+(item.size?.[1]??.8)*(item.scale?.[1]??1)
+        if (top(it)<=items[j].position[1] || top(items[j])<=it.position[1]) continue
+        if (polygonsOverlap(boxes[i],boxes[j])) warn(it.name+' 与 '+items[j].name+' 占地重叠')
+      }
+      for (const o of room.openings) {
+        const w=walls[o.wall]
+        if (!w || o.kind==='window') continue
+        const at=(u,v)=>w.a.map((x,k)=>x+(o.offset+u)*w.dir[k]+w.inward[k]*v)
+        const zone=[at(0,0),at(o.width,0),at(o.width,clearance),at(0,clearance)]
+        if (polygonsOverlap(boxes[i],zone)) warn(it.name+' 侵入门前预留区')
+      }
+    }
+  }
+  for (const r of project.routes) if (!routeInside(project,r)) issues.push({room:r.room,text:r.name+' 线段离开房间范围，请核查穿越路径'})
+  return issues
+}

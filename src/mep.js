@@ -604,7 +604,7 @@ export function generateArchitecturalMep(project, customPlan = null) {
     const cleaned = cleanPoints(fixedPts)
     if (cleaned.length >= 2) safeRoutes.push({ ...rt, room: ownerMeta.id, points: cleaned })
   }
-  return safeRoutes
+  return safeRoutes.map(rt => ({ ...rt, status: 'proposed' }))
 }
 
 /**
@@ -614,7 +614,7 @@ export function generateArchitecturalMep(project, customPlan = null) {
 export function buildBreakerSchedule(project) {
   const routes = Array.isArray(project?.routes) && project.routes.length
     ? project.routes
-    : generateArchitecturalMep(project)
+    : []
   const rows = []
   let wlIdx = 1
   let wmIdx = 1

@@ -511,13 +511,13 @@ export function chooseFurniturePlacement(room, env = FURNITURE_ENVELOPES[room?.k
 }
 
 /**
- * 保存前几何与角度自动校准（不破坏原有合法多边形与不引发房间重叠）：
+ * 用户主动要求的几何与角度校准（不破坏原有合法多边形与不引发房间重叠）：
  * 1. 微倾墙体自动拉正至 0°/90°（容差 ≤ 3.5°）；
  * 2. 同层相邻房间微缝自动吸附贴合（容差 ≤ 6cm）并规整至 1cm 施工精度；
  * 3. 独立隔墙（walls）自动拉直（≤ 4°）且端头自动贴合最近房墙（≤ 10cm）；
  * 4. 门窗开口宽度/偏移/高度自动防越界校准。
  */
-export function autoCalibrateProjectOnSave(project) {
+export function straightenGeometry(project) {
   const stats = { fixedAngles: 0, snappedSeams: 0, fixedWalls: 0, fixedOpenings: 0 }
   if (!project || !Array.isArray(project.rooms) || !project.rooms.length) return stats
   const round2 = v => Number(v.toFixed(2))
