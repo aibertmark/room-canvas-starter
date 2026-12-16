@@ -46,7 +46,7 @@ export function describeStair(project) {
 
 function describeOpening(o) {
   return { id: o.id, kind: o.kind, wall: o.wall, offset: round(o.offset), width: round(o.width), height: o.height, sill: openingSill(o),
-    ...(o.swing ? { swing: o.swing } : {}), ...(o.mirror ? { mirrored: true } : {}) }
+    ...(o.swing ? { swing: o.swing } : {}), ...(o.glass ? { glass: o.glass } : {}), ...(o.mirror ? { mirrored: true } : {}) }
 }
 
 function counts(openings) {

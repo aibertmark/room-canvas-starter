@@ -88,7 +88,8 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
     const h=Math.min(r.height-.08,openingSill(o)+o.height+.15)
     const panel=group(g,[0,0])
     const pane=box(panel,o.width-.07,o.height-.08,.015,0,openingSill(o)+o.height/2,-.06,0xc0e1ed)
-    pane.material.transparent=true;pane.material.opacity=.22
+    pane.material.transparent=true;pane.material.opacity=o.glass==='frosted'?.88:.22
+    if(o.glass==='frosted') pane.material.color.setHex(0xe9eef0)
     pane.castShadow=false
     box(panel,.034,o.height,.035,o.width/2-.04,openingSill(o)+o.height/2,-.05,0x433d37)
     target(panel,r,'window','窗扇')

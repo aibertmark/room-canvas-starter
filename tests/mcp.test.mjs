@@ -242,6 +242,8 @@ test('户型、门窗与独立墙编辑', async t => {
 
   const { opening } = await call('rc_edit_opening', { action: 'add', room, kind: 'window', wall: 0, offset: .5, width: 1, height: 1.2 })
   await call('rc_edit_opening', { action: 'update', room, opening: opening.id, width: 1.2, sill: .8 })
+  assert.equal((await call('rc_edit_opening', { action: 'update', room, opening: opening.id, glass: 'frosted', dryRun: true })).opening.glass, 'frosted')
+  await fails('rc_edit_opening', { action: 'update', room: 'lounge', opening: 'entry', glass: 'frosted' }, /仅用于窗/)
   const copy = await call('rc_edit_opening', { action: 'copy', room, opening: opening.id, offset: 2 })
   await fails('rc_edit_opening', { action: 'move', room, opening: copy.opening.id, offset: .6 }, /重叠/)
   await call('rc_edit_opening', { action: 'move', room, opening: copy.opening.id, offset: 3 })

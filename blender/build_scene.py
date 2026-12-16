@@ -387,6 +387,7 @@ def build_materials(project: dict, assets_dir: str):
         "frame": simple_mat("RC_BronzeFrame", "#2f2924", roughness=0.28, metallic=0.78),
         "brass": simple_mat("RC_ChampagneBrass", "#c9a66b", roughness=0.22, metallic=0.94),
         "glass": simple_mat("RC_Glass", "#e2f0f5", roughness=0.03, transmission=0.94, alpha=0.28),
+        "frosted": simple_mat("RC_FrostedGlass", "#eef2f3", roughness=0.55, transmission=0.9),
         "slot": simple_mat("RC_Slot", "#8da69c", roughness=0.75, alpha=0.42),
         "boucle": simple_mat("RC_Boucle", "#ebe4d8", roughness=0.90, sheen=0.55),
         "taupe": simple_mat("RC_TaupeFabric", "#cfc5b7", roughness=0.88, sheen=0.45),
@@ -704,7 +705,7 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
                 put_segment(f"RC_WinTop_{rid}_{o['id']}", palette["frame"], off, end, top - bar, top, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_WinL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill + bar, top - bar, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_WinR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill + bar, top - bar, frame_t, t * 0.5, col_openings)
-                put_segment(f"RC_Glass_{rid}_{o['id']}", palette["glass"], off + bar, end - bar, sill + bar, top - bar, 0.012, t * 0.5, col_openings)
+                put_segment(f"RC_Glass_{rid}_{o['id']}", palette["frosted" if o.get("glass") == "frosted" else "glass"], off + bar, end - bar, sill + bar, top - bar, 0.012, t * 0.5, col_openings)
                 opening_count += int(not o.get("mirror"))
             elif kind_o == "door":
                 put_segment(f"RC_DoorL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill, top, frame_t, t * 0.5, col_openings)
@@ -1547,7 +1548,7 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
                 cw_box(f"wf_t{oi}", s, e, top - bar, top, ft, palette["frame"], col_openings)
                 cw_box(f"wf_l{oi}", s, s + bar, sill + bar, top - bar, ft, palette["frame"], col_openings)
                 cw_box(f"wf_r{oi}", e - bar, e, sill + bar, top - bar, ft, palette["frame"], col_openings)
-                cw_box(f"wg{oi}", s + bar, e - bar, sill + bar, top - bar, 0.014, palette["glass"], col_openings)
+                cw_box(f"wg{oi}", s + bar, e - bar, sill + bar, top - bar, 0.014, palette["frosted" if op.get("glass") == "frosted" else "glass"], col_openings)
             elif op.get("kind") == "door":
                 cw_box(f"df_l{oi}", s, s + bar, sill, top, ft, palette["frame"], col_openings)
                 cw_box(f"df_r{oi}", e - bar, e, sill, top, ft, palette["frame"], col_openings)

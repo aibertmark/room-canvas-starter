@@ -118,7 +118,7 @@ function validateOpenings(openings, room, walls, at) {
   for (let i = 0; i < openings.length; i++) {
     const o = openings[i]
     const path = at + '[' + i + ']'
-    fields(o, path, ['id', 'kind', 'wall', 'offset', 'width', 'height'], ['sill', 'swing'])
+    fields(o, path, ['id', 'kind', 'wall', 'offset', 'width', 'height'], ['sill', 'swing', 'glass'])
     identifier(o.id, path + '.id')
     if (seen.has(o.id)) fail(path + '.id', '同一房间内开口 ID 重复')
     seen.add(o.id)
@@ -132,6 +132,10 @@ function validateOpenings(openings, room, walls, at) {
     const sill = openingSill(o)
     range(o.height, path + '.height', 0.2, room.height)
     if (sill + o.height > room.height + EPS) fail(path + '.height', '开口顶部超出房间层高')
+    if (Object.hasOwn(o, 'glass')) {
+      if (o.kind !== 'window') fail(path + '.glass', '仅用于窗')
+      choice(o.glass, path + '.glass', ['clear', 'frosted'])
+    }
     if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'left', 'right', 'none'])
     if (!byWall.has(o.wall)) byWall.set(o.wall, [])
     const existing = byWall.get(o.wall)
@@ -151,7 +155,7 @@ function validateCustomWallOpenings(openings, wallLen, wallHeight, at) {
   for (let i = 0; i < openings.length; i++) {
     const o = openings[i]
     const path = at + '[' + i + ']'
-    fields(o, path, ['id', 'kind', 'offset', 'width', 'height'], ['sill', 'swing'])
+    fields(o, path, ['id', 'kind', 'offset', 'width', 'height'], ['sill', 'swing', 'glass'])
     identifier(o.id, path + '.id')
     if (seen.has(o.id)) fail(path + '.id', '同一隔墙内开口 ID 重复')
     seen.add(o.id)
@@ -163,6 +167,10 @@ function validateCustomWallOpenings(openings, wallLen, wallHeight, at) {
     const sill = openingSill(o)
     range(o.height, path + '.height', 0.2, wallHeight)
     if (sill + o.height > wallHeight + EPS) fail(path + '.height', '开口顶部超出隔墙高度')
+    if (Object.hasOwn(o, 'glass')) {
+      if (o.kind !== 'window') fail(path + '.glass', '仅用于窗')
+      choice(o.glass, path + '.glass', ['clear', 'frosted'])
+    }
     if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'left', 'right', 'none'])
     for (const prev of placed) {
       if (o.offset < prev.offset + prev.width - EPS && prev.offset < o.offset + o.width - EPS) {

@@ -150,7 +150,7 @@ function findOpening(p, args, host) {
   if (owner) throw Error('门窗「' + args.opening + '」记录在邻室 ' + owner.id + '（' + owner.name + '），请在该房间修改。')
   return find(host.openings, args.opening, '门窗')
 }
-const openingKeys = ['kind', 'wall', 'offset', 'width', 'height', 'sill', 'swing']
+const openingKeys = ['kind', 'wall', 'offset', 'width', 'height', 'sill', 'swing', 'glass']
 const checkWall = (args, wall) => {
   if (args.partition && wall !== undefined) throw Error('独立隔墙的门窗不使用 wall 参数。')
 }
@@ -336,10 +336,10 @@ export function createTools(store) {
     shape: {
       room: roomKey.optional(), partition: text(48, '独立隔墙 ID，与 room 二选一').optional(), opening: text(48, '门窗 ID').optional(), id: text(48, '新门窗 ID').optional(),
       kind: openingKind.optional(), wall: int(0, 63, '房间墙下标').optional(), offset: number(0, 1000, '距墙段起点').optional(), width: number(.2, 20, '洞宽').optional(), height: number(.2, 20, '洞高').optional(),
-      sill: number(0, 20, '离地高，窗默认 0.9，其余为 0').optional(), swing: swing.optional(), clear: clear(['sill', 'swing']).optional(), ...common
+      sill: number(0, 20, '离地高，窗默认 0.9，其余为 0').optional(), swing: swing.optional(), glass: choice(['clear', 'frosted'], '窗玻璃，透明或磨砂').optional(), clear: clear(['sill', 'swing', 'glass']).optional(), ...common
     },
     actions: {
-      add: { about: '新增。', need: ['kind', 'offset', 'width', 'height'], may: ['room', 'partition', 'wall', 'sill', 'swing', 'id'], run: args => edit(args, p => {
+      add: { about: '新增。', need: ['kind', 'offset', 'width', 'height'], may: ['room', 'partition', 'wall', 'sill', 'swing', 'glass', 'id'], run: args => edit(args, p => {
         const host = openingHost(p, args)
         checkWall(args, args.wall)
         if (args.room) requireAll(args, ['wall'], '房间门窗')

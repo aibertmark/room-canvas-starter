@@ -357,7 +357,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
         wallBox(palette.frame, f0, f1, fy1 - bar, fy1, frameThick, t / 2)
         wallBox(palette.frame, f0, f0 + bar, fy0 + bar, fy1 - bar, frameThick, t / 2)
         wallBox(palette.frame, f1 - bar, f1, fy0 + bar, fy1 - bar, frameThick, t / 2)
-        const glassPane=wallBox(palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, t / 2, true, true)
+        const glassPane=wallBox(o.glass === 'frosted' ? palette.frosted : palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, t / 2, true, true)
         if(glassPane) glassPane.userData.windowId=o.id
       } else if (o.kind === 'door') {
         wallBox(palette.frame, f0, f0 + bar, fy0, fy1, frameThick, t / 2)
@@ -658,6 +658,7 @@ export function createScene(host, project, {
     glass: new THREE.MeshStandardMaterial({
       color: 0xd4e6ee, roughness: 0.42, metalness: 0, transparent: true, opacity: 0.16, depthWrite: false
     }),
+    frosted: new THREE.MeshStandardMaterial({ color: 0xe9eef0, roughness: 0.95, metalness: 0, transparent: true, opacity: 0.88 }),
     glassGrey: new THREE.MeshStandardMaterial({
       color: 0xcbd5dc, roughness: 0.25, transparent: true, opacity: 0.22, depthWrite: false
     }),
@@ -781,7 +782,7 @@ export function createScene(host, project, {
         addSeg(palette.frame, f0, f1, fy1 - bar, fy1, frameThick, true, false)
         addSeg(palette.frame, f0, f0 + bar, fy0 + bar, fy1 - bar, frameThick, true, false)
         addSeg(palette.frame, f1 - bar, f1, fy0 + bar, fy1 - bar, frameThick, true, false)
-        addSeg(palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, true, true)
+        addSeg(o.glass === 'frosted' ? palette.frosted : palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, true, true)
       } else if (o.kind === 'door') {
         addSeg(palette.frame, f0, f0 + bar, fy0, fy1, frameThick, true, false)
         addSeg(palette.frame, f1 - bar, f1, fy0, fy1, frameThick, true, false)
