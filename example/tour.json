@@ -168,5 +168,37 @@
       "pattern": "plain"
     }
   ],
-  "routes": []
+  "routes": [],
+  "items": [
+    {
+      "id": "cabinet01",
+      "name": "厨房高柜",
+      "room": "sleep",
+      "position": [
+        1,
+        0,
+        3.6
+      ],
+      "size": [
+        1.6,
+        2.2,
+        0.6
+      ],
+      "rotation": [
+        0,
+        3.141592653589793,
+        0
+      ],
+      "source": "procedural",
+      "cabinet": {
+        "type": "double",
+        "travel": 400,
+        "board": 18,
+        "back": 9,
+        "plinth": 80,
+        "shelves": 2,
+        "gap": 2
+      }
+    }
+  ]
 }

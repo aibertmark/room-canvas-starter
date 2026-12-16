@@ -189,7 +189,7 @@ export async function savePrivateAsset(name, buffer, { root = here } = {}) {
 
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
+  ...['main.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ...['three.module.js', 'three.core.js']
     .map(name => ['/vendor/' + name, 'node_modules/three/build/' + name]),

@@ -1,3 +1,5 @@
+import { constructionReview } from './review.js'
+import { housingDialog, routeDialog, cabinetDialog, csv } from './review-panel.js'
 import { cameraSet, optimizePlacement, resolveWalls, inspectDesign, routeInside, estimate, packDesign, unpackDesign } from './design.js'
 import { sheetTitles, collectCadSchedules, generateBoqCsv, generateCadDxf, generateCadSvg } from './cad.js'
 import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrate.js'
@@ -2507,15 +2509,21 @@ function start({ project: initial, source }) {
 
   function reviewPanel() {
     const model = activeDesign()
-    const issues = inspectDesign(model,clearance)
+    const issues = [...inspectDesign(model,clearance),...constructionReview(model)]
     const budget = estimate(model)
     const comparison = estimate(other)
     panel.append(el('h3', '方案 ' + scheme + ' · ' + issues.length + ' 项待检查'))
+    const change = fn => { fn(); render() }
+    panel.append(button('连续通行复核',()=>routeDialog(project,room,change,downloadText),'primary full'),
+      button('柜体开启与节点',()=>cabinetDialog(project,change,downloadText),'full'),
+      button('住宅条文复核',()=>housingDialog(project,change,downloadText),'full'),
+      button('导出施工复核清单',()=>downloadText('review-'+scheme+'.csv',
+        csv([['方案','房间','待核事项'],...issues.map(i=>[scheme,getRoom(i.room)?.name || '',i.text])]),'text/csv'),'full'))
     const gap = el('select')
     for (const n of [0.6,0.8,0.9,1,1.2]) gap.add(new Option('门前预留 ' + n*1000 + ' mm', String(n)))
     gap.value = String(clearance)
     gap.onchange = () => { clearance = Number(gap.value); render() }
-    panel.append(gap,el('p','按家具占地、90° 门扇扫掠和预留区检查，包含默认软装估算。请另核柜门与通行净宽。'))
+    panel.append(gap,el('p','按家具占地、90° 门扇扫掠和预留区检查，包含默认软装估算。施工复核按项目目标提示，连续通行请单独选点试算。'))
     for (const issue of issues) {
       panel.append(button((getRoom(issue.room)?.name || '') + ' · ' + issue.text, () => {
         level = roomLevel(getRoom(issue.room))
@@ -3086,6 +3094,7 @@ function start({ project: initial, source }) {
     $('#save').removeAttribute('href')
   }
   window.addEventListener('keydown', e => {
+    if (document.querySelector('dialog.study[open]')) return
     const mod = e.metaKey || e.ctrlKey
     if (mod && e.key.toLowerCase() === 's') {
       e.preventDefault()

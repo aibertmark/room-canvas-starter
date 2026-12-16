@@ -91,3 +91,9 @@ private/
 | 线路 | `status` 可取 `proposed`、`design`、`verified`，分别代表建议、设计、已核实。只有已核实线路进入已核长度。 |
 | 材质 | `roughness` 控制粗糙度，`tileMeters` 指贴图重复尺度，`grainAngle` 为纹理角度。 |
 | 材质与家具 | `spec` 为规格，`unitPrice` 为人民币单价。面材按净面积加 5% 损耗估算，家具按明确录入的单件计价。缺价时小计仅代表已报价部分。 |
+
+## v2 深化复核可选字段
+
+- 项目 `review` 记录通行试算目标。默认 `{"width":800,"height":2000,"sill":0}`，均为毫米。这是试算起点，具体值按项目选择。
+- 独立家具 `cabinet` 要求同时录入 `size`。示例 `{"type":"double","travel":400,"board":18,"back":9,"plinth":80,"shelves":2,"gap":2}`。依次为开启方式、抽屉行程、板厚、背板厚、踢脚高、固定层板数、门缝。长度为毫米。方式可选 left、right、double、drawer。单抽屉层板数为 0，柜体正面朝局部 +Z。
+- 房间 `housing` 为单个实测复核对象。例如 `{"use":"bedroom","area":8.5,"width":2200,"source":"虚构测量示例"}`。bedroom、combined 使用面积和短边净宽，kitchen、bathroom 使用面积，entrance、livingPath、servicePath 使用过道净宽，threshold 使用门槛高度 sill 与内外高差 delta。面积单位为平方米，长度为毫米。缺失测量值显示待测。

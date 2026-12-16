@@ -8,34 +8,63 @@ export function furnishings(project, room) {
   return [...defaults.map(it => ({ ...it, preview: true })), ...items]
 }
 
-// One editable opening, two wall faces. Derived faces never enter saved JSON.
+// Project adjacent edges onto each wall. Split at T junctions and collinear vertices.
+export function sharedEdges(rooms) {
+  const walls = rooms.map(roomWalls)
+  const edges = []
+  for (const [i, room] of rooms.entries()) {
+    for (let j = i + 1; j < rooms.length; j++) {
+      const other = rooms[j]
+      if (roomLevel(room) !== roomLevel(other) || Math.abs(roomElevation(room)-roomElevation(other)) > EPS) continue
+      for (const w of walls[i]) for (const v of walls[j]) {
+        if (w.inward[0]*v.inward[0]+w.inward[1]*v.inward[1] > -1+EPS) continue
+        const project = p => (p[0]-w.a[0])*w.dir[0]+(p[1]-w.a[1])*w.dir[1]
+        const across = p => (p[0]-w.a[0])*w.dir[1]-(p[1]-w.a[1])*w.dir[0]
+        if (Math.abs(across(v.a)) > EPS || Math.abs(across(v.b)) > EPS) continue
+        const a = project(v.a), b = project(v.b)
+        const lo = Math.max(0, Math.min(a,b)), hi = Math.min(w.length, Math.max(a,b))
+        if (hi-lo <= EPS) continue
+        const offset = t => Math.abs(t-a)
+        const reverse = Math.sign(b-a)
+        edges.push({room, other, w, v, lo, hi, offset})
+        edges.push({room:other, other:room, w:v, v:w, lo:Math.min(offset(lo),offset(hi)),
+          hi:Math.max(offset(lo),offset(hi)), offset:t => a+reverse*t})
+      }
+    }
+  }
+  return edges
+}
+
 export function resolveWalls(project, issues = []) {
   const faces = project.rooms.map(r => ({ ...r, openings: (r.openings || []).map(o => ({ ...o })) }))
-  const walls = faces.map(roomWalls)
-  for (const [i, room] of faces.entries()) {
+  const edges = sharedEdges(faces)
+  for (const room of faces) {
+    const walls = roomWalls(room)
     for (const o of room.openings) {
       if (o.mirror) continue
-      const w = walls[i][o.wall]
-      if (!w || room.openWalls?.includes(o.wall)) {
-        issues.push({ room: room.id, text: '洞口所在墙面缺失或已开放' })
+      const warn = (text, reviewOnly=false) => issues.push({ room: room.id, text, reviewOnly })
+      if (!walls[o.wall] || room.openWalls?.includes(o.wall)) {
+        warn('洞口所在墙面缺失或已开放')
         continue
       }
-      const at = t => w.a.map((v,k) => v + w.dir[k] * t)
-      const a = at(o.offset), b = at(o.offset + o.width)
-      for (const [j, other] of faces.entries()) {
-        if (i === j || roomLevel(room) !== roomLevel(other) || Math.abs(roomElevation(room) - roomElevation(other)) > EPS) continue
-        for (const v of walls[j]) {
-          if (other.openWalls?.includes(v.index) || !pointOnSegment(...a,v.a,v.b) || !pointOnSegment(...b,v.a,v.b)) continue
-          const dist = p => Math.hypot(p[0]-v.a[0],p[1]-v.a[1])
-          const offset = Math.min(dist(a), dist(b))
-          const hit = other.openings.find(x => x.wall === v.index && x.offset < offset + o.width - EPS && x.offset + x.width > offset + EPS)
-          if (hit) {
-            if (Math.abs(hit.offset-offset) < EPS && Math.abs(hit.width-o.width) < EPS && hit.kind === o.kind && hit.height === o.height && openingSill(hit) === openingSill(o)) hit.mirror = true
-            else issues.push({ room: room.id, text: '共墙洞口冲突 · ' + other.name })
-          } else if (openingSill(o) + o.height > other.height + EPS) {
-            issues.push({ room: room.id, text: '洞口超出邻室高度 · ' + other.name })
-          } else other.openings.push({ ...o, wall: v.index, offset, mirror: true })
-        }
+      const end = o.offset + o.width
+      const hits = edges.filter(e => e.room === room && e.w.index === o.wall && e.lo < end-EPS && e.hi > o.offset+EPS)
+      if (!hits.length) continue
+      const length = hits.reduce((s,e) => s+Math.min(end,e.hi)-Math.max(o.offset,e.lo),0)
+      if (new Set(hits.map(e=>e.other)).size > 1 || Math.abs(length-o.width)>EPS) {
+        warn('洞口 '+o.id+' 跨越共墙端点或 T 形交接，需拆分复核', true)
+        continue
+      }
+      for (const {other,v,lo,hi,offset} of hits) {
+        if (other.openWalls?.includes(v.index)) continue
+        const a = offset(Math.max(lo,o.offset)), b = offset(Math.min(hi,end))
+        const start = Math.max(0,Math.min(a,b)), width = Math.abs(b-a)
+        const hit = other.openings.find(x => x.wall===v.index && x.offset<start+width-EPS && x.offset+x.width>start+EPS)
+        if (hit) {
+          if (Math.abs(hit.offset-start)<EPS && Math.abs(hit.width-width)<EPS && hit.kind===o.kind && hit.height===o.height && openingSill(hit)===openingSill(o)) hit.mirror = true
+          else warn('共墙洞口冲突 · '+other.name)
+        } else if (openingSill(o)+o.height > other.height+EPS) warn('洞口超出邻室高度 · '+other.name)
+        else other.openings.push({ ...o, wall:v.index, width, offset:start, mirror:true })
       }
     }
   }

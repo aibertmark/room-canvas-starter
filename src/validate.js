@@ -1,3 +1,4 @@
+import { checks } from './review.js'
 import { routeInside, resolveWalls } from './design.js'
 // 所有坐标均为米。房间默认从 (x, 0, z) 向坐标正方向延伸，v2 支持多边形轮廓与门窗开口；共用边界不算重叠。
 import {
@@ -193,7 +194,13 @@ export function validateProject(value) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+  if (value.review !== undefined) {
+    fields(value.review, 'review', ['width','height','sill'], [])
+    integer(value.review.width, 'review.width', 100, 5000)
+    integer(value.review.height, 'review.height', 100, 5000)
+    integer(value.review.sill, 'review.sill', 0, 500)
+  }
   if (value.comparison !== undefined) {
     const pair = value.comparison
     fields(pair, 'comparison', ['active', 'other'], [])
@@ -228,11 +235,21 @@ export function validateProject(value) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource', 'housing']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
     if (room.geometryLocked !== undefined && typeof room.geometryLocked !== 'boolean') fail(at+'.geometryLocked', '须为布尔值')
+    if (room.housing !== undefined) {
+      const h=room.housing
+      const path=at+'.housing'
+      fields(h,path,['use'],['source','width','area','sill','delta'])
+      choice(h.use,path+'.use',Object.keys(checks))
+      const keys=Object.keys(checks[h.use][2])
+      fields(h,path,['use'],['source',...keys])
+      for (const k of keys) if (h[k]!==undefined) range(h[k],path+'.'+k,0,100000)
+      if (h.source!==undefined) text(h.source,path+'.source',100)
+    }
     if (room.measurementSource !== undefined) text(room.measurementSource, at+'.measurementSource', 100)
     choice(room.kind, at + '.kind', v2
       ? ['lounge', 'sleep', 'work', 'dining', 'empty', 'kitchen', 'bath', 'stair', 'courtyard', 'terrace', 'open_hall']
@@ -353,8 +370,17 @@ export function validateProject(value) {
 
   if (v2 && Object.hasOwn(value, 'items')) {
     group(value.items, 'items', 0, 512, ['room', 'position'],
-      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId', 'unitPrice', 'spec'], (item, at) => {
+      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId', 'cabinet', 'unitPrice', 'spec'], (item, at) => {
         if (item.unitPrice !== undefined) range(item.unitPrice, at + '.unitPrice', 0, 1e9)
+        if (item.cabinet !== undefined) {
+          const c=item.cabinet
+          if (!item.size) fail(at+'.size','请先录入柜体尺寸')
+          fields(c,at+'.cabinet',['type','travel','board','back','plinth','shelves','gap'],[])
+          choice(c.type,at+'.cabinet.type',['left','right','double','drawer'])
+          for (const [key,min,max] of [['travel',1,2000],['board',1,100],['back',1,100],['plinth',0,500],['shelves',0,40],['gap',0,30]]) {
+            integer(c[key],at+'.cabinet.'+key,min,max)
+          }
+        }
         if (item.spec !== undefined) text(item.spec, at + '.spec', 100)
         if (!rooms.has(item.room)) fail(at + '.room', '未找到引用的房间')
         vec(item.position, at + '.position', 3, -1000, 1000, '，单位为米')
@@ -454,6 +480,7 @@ export function validateProject(value) {
 
   const issues = []
   resolveWalls(value, issues)
-  if (issues.length) fail('rooms', issues[0].text)
+  const conflict = issues.find(i => !i.reviewOnly)
+  if (conflict) fail('rooms', conflict.text)
   return value
 }

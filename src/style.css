@@ -298,3 +298,15 @@ body[data-workspace=drawing] :is(#blender,#render,#materials,.guide-bar){display
   #cad-dialog[open],#cad-canvas{border-radius:0!important;margin:0!important;overflow:visible!important}
   #cad-canvas svg{margin:0!important}
 }
+
+.study{width:min(94vw,880px);color:var(--text);padding:20px;overflow:auto}
+.study>section:first-child,.study>section:nth-child(2),.study section section{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.study>section:first-child{justify-content:space-between}
+.study label{display:grid;gap:4px;font-size:13px;flex:1 1 128px;min-width:0}
+.study input,.study select{width:100%;min-width:0;border:1px solid #d4ded7;border-radius:8px;padding:7px;font:inherit}
+.study button{background:var(--tint);color:var(--green)}
+.study button:hover{background:#cfe3d8}
+.study svg{display:block;width:100%;height:min(40vh,380px);margin:12px 0;background:#f5f6f2;border-radius:10px}
+.study p{margin:10px 0;color:var(--muted);font-size:13px}
+.study table{width:100%;font-size:13px;text-align:center}
+.study tr:nth-child(odd){background:var(--fill)}
