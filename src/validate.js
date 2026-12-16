@@ -195,8 +195,9 @@ export function validateProject(value,{repair=false}={}) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['lighting','links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['lighting','kelvin','links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
   if (value.lighting!==undefined) choice(value.lighting,'lighting',['day','night','warm2700','cool4000'])
+  if (value.kelvin!==undefined) integer(value.kelvin,'kelvin',2000,6500)
   if (value.review !== undefined) {
     fields(value.review, 'review', ['width','height','sill'], [])
     integer(value.review.width, 'review.width', 100, 5000)

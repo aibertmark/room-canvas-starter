@@ -382,7 +382,11 @@ test('v2 支持多层别墅结构（地下室 B1、1F 挑空客厅、2F 卧室�
   // 支持单面去墙 / 纯地板空间（openWalls）并拦截越界或重复索引
   const openCorridor = structuredClone(villa)
   openCorridor.rooms[0].openWalls = [1, 2]
+  openCorridor.kelvin = 3500
   assert.equal(validateProject(openCorridor), openCorridor)
+  const badKelvin = structuredClone(openCorridor)
+  badKelvin.kelvin = 1200
+  assert.throws(() => validateProject(badKelvin), /kelvin/)
   const badOpenWall = structuredClone(villa)
   badOpenWall.rooms[0].openWalls = [9]
   assert.throws(() => validateProject(badOpenWall), /openWalls/)

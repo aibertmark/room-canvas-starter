@@ -1358,23 +1358,45 @@ export function createScene(host, project, {
     if(pending) redraw()
   }
 
+  function kelvinToColor(k) {
+    const temp = clamp(Number(k) || 3500, 2000, 6500) / 100
+    let r = 255
+    let g = temp <= 66
+      ? 99.4708025861 * Math.log(temp) - 161.1195681661
+      : 288.1221695283 * Math.pow(temp - 60, -0.0755148492)
+    let b = temp >= 66
+      ? 255
+      : temp <= 19
+        ? 0
+        : 138.5177312231 * Math.log(temp - 10) - 305.0447927307
+    if (temp > 66) r = 329.698727446 * Math.pow(temp - 60, -0.1332047592)
+    // 针对建筑室内材质适度柔化极端饱和度，保证 2000K 暖而不脏、6500K 清而不青
+    const col = new THREE.Color(clamp(r, 0, 255) / 255, clamp(g, 0, 255) / 255, clamp(b, 0, 255) / 255)
+    return col.lerp(new THREE.Color(0xffffff), 0.14)
+  }
+
   function illuminate() {
     const modeL = state.lighting || 'day'
-    const bgDay = modeL === 'warm2700' ? new THREE.Color(0xf3ece2) : modeL === 'cool4000' ? new THREE.Color(0xf0f4f8) : day
-    const sunDay = modeL === 'warm2700' ? new THREE.Color(0xffdba8) : modeL === 'cool4000' ? new THREE.Color(0xf5f9ff) : neutral
-    const lampCol = modeL === 'warm2700' ? 0xffc682 : modeL === 'cool4000' ? 0xfff8f0 : 0xffdfb8
+    const kelvin = Number.isFinite(state.kelvin)
+      ? clamp(state.kelvin, 2000, 6500)
+      : (modeL === 'warm2700' ? 2700 : modeL === 'cool4000' ? 4000 : 3500)
+    const lampColor = kelvinToColor(kelvin)
+    const lampCol = lampColor.getHex()
+    const warmFactor = clamp((4500 - kelvin) / 2500, 0, 1)
+    const bgDay = day.clone().lerp(lampColor, 0.14)
+    const sunDay = neutral.clone().lerp(lampColor, 0.44)
     scene.background.copy(night).lerp(bgDay, light)
-    if (envRT) scene.environmentIntensity = lerp(0.18, modeL === 'warm2700' ? 0.38 : 0.48, light)
-    sky.intensity = lerp(1.05, modeL === 'warm2700' ? 1.85 : 2.15, light)
+    if (envRT) scene.environmentIntensity = lerp(0.18, lerp(0.49, 0.36, warmFactor), light)
+    sky.intensity = lerp(1.05, lerp(2.18, 1.82, warmFactor), light)
     sun.color.copy(warm).lerp(sunDay, light)
-    sun.intensity = lerp(1.4, modeL === 'warm2700' ? 1.82 : 1.96, light)
+    sun.intensity = lerp(1.4, lerp(1.98, 1.80, warmFactor), light)
     for(const r of rooms) r.lightRig(r===active && travel>.94 && state.mode==='real' && !state.route,lampCol,light)
-    lamp.color.setHex(lampCol)
+    lamp.color.copy(lampColor)
     lamp.intensity = 0
     if (active) {
       lamp.position.copy(active.center)
       lamp.position.y = active.elev + active.data.height - 0.18
-      lamp.intensity = lerp(4.0, modeL === 'warm2700' ? 2.2 : 0.75, light) * smoothstep(travel, 0.45, 1)
+      lamp.intensity = lerp(4.0, lerp(0.78, 2.35, warmFactor), light) * smoothstep(travel, 0.45, 1)
     }
   }
 

@@ -121,8 +121,12 @@
       </div>
       <span id="hint"></span>
       <div class="right">
-        <div id="time" class="tabs" role="group" aria-label="光照色温">
-          <button data-light="warm2700">2700K</button><button data-light="day">白天</button><button data-light="cool4000">4000K</button><button data-light="night">夜晚</button>
+        <div id="time" class="tabs light-ctrl" role="group" aria-label="昼夜与色温控制">
+          <button data-light="day">白天</button><button data-light="night">夜晚</button>
+          <div class="kelvin-box" title="拖动滑块或悬停滚轮微调色温 (2000K–6500K)；点色温值循环切常用档">
+            <input id="kelvin-range" type="range" min="2000" max="6500" step="100" value="3500" aria-label="灯光色温 (2000K–6500K)">
+            <button type="button" id="kelvin-val" class="kelvin-val" title="点击在 2700K / 3000K / 3500K / 4000K / 5500K 间切换">3500K</button>
+          </div>
         </div>
         <div id="schemes" class="tabs" role="group" aria-label="独立设计方案">
           <button data-scheme="A">方案 A</button><button data-scheme="B">方案 B</button>

@@ -249,6 +249,13 @@ details.fold>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--t
 .plan-active .guide-bar{display:none}
 #layers{position:absolute;left:10px;bottom:10px;display:flex;gap:2px;z-index:5;padding:3px;border:1px solid var(--line);border-radius:10px;background:#fffffff5}
 #layers button{font-size:12px;min-height:30px;padding:4px 9px}
+.light-ctrl{align-items:center;gap:3px}
+.kelvin-box{display:flex;align-items:center;gap:6px;padding:0 6px 0 8px;border-left:1px solid var(--line);margin-left:2px}
+#kelvin-range{width:92px;height:6px;-webkit-appearance:none;appearance:none;border-radius:999px;background:linear-gradient(90deg,#ff9b42 0%,#ffc982 28%,#fff3e0 52%,#eef5ff 78%,#c8e0ff 100%);border:1px solid #d5dbd7;cursor:ew-resize;padding:0;margin:0}
+#kelvin-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid var(--green);box-shadow:0 1px 3px #00000030;cursor:ew-resize}
+#kelvin-range::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid var(--green);box-shadow:0 1px 3px #00000030;cursor:ew-resize}
+.kelvin-val{font-size:12px;font-variant-numeric:tabular-nums;min-width:46px;min-height:28px;padding:2px 6px;border-radius:7px;background:#fff;color:var(--green);border:1px solid #d4ded7}
+.kelvin-val:hover{background:var(--tint)}
 .review-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:6px 0 8px}
 .review-grid button{font-size:12.5px;min-height:34px;padding:6px 8px;background:var(--fill);color:var(--text);justify-content:center}
 .review-grid button:hover{background:var(--tint);color:var(--green)}

@@ -86,8 +86,15 @@ function start({ project: initial, source, readOnly }) {
   const getRoom = id => project.rooms.find(r => r.id === id)
   let base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
   const plans = { A: structuredClone(base), B: structuredClone(base) }
+  const normalizeLightMode = v => v === 'night' ? 'night' : 'day'
+  const resolveKelvin = p => {
+    if (Number.isInteger(p?.kelvin) && p.kelvin >= 2000 && p.kelvin <= 6500) return p.kelvin
+    if (p?.lighting === 'warm2700') return 2700
+    if (p?.lighting === 'cool4000') return 4000
+    return 3500
+  }
   let mode = 'real', room = null, route = null, tool = '', level = null
-  let lighting = project.lighting||'day', surface = 'wall', scope = '', accentWallIdx = '', reduced = false
+  let lighting = normalizeLightMode(project.lighting), kelvin = resolveKelvin(project), surface = 'wall', scope = '', accentWallIdx = '', reduced = false
   let scene, canRender = true
   let blenderState = null
   let blenderBusy = false
@@ -309,7 +316,8 @@ function start({ project: initial, source, readOnly }) {
     try {
       const snap = JSON.parse(rawJson)
       project = snap.project
-      lighting=project.lighting||'day'
+      lighting = normalizeLightMode(project.lighting)
+      kelvin = resolveKelvin(project)
       editor.reset(true)
       scheme = snap.scheme || 'A'
       other = snap.other || structuredClone(project)
@@ -1324,7 +1332,8 @@ function start({ project: initial, source, readOnly }) {
         project.version = 2
         const decor=interiors[th.id]
         for (const r of selected) r.stylePreset=th.id
-        lighting=project.lighting=decor.lighting
+        lighting = project.lighting = 'day'
+        kelvin = project.kelvin = th.id === 'theme_wabi' ? 2700 : th.id === 'theme_italian' ? 3000 : th.id === 'theme_french' ? 3500 : 4000
         for (const sf of ['floor', 'wall', 'wood']) {
           const mid = `${th.id}_${sf}`
           const spec = { id:mid,surface:sf,...th[sf],roughness:decor.rough[['floor','wall','wood'].indexOf(sf)],
@@ -2964,6 +2973,9 @@ function start({ project: initial, source, readOnly }) {
     pressed($('#render'), tool === 'render')
     for (const b of all('[data-mode]')) pressed(b, b.dataset.mode === mode)
     for (const b of all('[data-light]')) pressed(b, b.dataset.light === lighting)
+    const kRange = $('#kelvin-range'), kVal = $('#kelvin-val')
+    if (kRange) kRange.value = String(kelvin)
+    if (kVal) kVal.textContent = kelvin + 'K'
     for (const b of all('[data-scheme]')) pressed(b, b.dataset.scheme === scheme)
     $('.work').classList.toggle('open', !!tool)
     $('aside').inert = !tool
@@ -3073,7 +3085,7 @@ function start({ project: initial, source, readOnly }) {
         return switchMode('plan')
       }
     }
-    scene.update({ mode, room, lighting, ao, finishes: plans[scheme], route, mepRoom: tool === 'lines' ? (mepRoomId || null) : null, reduced: less, level, dragItems: tool === 'furniture' })
+    scene.update({ mode, room, lighting, kelvin, ao, finishes: plans[scheme], route, mepRoom: tool === 'lines' ? (mepRoomId || null) : null, reduced: less, level, dragItems: tool === 'furniture' })
   }
 
   syncRoomCatalog()
@@ -3153,7 +3165,48 @@ function start({ project: initial, source, readOnly }) {
   }
   $('#reduce').onclick = () => { reduced = !reduced; render() }
   for (const b of all('[data-mode]')) b.onclick = () => switchMode(b.dataset.mode)
-  for (const b of all('[data-light]')) b.onclick = () => { lighting = b.dataset.light; project.version=2; project.lighting=lighting; render() }
+  for (const b of all('[data-light]')) b.onclick = () => {
+    lighting = normalizeLightMode(b.dataset.light)
+    project.version = 2
+    project.lighting = lighting
+    project.kelvin = kelvin
+    render()
+  }
+  const applyKelvinLive = (nextK, commit = false) => {
+    kelvin = Math.max(2000, Math.min(6500, Math.round(Number(nextK) / 100) * 100))
+    const kRange = $('#kelvin-range'), kVal = $('#kelvin-val')
+    if (kRange) kRange.value = String(kelvin)
+    if (kVal) kVal.textContent = kelvin + 'K'
+    const less = motion.matches || reduced
+    scene?.update({ mode, room, lighting, kelvin, ao, finishes: plans[scheme], route, mepRoom: tool === 'lines' ? (mepRoomId || null) : null, reduced: less, level, dragItems: tool === 'furniture' })
+    if (commit) {
+      project.version = 2
+      project.lighting = lighting
+      project.kelvin = kelvin
+      recordIfMutated()
+      syncHistoryUI()
+    }
+  }
+  const kelvinRange = $('#kelvin-range'), kelvinVal = $('#kelvin-val'), kelvinBox = $('.kelvin-box')
+  if (kelvinRange) {
+    kelvinRange.oninput = e => applyKelvinLive(e.target.value, false)
+    kelvinRange.onchange = e => applyKelvinLive(e.target.value, true)
+  }
+  if (kelvinVal) {
+    const kelvinPresets = [2700, 3000, 3500, 4000, 5500]
+    kelvinVal.onclick = () => {
+      const next = kelvinPresets.find(v => v > kelvin) ?? kelvinPresets[0]
+      applyKelvinLive(next, true)
+      notify(`色温已切换为 ${next}K（可拖动滑块或悬停滚轮 2000K–6500K 自由调节）。`)
+    }
+  }
+  if (kelvinBox) {
+    kelvinBox.addEventListener('wheel', e => {
+      e.preventDefault()
+      const step = e.deltaY < 0 ? 100 : -100
+      applyKelvinLive(kelvin + step, true)
+    }, { passive: false })
+  }
   for (const b of all('[data-scheme]')) b.onclick = () => {
     if (scheme === b.dataset.scheme) return
     if (saving || aiPlanState.mepBusy || aiPlanState.furnBusy || blenderBusy) return notify('当前方案任务进行中，请在任务完成后再切换。')
@@ -3161,7 +3214,8 @@ function start({ project: initial, source, readOnly }) {
     const cam = mode !== 'plan' && room && scene?.captureCamera()
     const current = structuredClone(activeDesign())
     project = other
-    lighting=project.lighting||'day'
+    lighting = normalizeLightMode(project.lighting)
+    kelvin = resolveKelvin(project)
     other = current
     scheme = b.dataset.scheme
     base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
