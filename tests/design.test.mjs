@@ -85,3 +85,81 @@ test('图册按单页预览并保留最外侧实测轴线',()=>{
   assert.match(svg,/总宽 8205/)
   assert.doesNotMatch(svg,/>3404<|配电箱水电施工明细总表/)
 })
+
+import { cameraSet, sceneModel, optimizePlacement, furnishings } from '../src/design.js'
+import { pointInPolygon, roomContour } from '../src/geometry.js'
+test('机位位于凹多边形内部，场景构建只派生一套家具并保留原数据',()=>{
+  const p=fixture()
+  const r=p.rooms[0]
+  const original=structuredClone(p)
+  const model=sceneModel(p)
+  assert.deepEqual(model.items, furnishings(p,r))
+  assert.equal(model.rooms[0].customFurnished,true)
+  assert.deepEqual(p,original)
+  r.contour=[[0,0],[6,0],[6,1],[2,1],[2,4],[0,4]]
+  const views=cameraSet(r)
+  assert.equal(views.length,3)
+  for (const {position:[x,,z]} of views) assert.ok(pointInPolygon(x,z,roomContour(r)))
+})
+test('自动布置保留尺寸，避让凹口与门前，无法摆入时明确提示',()=>{
+  const p=fixture()
+  const r=p.rooms[0]
+  r.contour=[[0,0],[4,0],[4,1],[2,1],[2,4],[0,4]]
+  r.customFurnished=true
+  r.openings=[{wall:0,kind:'door',width:1,offset:0}]
+  const a={id:'a',name:'桌',room:r.id,size:[.6,.8,.5],position:[3,0,3]}
+  const bad={...a,id:'bad',size:[5,.8,5]}
+  const result=optimizePlacement(r,[a,{...a,id:'b'},bad])
+  assert.equal(result.items.length,2)
+  assert.ok(result.notes.some(n=>n.includes('暂不摆入')))
+  assert.deepEqual(result.items[0].size,a.size)
+  assert.deepEqual(inspectDesign({...p,items:result.items}),[])
+})
+
+test('门扇真实扇区与预留矩形分别检测，右铰链和无门扇生效',()=>{
+  const p=fixture()
+  const room=p.rooms[0]
+  room.customFurnished=true
+  const door={id:'entry',kind:'door',offset:1,width:1,height:2.1,wall:0,swing:'right'}
+  room.openings=[door]
+  p.items=[{id:'stand',room:room.id,name:'小柜',position:[1.9,0,.87],size:[.1,.8,.1]}]
+  assert.match(inspectDesign(p,.6)[0].text,/门扇/)
+  door.swing='left'
+  assert.equal(inspectDesign(p,.6).length,0)
+  door.swing='none'
+  assert.equal(inspectDesign(p,.6).length,0)
+})
+
+test('立面逐房间分页，长墙保持全长，跨楼层选房不重复',()=>{
+  const p=fixture(2)
+  p.rooms[0].width=10
+  Object.assign(p.rooms[1],{level:2,elevation:3})
+  const opts={sheet:'elevation',elevationRoomId:p.rooms[0].id}
+  assert.equal(sheetTitles(p,{sheet:'elevation'}).length,2)
+  assert.equal(sheetTitles(p,opts).length,1)
+  assert.match(generateCadSvg(p,opts),/宽 10000mm/)
+})
+
+import { calibrateProjectDimensions } from '../src/calibrate.js'
+test('实测轮廓锁定阻止间接平移和直接修改，未锁定房间可精调 1 mm',()=>{
+  const p=fixture(2)
+  p.rooms[1].geometryLocked=true
+  const shift=calibrateProjectDimensions(p,{rooms:{lounge:{width:4.801}}})
+  assert.equal(shift.ok,false)
+  assert.match(shift.validationError,/锁定/)
+  const edit=calibrateProjectDimensions(p,{rooms:{sleep:{height:3.1}},conflictPolicy:'prefer-local'})
+  assert.equal(edit.ok,false)
+  delete p.rooms[1].geometryLocked
+  const ok=calibrateProjectDimensions(p,{rooms:{lounge:{width:4.801}}})
+  assert.equal(ok.ok,true)
+  assert.equal(ok.project.rooms[0].width,4.801)
+  assert.equal(ok.changedCount,2)
+})
+test('校尺失败不丢失、缩小既有洞口',()=>{
+  const p=fixture()
+  p.rooms[0].openings=[{id:'wide',kind:'door',offset:.5,width:3,height:2.1,wall:0}]
+  const result=calibrateProjectDimensions(p,{rooms:{lounge:{width:2.5}}})
+  assert.equal(result.ok,false)
+  assert.equal(result.project.rooms[0].openings[0].width,3)
+  assert.equal(p.rooms[0].openings[0].offset,.5)
+})

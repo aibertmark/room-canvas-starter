@@ -1,4 +1,4 @@
-import { inspectDesign, routeInside, estimate, packDesign, unpackDesign } from './design.js'
+import { cameraSet, optimizePlacement, resolveWalls, inspectDesign, routeInside, estimate, packDesign, unpackDesign } from './design.js'
 import { sheetTitles, collectCadSchedules, generateBoqCsv, generateCadDxf, generateCadSvg } from './cad.js'
 import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrate.js'
 import { createEditor } from './editor.js'
@@ -250,7 +250,7 @@ function start({ project: initial, source }) {
     }
   }
 
-  const DRAFT_KEY = 'room_canvas_draft_v1'
+  const DRAFT_KEY = 'room_canvas_draft_v2_' + source + '_' + project.title
   let draftTimer = 0
   function saveLocalDraft() {
     clearTimeout(draftTimer)
@@ -302,6 +302,7 @@ function start({ project: initial, source }) {
     try {
       const snap = JSON.parse(rawJson)
       project = snap.project
+      editor.reset(true)
       scheme = snap.scheme || 'A'
       other = snap.other || structuredClone(project)
       plans.A = snap.plans.A
@@ -391,6 +392,7 @@ function start({ project: initial, source }) {
               const d = await r.json().catch(() => ({}))
               if (!r.ok) return notify(d.error || '切换方案失败。', true)
               historyStack.restoring = true
+              editor.reset(true)
               ;({ project, scheme, other } = unpackDesign(d.project))
               base = Object.fromEntries(project.rooms.map(rm => [rm.id, structuredClone(rm.finishes)]))
               plans.A = structuredClone(base); plans.B = structuredClone(base)
@@ -450,6 +452,7 @@ function start({ project: initial, source }) {
             const body = await r.json().catch(() => ({}))
             if (!r.ok) throw new Error(body.error || '恢复失败')
             historyStack.restoring = true
+            editor.reset(true)
             ;({ project, scheme, other } = unpackDesign(body.project))
             base = Object.fromEntries(project.rooms.map(rm => [rm.id, structuredClone(rm.finishes)]))
             plans.A = structuredClone(base)
@@ -474,7 +477,10 @@ function start({ project: initial, source }) {
     }
   }
 
+  let saving = false
   async function persistProject(payload) {
+    if (saving) { notify('正在保存，当前修改会保留在草稿中。'); return false }
+    saving = true
     try {
       const before = captureSnapshot()
       payload = structuredClone(packDesign(payload, scheme, other))
@@ -509,8 +515,10 @@ function start({ project: initial, source }) {
       notify('已保存到 private/project.json（自动保留历史备份）。')
       return true
     } catch (err) {
-      notify(err.message || '保存失败，请检查本地项目配置。')
+      notify(err.message || '保存失败，请检查本地项目配置。', true)
       return false
+    } finally {
+      saving = false
     }
   }
 
@@ -604,6 +612,7 @@ function start({ project: initial, source }) {
     tool = tool === next ? '' : next
     route = null
     if (tool === 'finish') {
+      accentWallIdx = ''
       mode = 'real'
       scope = room || ''
     } else if (tool === 'furniture') {
@@ -767,6 +776,7 @@ function start({ project: initial, source }) {
     const jumpCamBtn = button('飞至该机位', () => {
       if (!activeCamObj) return notify('请先在上方选择一个已保存机位。')
       if (mode === 'plan') mode = 'real'
+      if (!scene) render()
       const rmId = scene?.jumpToCamera(activeCamObj)
       if (rmId) { room = rmId; notify(`已飞至渲染机位「${activeCamObj.name}」，可微调后重存。`) }
       else notify('请先切至 3D 视图再预览机位。')
@@ -790,6 +800,24 @@ function start({ project: initial, source }) {
     renameCamBtn.disabled = !activeCamObj
     delCamBtn.disabled = !activeCamObj
     camActRow.append(jumpCamBtn, renameCamBtn, delCamBtn)
+    const autoViews = button('生成本房间三个机位', () => {
+      const selected = getRoom(room)
+      if (!selected) return notify('请先进入要拍摄的房间。')
+      const cameras = project.cameras || []
+      const views = cameraSet(selected)
+      if (cameras.length + views.length > 64) return notify('机位数量将超过 64 个。')
+      for (const v of views) {
+        const id = v.id
+        let n=1
+        while (cameras.some(c=>c.id===v.id)) v.id = id+'_'+n++
+        cameras.push(v)
+      }
+      project.version=2
+      project.cameras=cameras
+      renderOpts.camera=views[0].id
+      scene?.jumpToCamera(views[0])
+      render()
+    },'muted full')
 
     const engineSel = el('select')
     engineSel.add(new Option('Cycles 光追（推荐）', 'cycles'))
@@ -873,7 +901,7 @@ function start({ project: initial, source }) {
     form.append(
       el('small', '渲染算力方案（可插拔）'), backendSel,
       el('p', activeBackend?.reason || ''),
-      el('small', '相机机位（支持飞回预览/重命名/删除）'), camSel, camActRow, captureCamBtn,
+      el('small', '相机机位（支持飞回预览/重命名/删除）'), camSel, camActRow, autoViews, captureCamBtn,
       el('small', '渲染引擎'), engineSel,
       el('small', '输出分辨率'), resSel,
       el('small', '采样数'), smpSel,
@@ -1362,8 +1390,30 @@ function start({ project: initial, source }) {
     }
 
     // 实时自由调色 & 新增自定义材质（支持本地贴图上传）
-    const activeMatId = selected[0] ? plans[scheme][selected[0].id][surface] : ''
+    const activeMatId = (accentWallIdx !== '' && surface === 'wall' && activeRoomObj?.wallFinishes?.[accentWallIdx]) ||
+      (selected[0] ? plans[scheme][selected[0].id][surface] : '')
     const activeMat = project.materials.find(m => m.id === activeMatId)
+    const optics = el('section', '', 'detail edit-form')
+    if (activeMat) {
+      optics.append(el('strong','材质参数 · '+activeMat.name), el('small','同步应用于本方案所有使用该材质的表面'))
+      for (const [key,label,min,max,step,initial] of [
+        ['tileMeters','纹理重复周期（米）',.05,20,.05,2],
+        ['grainAngle','纹理方向（度）',-360,360,1,0],
+        ['roughness','粗糙度',0,1,.01,({wall:.86,floor:.62,wood:.53})[activeMat.surface]]
+      ]) {
+        const input = el('input')
+        Object.assign(input,{type:'number',min,max,step,value:activeMat[key] ?? initial})
+        input.setAttribute('aria-label',label)
+        input.onchange = () => {
+          if (!input.checkValidity() || !Number.isFinite(input.valueAsNumber)) return input.reportValidity()
+          activeMat[key] = input.valueAsNumber
+          const cam = room && scene?.captureCamera()
+          rebuildSceneNow()
+          if (cam) scene?.jumpToCamera(cam)
+        }
+        optics.append(el('small',label),input)
+      }
+    }
     const customBox = el('section', '', 'detail edit-form')
     if (activeMat) {
       const liveRow = el('div', '', 'color-row')
@@ -1507,7 +1557,7 @@ function start({ project: initial, source }) {
         for (const r of rooms) r.finishes = structuredClone(plans[scheme][r.id])
       }
     }, 'primary')
-    panel.append(target, themeRow, tabs, ...(wallSelWrap ? [wallSelWrap] : []), grid, phMatBox, customBox,
+    panel.append(target, themeRow, tabs, ...(wallSelWrap ? [wallSelWrap] : []), grid, optics, phMatBox, customBox,
       button('恢复所选范围的' + surfaces[surface], () => {
         for (const r of selected) plans[scheme][r.id][surface] = base[r.id][surface]
         render()
@@ -1680,6 +1730,8 @@ function start({ project: initial, source }) {
         const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data.error || 'AI 软装规划失败。')
         project.version = 2
+        if (getRoom(targetRoom.id) !== targetRoom) return notify('方案已切换，请重新规划。')
+        if (!confirm(['新布局共 '+data.count+' 件，替换本房间家具？',...(data.notes||[])].join('\n'))) return
         targetRoom.customFurnished = true
         project.items = [...(project.items || []).filter(it => it.room !== targetRoom.id), ...(data.items || [])]
         aiPlanState.furnNotes = data.notes || []
@@ -1730,6 +1782,17 @@ function start({ project: initial, source }) {
       rebuildSceneNow()
     }
 
+    panel.append(button('优化独立家具位置 · 保持尺寸', () => {
+      const items = project.items.filter(i=>i.room===targetRoom.id)
+      if (!items.length || !targetRoom.customFurnished) return notify('请先把默认家具转为独立件。')
+      const host = resolveWalls(project).rooms.find(r=>r.id===targetRoom.id)
+      const result = optimizePlacement(host,items,clearance)
+      if (result.items.length !== items.length) return notify('无法完整放下，保留原布局。请减少家具或调整预留距离。')
+      if (!result.notes.length) return notify('未发现需要移动的家具。')
+      if (!confirm(result.notes.join('\n')+'\n应用新位置？')) return
+      project.items = project.items.map(it=>result.items.find(x=>x.id===it.id)||it)
+      rebuildSceneNow()
+    },'muted full'))
     panel.append(el('h3', '一键添加意式轻奢家具'))
     const pGrid = el('div', '', 'preset-grid')
     for (const p of furniturePresets) {
@@ -2048,6 +2111,7 @@ function start({ project: initial, source }) {
       notify('正在解析个性化水电需求并计算全屋正交管路与配电箱回路…', true)
       render()
       try {
+        const original = captureSnapshot()
         const res = await fetch('/api/mep/plan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2055,6 +2119,7 @@ function start({ project: initial, source }) {
         })
         const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data.error || 'AI 水电规划失败。')
+        if (original !== captureSnapshot()) return notify('户型已更改，请按当前数据重新规划。')
         if (!data.routes?.length || (project.routes.length && !confirm('用新建议替换全部现有线路？'))) return
         project.routes = data.routes.map(rt => ({ ...rt, status: 'proposed' }))
         mepKind = 'all'
@@ -2202,7 +2267,7 @@ function start({ project: initial, source }) {
     const mkCalInput = (label, placeholder, val, onChg) => {
       const wrap = el('label', label)
       const inp = el('input')
-      inp.type = 'number'; inp.step = '0.01'; inp.min = '0.5'; inp.max = '100'
+      inp.type = 'number'; inp.step = '0.001'; inp.min = '0.5'; inp.max = '100'
       inp.placeholder = placeholder
       inp.value = val ?? ''
       inp.oninput = () => { onChg(inp.value); calState.preview = null }
@@ -2333,6 +2398,7 @@ function start({ project: initial, source }) {
     }
 
     const applyBtn = button('应用尺寸校正并保存到本地项目', async () => {
+      if (calState.recomputeMep && project.routes.length && !confirm('此次校正会替换全部原线路并保存，确认继续？')) return
       const res = calibrateProjectDimensions(project, buildSpec())
       calState.preview = res
       if (!res.ok) {
@@ -2360,6 +2426,7 @@ function start({ project: initial, source }) {
       calState.rooms = {}
       calState.preview = null
       syncRoomCatalog()
+      historyStack.lastJson = captureSnapshot()
       notify(`已完成全屋联动校正（同步更新 ${res.changedCount} 个空间、门窗、标高与水电管路）并保存备份！`)
       rebuildSceneNow()
     }, 'primary')
@@ -2448,7 +2515,7 @@ function start({ project: initial, source }) {
     for (const n of [0.6,0.8,0.9,1,1.2]) gap.add(new Option('门前预留 ' + n*1000 + ' mm', String(n)))
     gap.value = String(clearance)
     gap.onchange = () => { clearance = Number(gap.value); render() }
-    panel.append(gap,el('p','按家具占地和门前矩形检查，包含默认软装估算。请另核实际开启轨迹和通行净宽。'))
+    panel.append(gap,el('p','按家具占地、90° 门扇扫掠和预留区检查，包含默认软装估算。请另核柜门与通行净宽。'))
     for (const issue of issues) {
       panel.append(button((getRoom(issue.room)?.name || '') + ' · ' + issue.text, () => {
         level = roomLevel(getRoom(issue.room))
@@ -2501,8 +2568,8 @@ function start({ project: initial, source }) {
       ['furn', '02 平面家具布置图（独立家具+朝向轮廓）'],
       ['ceiling', '03 天花吊顶布置图（二级吊顶+反光灯槽+空调风口+筒灯）'],
       ['switch', '04 开关灯具控制虚线图（单/双控开关+弧形控制虚线）'],
-      ['mep', '05 给排水与强弱电综合水电图（含排污/地漏/配电箱表）'],
-      ['elevation', '06 室内主要墙面展开立面图（支持选任意房间四面立面）'],
+      ['mep', '05 给排水与强弱电综合水电图（排水待复核，含配电箱表）'],
+      ['elevation', '06 室内主要墙面展开立面图（逐房间显示有效墙面）'],
       ['combined', '单图综合总图（墙体+尺寸+家具+水电排水叠加）']
     ]) sheetSel.add(new Option(label, k))
     sheetSel.value = cadOpts.sheet
@@ -2512,13 +2579,17 @@ function start({ project: initial, source }) {
     lvSel.add(new Option('全部楼层排布在同一套图纸', ''))
     for (const lv of distinctLevels()) lvSel.add(new Option(`仅导出 ${formatLevel(lv)}`, String(lv)))
     lvSel.value = cadOpts.level
-    lvSel.onchange = () => { cadOpts.level = lvSel.value; render() }
+    lvSel.onchange = () => { cadOpts.level = lvSel.value; cadOpts.elevationRoomId = ''; render() }
 
     const elevRoomSel = el('select')
-    elevRoomSel.add(new Option('自动选取本层代表空间（每间 2 面立面）', ''))
-    for (const r of project.rooms) elevRoomSel.add(new Option(`完整四面立面：[${formatLevel(roomLevel(r))}] ${r.name}`, r.id))
+    elevRoomSel.add(new Option('逐房间出图（全部有效墙面）', ''))
+    for (const r of project.rooms) elevRoomSel.add(new Option(`全部有效立面：[${formatLevel(roomLevel(r))}] ${r.name}`, r.id))
     elevRoomSel.value = cadOpts.elevationRoomId
-    elevRoomSel.onchange = () => { cadOpts.elevationRoomId = elevRoomSel.value }
+    elevRoomSel.onchange = () => {
+      cadOpts.elevationRoomId = elevRoomSel.value
+      if (elevRoomSel.value) cadOpts.level = String(roomLevel(getRoom(elevRoomSel.value)))
+      render()
+    }
 
     const lockBaseBtn = button(cadOpts.hasBaseline ? '重新锁定当前户型为原始结构基准（已锁定 ✓）' : '锁定当前户型为原始结构基准（用于拆改图对比）', async () => {
       const res = await fetch('/api/baseline', {
@@ -2553,7 +2624,7 @@ function start({ project: initial, source }) {
     form.append(
       el('small', '施工图专业与图集'), sheetSel,
       el('small', '导出楼层范围'), lvSel,
-      ...(cadOpts.sheet === 'elevation' ? [el('small', '立面图目标空间（选单间即出完整 A/B/C/D 四面立面）'), elevRoomSel] : []),
+      ...(cadOpts.sheet === 'elevation' ? [el('small', '立面图目标空间（选单间列出所有有效墙面）'), elevRoomSel] : []),
       ...(cadOpts.sheet === 'demolition' ? [lockBaseBtn] : []),
       el('small', '打印比例与全屋墙厚（轮廓为轴线，室内占半厚）'), scaleSel, wallSel,
       el('small', '预览与打印配色风格'), themeSel
@@ -2603,30 +2674,32 @@ function start({ project: initial, source }) {
   }
 
   function openBriefingDialog() {
-    const sched = collectCadSchedules(project, { level: currentCadOptions().level })
+    const model = activeDesign()
+    const sched = collectCadSchedules(model, { level: currentCadOptions().level })
+    const esc = v => String(v ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
     const brk = sched.breakerSchedule
     const matName = id => (project.materials || []).find(m => m.id === id)?.name || id
     const dlg = $('#brief-dialog')
     const body = $('#brief-body')
     $('#brief-title').textContent = `${project.title} · 整案设计交底与施工汇报书`
     const roomRowsHtml = sched.rooms.map(r => {
-      const rm = getRoom(r.id)
-      return `<tr><td>${r.levelLabel}</td><td>${r.name}</td><td>${r.widthMm}×${r.depthMm}×${r.heightMm}</td><td>${r.area} m²</td><td>${matName(rm?.finishes?.floor)} / ${matName(rm?.finishes?.wall)}</td></tr>`
+      const rm = model.rooms.find(x=>x.id===r.id)
+      return `<tr><td>${r.levelLabel}</td><td>${esc(r.name)}</td><td>${r.widthMm}×${r.depthMm}×${r.heightMm}</td><td>${r.area} m²</td><td>${esc(matName(rm?.finishes?.floor))} / ${esc(matName(rm?.finishes?.wall))}</td></tr>`
     }).join('')
     const brkRowsHtml = brk.rows.map(b =>
-      `<tr><td>${b.code}</td><td>${b.name}</td><td>${b.wire}</td><td>${b.breaker}</td><td>${b.powerKw > 0 ? b.powerKw + ' kW' : '-'}</td><td>${b.lengthM} m</td></tr>`
+      `<tr><td>${b.code}</td><td>${esc(b.name)}</td><td>${esc(b.wire)}</td><td>${esc(b.breaker)}</td><td>${b.powerKw > 0 ? b.powerKw + ' kW' : '-'}</td><td>${b.lengthM} m</td></tr>`
     ).join('')
     const furnRowsHtml = (project.items || []).map(it => {
       const rm = getRoom(it.room)
       const [sw, sh, sd] = it.size || [0.9, 0.8, 0.9]
       const [sx, sy, sz] = it.scale || [1, 1, 1]
-      return `<tr><td>${rm?.name || it.room}</td><td>${it.name}</td><td>${(sw * sx).toFixed(2)}×${(sd * sz).toFixed(2)}×${(sh * sy).toFixed(2)} m</td><td>${it.asset || it.source || 'procedural'}</td></tr>`
+      return `<tr><td>${esc(rm?.name || it.room)}</td><td>${esc(it.name)}</td><td>${(sw * sx).toFixed(2)}×${(sd * sz).toFixed(2)}×${(sh * sy).toFixed(2)} m</td><td>${esc(it.asset || it.source || 'procedural')}</td></tr>`
     }).join('')
     body.innerHTML = `
-      <p><strong>项目名称：</strong>${project.title}　|　<strong>总空间数：</strong>${sched.rooms.length} 间　|　<strong>总面积：</strong>${sched.totalArea} m²　|　<strong>日期：</strong>${new Date().toISOString().slice(0, 10)}</p>
+      <p><strong>项目名称：</strong>${esc(project.title)}　|　<strong>总空间数：</strong>${sched.rooms.length} 间　|　<strong>总面积：</strong>${sched.totalArea} m²　|　<strong>日期：</strong>${new Date().toISOString().slice(0, 10)}</p>
       <h3>一、各楼层空间尺寸与主材配置</h3>
       <table class="brief-table"><thead><tr><th>楼层</th><th>房间名称</th><th>宽×深×高 (mm)</th><th>面积</th><th>地面 / 墙面主材</th></tr></thead><tbody>${roomRowsHtml}</tbody></table>
-      <h3>二、配电箱系统与给排水回路表（装机 ${brk.totalInstalledKw} kW · 计算负荷 ${brk.demandKw} kW · ${brk.recommendedMain}）</h3>
+      <h3>二、配电箱系统与给排水回路表（装机 ${brk.totalInstalledKw} kW · 计算负荷 ${brk.demandKw} kW · ${esc(brk.recommendedMain)}）</h3>
       <table class="brief-table"><thead><tr><th>编号</th><th>回路名称</th><th>线缆/管径</th><th>空开/阀门</th><th>负荷</th><th>估长</th></tr></thead><tbody>${brkRowsHtml}</tbody></table>
       ${furnRowsHtml ? `<h3>三、独立软装家具与 3D 资产清单（共 ${(project.items || []).length} 件）</h3><table class="brief-table"><thead><tr><th>所在房间</th><th>家具名称</th><th>宽×深×高</th><th>资产来源</th></tr></thead><tbody>${furnRowsHtml}</tbody></table>` : ''}
       <h3>四、施工技术交底要点</h3>
@@ -2645,7 +2718,7 @@ function start({ project: initial, source }) {
     const label = Array.isArray(data.contour) ? '包络宽 ' : '宽 '
     const lvText = distinctLevels().length > 1 ? ` · ${formatLevel(roomLevel(data))}（标高 ${roomElevation(data)} m）` : ''
     panel.append(el('h3', '房间尺寸' + lvText),
-      el('p', label + (+box.width.toFixed(2)) + ' m　进深 ' + (+box.depth.toFixed(2)) + ' m'),
+      el('p', label + (+box.width.toFixed(3)) + ' m　进深 ' + (+box.depth.toFixed(3)) + ' m'),
       el('p', '层高 ' + data.height + ' m　面积 ' + area.toFixed(2) + ' m²'))
     if (data.openings?.length) {
       const doors = data.openings.filter(o => o.kind === 'door').length
@@ -2907,6 +2980,11 @@ function start({ project: initial, source }) {
   $('#materials').onclick = () => show('finish')
   $('#furniture').onclick = () => show('furniture')
   $('#lines').onclick = () => show('lines')
+  $('#workspace-mode').onchange = e => {
+    document.body.dataset.workspace = e.target.value
+    if (tool) show(tool)
+    if (e.target.value === 'drawing') switchMode('plan')
+  }
   $('#review').onclick = () => show('review')
   for (const btn of all('[data-layer]')) btn.onclick = () => {
     const key = btn.dataset.layer
@@ -2965,8 +3043,9 @@ function start({ project: initial, source }) {
   for (const b of all('[data-light]')) b.onclick = () => { lighting = b.dataset.light; render() }
   for (const b of all('[data-scheme]')) b.onclick = () => {
     if (scheme === b.dataset.scheme) return
+    if (saving || aiPlanState.mepBusy || aiPlanState.furnBusy || blenderBusy) return notify('当前方案任务进行中，请在任务完成后再切换。')
     if (!project.rooms.length) return notify('请完成当前户型后再切换。')
-    const cam = room && scene?.captureCamera()
+    const cam = mode !== 'plan' && room && scene?.captureCamera()
     const current = structuredClone(activeDesign())
     project = other
     other = current
@@ -2974,7 +3053,16 @@ function start({ project: initial, source }) {
     base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
     plans.A = structuredClone(base)
     plans.B = structuredClone(base)
-    editor.reset()
+    editor.reset(true)
+    Object.assign(calState, { overall:{ width:'', depth:'' }, floors:{}, rooms:{}, filterLevel:'', recomputeMep:false })
+    Object.assign(renderOpts, {
+      backend:project.render?.backend || 'local-metal', camera:project.cameras?.[0]?.id || '',
+      engine:project.render?.engine || 'cycles', resolution:(project.render?.resolution || [1280,720]).join('x'),
+      samples:project.render?.samples || 64, denoise:project.render?.denoise !== false
+    })
+    Object.assign(aiPlanState, { mepNotes:[], furnNotes:[], mepSource:'', furnSource:'' })
+    cadOpts.elevationRoomId = ''
+    cadOpts.level = ''
     route = null
     accentWallIdx = ''
     calState.preview = null

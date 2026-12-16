@@ -279,3 +279,22 @@ details.fold>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--t
   #cad-dialog-title{font-size:12px}
   #cad-dialog[open]{grid-template-columns:minmax(0,1fr)}
 }
+.draft-banner{width:max-content;max-width:94%}
+.draft-banner button.save-now{background:var(--green);color:white}
+@media(max-width:760px){.draft-banner{top:8px;font-size:12px;padding:4px 6px}.draft-banner button{padding:3px 7px}}
+#workspace-mode{font-size:13px;padding:6px;flex:none;background:#f3f6f3;color:var(--green)}
+body[data-workspace=simple] :is(#edit,#calibrate,#lines,#cad,#blender,#render,.guide-bar),
+body[data-workspace=drawing] :is(#blender,#render,#materials,.guide-bar){display:none}
+@media(max-width:1480px){.tools button svg{display:none}.tools button{padding-inline:7px}}
+@media(max-width:760px){
+  header .identity{flex:1 1 50%}
+  .identity div{max-width:100%}
+  .identity small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  header .identity h1{flex:none}
+  #workspace-mode{max-width:35%;padding:4px}
+  body[data-workspace=simple] .tools{grid-template-columns:repeat(4,1fr)}
+}
+@media print {
+  #cad-dialog[open],#cad-canvas{border-radius:0!important;margin:0!important;overflow:visible!important}
+  #cad-canvas svg{margin:0!important}
+}

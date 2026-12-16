@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { resolveWalls } from './design.js'
+import { sceneModel } from './design.js'
 import { randomUUID } from 'node:crypto'
 import { lstat, readFile, writeFile, unlink } from 'node:fs/promises'
 import path from 'node:path'
@@ -77,7 +77,7 @@ export async function buildBlenderScene({ root = repoRoot, exportGlb = false } =
   const glbPath = path.join(root, 'private', 'assets', 'blender_preview.glb')
   const scriptPath = path.join(repoRoot, 'blender', 'build_scene.py')
   const snapshot = path.join(root, 'private', '.build-' + randomUUID() + '.json')
-  const model = resolveWalls(JSON.parse(await readFile(projectPath, 'utf8')))
+  const model = sceneModel(JSON.parse(await readFile(projectPath, 'utf8')))
   const args = ['-b', '--python-exit-code', '1', '--python', scriptPath, '--', '--project', snapshot, '--output', blendPath]
   if (exportGlb) args.push('--export-glb', glbPath)
 

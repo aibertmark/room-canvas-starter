@@ -205,7 +205,10 @@ export function validateProject(value) {
   text(value.title, 'title', 100)
 
   const materials = group(value.materials, 'materials', 3, 256,
-    ['surface', 'color'], ['pattern', 'texture', 'unitPrice', 'spec'], (item, at) => {
+    ['surface', 'color'], ['pattern', 'texture', 'unitPrice', 'spec', 'roughness', 'tileMeters', 'grainAngle'], (item, at) => {
+      if (item.roughness !== undefined) range(item.roughness, at + '.roughness', 0, 1)
+      if (item.tileMeters !== undefined) range(item.tileMeters, at + '.tileMeters', 0.05, 20)
+      if (item.grainAngle !== undefined) range(item.grainAngle, at + '.grainAngle', -360, 360)
       if (item.unitPrice !== undefined) range(item.unitPrice, at + '.unitPrice', 0, 1e9)
       if (item.spec !== undefined) text(item.spec, at + '.spec', 100)
       choice(item.surface, at + '.surface', surfaces)
@@ -225,10 +228,12 @@ export function validateProject(value) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
+    if (room.geometryLocked !== undefined && typeof room.geometryLocked !== 'boolean') fail(at+'.geometryLocked', '须为布尔值')
+    if (room.measurementSource !== undefined) text(room.measurementSource, at+'.measurementSource', 100)
     choice(room.kind, at + '.kind', v2
       ? ['lounge', 'sleep', 'work', 'dining', 'empty', 'kitchen', 'bath', 'stair', 'courtyard', 'terrace', 'open_hall']
       : ['lounge', 'sleep', 'work', 'dining', 'empty'])

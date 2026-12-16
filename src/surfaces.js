@@ -86,10 +86,12 @@ function pattern({ color, pattern: kind }) {
   return ctx.canvas
 }
 
-function tiled(image) {
+function tiled(image, item = {}) {
   const texture = new THREE.Texture(image)
   texture.colorSpace = THREE.SRGBColorSpace
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+  texture.repeat.setScalar(2 / (item.tileMeters || 2))
+  texture.rotation = THREE.MathUtils.degToRad(item.grainAngle || 0)
   texture.anisotropy = 4
   texture.needsUpdate = true
   return texture
@@ -106,6 +108,7 @@ export function createSurfaces(materials, redraw, report) {
 
   function create(surface) {
     const mat = new THREE.MeshStandardMaterial({ roughness: roughness[surface] })
+    mat.userData.baseRoughness = mat.roughness
     bindings.set(mat, null)
     return mat
   }
@@ -118,6 +121,8 @@ export function createSurfaces(materials, redraw, report) {
       const ctx = paper(256)
       ctx.drawImage(mat.map.image, 0, 0, 256, 256)
       const mixed = tiled(ctx.canvas)
+      mixed.repeat.copy(texture.repeat)
+      mixed.rotation = texture.rotation
       mixed.generateMipmaps = false
       mixed.minFilter = THREE.LinearFilter
       blends.set(mat, { ctx, mixed, from: mat.map.image, texture, start: performance.now() })
@@ -135,9 +140,10 @@ export function createSurfaces(materials, redraw, report) {
     if (bindings.get(mat)?.id === id) return
     const item = library.get(id)
     if (!item) return
+    mat.roughness = item.roughness ?? mat.userData.baseRoughness
     const token = { id }
     bindings.set(mat, token)
-    if (!cache.has(id)) cache.set(id, tiled(pattern(item)))
+    if (!cache.has(id)) cache.set(id, tiled(pattern(item),item))
     const fallback = cache.get(id)
     if (!item.texture || assets.has(id)) {
       replace(mat, assets.get(id) || fallback, animate)
@@ -148,7 +154,7 @@ export function createSurfaces(materials, redraw, report) {
       const url = '/assets/' + encodeURIComponent(item.texture)
       const loading = new THREE.ImageLoader().loadAsync(url).then(image => {
         if (disposed) return null
-        const map = tiled(image)
+        const map = tiled(image,item)
         assets.set(id, map)
         return map
       }).catch(() => null).finally(() => pending.delete(id))
@@ -209,7 +215,7 @@ export function createSurfaces(materials, redraw, report) {
       assets.get(item.id).dispose()
       assets.delete(item.id)
     }
-    const nextTex = tiled(pattern(item))
+    const nextTex = tiled(pattern(item),item)
     cache.set(item.id, nextTex)
     for (const [mat, token] of bindings) {
       if (token?.id === item.id) {

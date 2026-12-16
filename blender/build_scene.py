@@ -281,7 +281,7 @@ def build_materials(project: dict, assets_dir: str):
             bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
             tc = nt.nodes.new("ShaderNodeTexCoord")
             mapping = nt.nodes.new("ShaderNodeMapping")
-            mapping.inputs["Scale"].default_value = (0.75, 0.75, 0.75)
+            mapping.inputs["Scale"].default_value = (1.0, 1.0, 1.0)
             nt.links.new(tc.outputs["UV"], mapping.inputs["Vector"])
 
             img = bpy.data.images.load(tex_path, check_existing=True)
@@ -320,6 +320,14 @@ def build_materials(project: dict, assets_dir: str):
                 set_bsdf_input(bsdf, "Roughness", 0.42 if item.get("surface") == "floor" else 0.72)
         else:
             build_procedural_pbr(mat, item["color"], item.get("surface", "wall"), item.get("pattern", "plain"))
+        for node in mat.node_tree.nodes:
+            if node.type == "MAPPING":
+                scale = 2.0 / float(item.get("tileMeters", 2.0))
+                node.inputs["Scale"].default_value = tuple(v * scale for v in node.inputs["Scale"].default_value)
+                node.inputs["Rotation"].default_value[2] = -math.radians(float(item.get("grainAngle", 0)))
+            if node.type == "BSDF_PRINCIPLED" and "roughness" in item:
+                if not node.inputs["Roughness"].is_linked:
+                    set_bsdf_input(node, "Roughness", float(item["roughness"]))
         mats[item["id"]] = mat
 
     def simple_mat(name, hex_color, roughness=0.55, metallic=0.0, transmission=0.0, alpha=1.0, coat=0.0, sheen=0.0):
@@ -633,7 +641,7 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
                 put_segment(f"RC_WinL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill + bar, top - bar, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_WinR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill + bar, top - bar, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_Glass_{rid}_{o['id']}", palette["glass"], off + bar, end - bar, sill + bar, top - bar, 0.012, t * 0.5, col_openings)
-                opening_count += 1
+                opening_count += int(not o.get("mirror"))
             elif kind_o == "door":
                 put_segment(f"RC_DoorL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill, top, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_DoorR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill, top, frame_t, t * 0.5, col_openings)
@@ -643,9 +651,9 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
                     mid = (off + end) * 0.5
                     put_segment(f"RC_SlideMid_{rid}_{o['id']}", palette["frame"], mid - bar * 0.6, mid + bar * 0.6, sill, top - bar, frame_t * 0.9, t * 0.5, col_openings)
                     put_segment(f"RC_SlideGlass_{rid}_{o['id']}", palette["glass"], off + bar, end - bar, sill + 0.02, top - bar, 0.012, t * 0.5, col_openings)
-                opening_count += 1
+                opening_count += int(not o.get("mirror"))
             else:
-                opening_count += 1
+                opening_count += int(not o.get("mirror"))
             cursor = end
 
         if cursor < length - 1e-4:
@@ -1251,6 +1259,7 @@ def setup_cameras(project, col_cameras):
     for cam in cams:
         cam_data = bpy.data.cameras.new(name=f"RC_Cam_{cam['id']}")
         cam_data.lens_unit = "FOV"
+        cam_data.sensor_fit = "VERTICAL"
         cam_data.angle = math.radians(float(cam.get("fov", 50.0)))
         cam_data.clip_start = 0.05
         cam_data.clip_end = 200.0

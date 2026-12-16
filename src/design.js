@@ -1,4 +1,4 @@
-import { roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
+import { largestInscribedRect, roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
 import { decomposeDefaultFurniture } from './furnish.js'
 
 export function furnishings(project, room) {
@@ -89,15 +89,32 @@ export function fits(room,item) {
   return pts.every((p,i)=>covered(p,pts[(i+1)%4],[space]))
 }
 
+export function doorSweep(w, o) {
+  if (o.kind !== 'door' || o.swing === 'none' || o.mirror) return []
+  const sign = o.swing === 'right' ? -1 : 1
+  const start = o.offset + (sign === -1 ? o.width : 0)
+  const hinge = w.a.map((x,k)=>x + start*w.dir[k])
+  const normal = o.swing === 'out' ? -1 : 1
+  return [hinge, ...Array.from({length:25},(_,i)=>{
+    const t = i*Math.PI/48
+    return hinge.map((x,k)=>x+o.width*(sign*Math.cos(t)*w.dir[k]+normal*Math.sin(t)*w.inward[k]))
+  })]
+}
+
 export function inspectDesign(project, clearance=.8) {
   const issues=[]
   const model=resolveWalls(project,issues)
+  const swings = model.rooms.flatMap(r => {
+    const walls = roomWalls(r)
+    return r.openings.filter(o=>walls[o.wall]).map(o=>({ level:roomLevel(r), poly:doorSweep(walls[o.wall],o) }))
+  }).filter(x=>x.poly.length)
   for (const room of model.rooms) {
     const warn = text => issues.push({ room:room.id,text })
     const items=furnishings(project,room)
     const boxes=items.map(it=>footprint(room,it))
     const walls=roomWalls(room)
     for (const [i,it] of items.entries()) {
+      if (swings.some(x=>x.level===roomLevel(room) && polygonsOverlap(boxes[i],x.poly))) warn(it.name+' 与门扇开启范围冲突')
       if (!fits(room,it)) warn(it.name+' 超出房间边界')
       for (let j=0;j<i;j++) {
         const top = item => item.position[1]+(item.size?.[1]??.8)*(item.scale?.[1]??1)
@@ -149,4 +166,74 @@ export function estimate(project, level = null) {
   }
   const total = rows.reduce((v,r) => v + Math.round((r.object.unitPrice || 0) * r.quantity * 100), 0) / 100
   return { rows, total, missing: rows.filter(r => r.object.unitPrice == null).length }
+}
+
+export function cameraSet(room) {
+  const rect = largestInscribedRect(room)
+  const height = roomElevation(room)
+  const eye = height + Math.min(1.48,room.height*.56)
+  const targetY = height + Math.min(.94,room.height*.36)
+  const point = (u,h,v) => [rect.x+u*rect.width,h,rect.z+v*rect.depth].map(n=>Number(n.toFixed(3)))
+  return [['入口斜视',.15,.9,.61,.34],['正视',.5,.92,.5,.14],['反向',.84,.1,.4,.67]].map(([label,x,z,u,v],i)=>({
+    id:'view_'+room.id.slice(0,24)+'_'+i, name:(room.name.slice(0,54)+' · '+label), room:room.id,
+    position:point(x,eye,z), target:point(u,targetY,v), fov:55
+  }))
+}
+
+export function optimizePlacement(room, items, clearance=.8, priority = () => 0) {
+  const b=roomBounds(room), placed=[], notes=[]
+  const walls=roomWalls(room)
+  const blocked=(room.openings||[]).filter(o=>o.kind!=='window' && walls[o.wall]).map(o=>{
+    const w=walls[o.wall]
+    const at=(u,v)=>w.a.map((x,k)=>x+(o.offset+u)*w.dir[k]+w.inward[k]*v)
+    return [at(0,0),at(o.width,0),at(o.width,clearance),at(0,clearance)]
+  })
+  for (const o of room.openings || []) {
+    const sweep = walls[o.wall] && doorSweep(walls[o.wall],o)
+    if (sweep?.length) blocked.push(sweep)
+  }
+  const area = it => (it.size?.[0] || .9)*(it.size?.[2] || .9)*(it.scale?.[0] || 1)*(it.scale?.[2] || 1)
+  for (const item of [...items].sort((a,b)=>priority(b)-priority(a)||area(b)-area(a))) {
+    const [x,y,z]=item.position
+    const candidates=[[x,z]]
+    const step=Math.max(.08,Math.max(b.width,b.depth)/52)
+    for (let u=step;u<b.width;u+=step) for (let v=step;v<b.depth;v+=step) candidates.push([u,v])
+    const score=([u,v])=>(u-x)**2+(v-z)**2
+    candidates.sort((a,b)=>score(a)-score(b))
+    let accepted=false
+    for (const [u,v] of candidates) {
+      const trial={ ...item,position:[+u.toFixed(3),y,+v.toFixed(3)] }
+      if (!fits(room,trial)) continue
+      const poly=footprint(room,trial)
+      if (blocked.some(ob=>polygonsOverlap(poly,ob))) continue
+      if (u!==x || v!==z) notes.push(item.name+' 已移至可用位置')
+      placed.push(trial)
+      blocked.push(poly)
+      accepted=true
+      break
+    }
+    if (!accepted) notes.push(item.name+' 未找到合适位置，暂不摆入')
+  }
+  return {items:placed,notes}
+}
+
+// Standard rooms share one layout across plan, CAD, WebGL and the local Blender builder.
+// The open hall retains its integrated stair/elevator assembly.
+export function sceneModel(project) {
+  const model = resolveWalls(project)
+  const items = [...(project.items || [])]
+  const ids = new Set(items.map(it => it.id))
+  for (const r of model.rooms) {
+    if (r.customFurnished || r.kind === 'empty' || r.kind === 'open_hall') continue
+    for (const it of furnishings(project, r)) {
+      if (!it.preview) continue
+      let n=1
+      const id=it.id
+      while (ids.has(it.id)) it.id=id+'_'+n++
+      ids.add(it.id)
+      items.push(it)
+    }
+    r.customFurnished = true
+  }
+  return { ...model, items }
 }

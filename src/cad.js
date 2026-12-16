@@ -592,6 +592,8 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
         hit = true
         const [ax, ay] = toCad(a[0], a[2])
         const [bx, by] = toCad(b[0], b[2])
+        if (i === 0) texts.push({ layer:meta.layer,x:ax+140,y:ay+150,h:95,
+          text:(rt.status === 'verified' ? '已核' : rt.status === 'proposed' ? '建议' : '待核')+' · '+rt.name,align:'left' })
         const hDist = Math.hypot(b[0] - a[0], b[2] - a[2])
         const vDist = Math.abs(b[1] - a[1])
         if (hDist > 0.02) {
@@ -664,7 +666,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
     addLine('A-TITLE', lx, lyTop - 2840, lx + 3600, lyTop - 2840)
     texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3140, h: 135, text: '双圈=跨层立管  ⊗=照明/地漏  ○=插座', align: 'left' })
     texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3440, h: 135, text: '实线=走地/下返  虚线=走顶/排水坡管', align: 'left' })
-    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3740, h: 135, text: `本层回路数：${mepUsed.length} 路（强弱电错槽≥480mm）`, align: 'left' })
+    texts.push({ layer: 'A-TITLE', x: lx + 180, y: lyTop - 3740, h: 135, text: `本层回路数：${mepUsed.length} 路 · 现场复核`, align: 'left' })
   } else if (showCeiling || showSwitch) {
     const lx = modelW + 1700
     const lyTop = frameY + frameH - 1800
@@ -861,9 +863,9 @@ function buildDemolitionSheet(project, floorRooms, options = {}) {
 
 /** 生成室内主要墙面真实毫米比例展开立面图（支持指定任意房间输出完整 A/B/C/D 四面立面）。 */
 function buildElevationSheet(project, floorRooms, options = {}) {
-  const focusRoom = options.elevationRoomId ? (project.rooms || []).find(r => r.id === options.elevationRoomId) : null
+  const focusRoom = options.elevationRoomId ? floorRooms.find(r => r.id === options.elevationRoomId) : null
   const indoor = floorRooms.filter(r => !['courtyard', 'terrace'].includes(r.kind))
-  const list = focusRoom ? [focusRoom] : (indoor.length ? indoor : floorRooms).slice(0, 4)
+  const list = focusRoom ? [focusRoom] : (indoor.length ? indoor : floorRooms)
   const lines = []
   const arcs = []
   const circles = []
@@ -913,7 +915,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
 
   const colGap = 2400
   const rowGap = 2100
-  const maxSpanW = Math.max(4600, ...panels.map(p => Math.min(8200, mm(p.wall.length))))
+  const maxSpanW = Math.max(4600, ...panels.map(p => mm(p.wall.length)))
   const maxSpanH = Math.max(3200, ...panels.map(p => mm(p.room.height)))
   const cellW = maxSpanW + 1400
   const cellH = maxSpanH + 1400
@@ -927,7 +929,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
     const row = Math.floor(idx / cols)
     const ox = col * (cellW + colGap) + 900
     const oy = contentH - (row + 1) * cellH - row * rowGap + 550
-    const wMm = Math.min(8200, mm(p.wall.length))
+    const wMm = mm(p.wall.length)
     const hMm = mm(p.room.height)
     const coveH = 140
     const baseH = 100
@@ -1045,7 +1047,7 @@ function buildElevationSheet(project, floorRooms, options = {}) {
   addRect('A-TITLE', frameX + 180, frameY + 180, frameW - 360, frameH - 360)
 
   const lv = roomLevel(floorRooms[0])
-  const titleSheet = `${formatLevel(lv)} ${SHEET_LABELS.elevation}`
+  const titleSheet = `${formatLevel(lv)} ${focusRoom?.name || ""} · ${SHEET_LABELS.elevation}`
   const tbW = Math.min(frameW - 500, 7200), tbH = 1100
   const tbX = frameX + frameW - 180 - tbW, tbY = frameY + 180
   addRect('A-TITLE', tbX, tbY, tbW, tbH)
@@ -1070,7 +1072,7 @@ function buildScheduleSheet(project, options = {}) {
   const texts = []
   const w = 18500
   const rowH = 380
-  const totalRows = 6 + sched.rooms.length + Math.max(1, sched.openings.length) + Math.min(30, brk.rows.length) + 6
+  const totalRows = 6 + sched.rooms.length + Math.max(1, sched.openings.length) + brk.rows.length + 6
   const h = Math.max(5800, totalRows * rowH + 1800)
 
   const addLine = (x1, y1, x2, y2) => lines.push({ layer: 'A-TITLE', x1, y1, x2, y2 })
@@ -1115,7 +1117,7 @@ function buildScheduleSheet(project, options = {}) {
   addLine(460, y + 140, w - 460, y + 140)
   texts.push({ layer: 'A-TITLE', x: 520, y, h: 150, text: '编号     回路名称                          线缆/管径规格              空开/阀门配置          负荷      估长', align: 'left' })
   y -= 280
-  for (const m of brk.rows.slice(0, 30)) {
+  for (const m of brk.rows) {
     const kwStr = m.powerKw > 0 ? `${m.powerKw}kW` : '-'
     const row = `${m.code.padEnd(7)}  ${m.name.slice(0, 18).padEnd(20)}  ${m.wire.slice(0, 22).padEnd(24)}  ${m.breaker.slice(0, 18).padEnd(20)}  ${kwStr.padEnd(7)}  ${m.lengthM}m`
     texts.push({ layer: MEP_META[m.kind]?.layer || 'A-ANNO-TEXT', x: 520, y, h: 140, text: row, align: 'left' })
@@ -1149,7 +1151,12 @@ function collectSheets(project, options = {}) {
   for (const lv of levels) {
     const lvRooms = allRooms.filter(r => roomLevel(r) === lv)
     if (!lvRooms.length) continue
-    const rowSheets = kinds.map(k => buildSheetPrimitives(project, lvRooms, routes, k, options))
+    const rowSheets = kinds.flatMap(k => {
+      if (k !== 'elevation') return [buildSheetPrimitives(project, lvRooms, routes, k, options)]
+      const selected = lvRooms.filter(r => sheetMode === 'all' || !options.elevationRoomId || options.elevationRoomId === r.id)
+      return selected.map(r => buildElevationSheet(project, [r], { ...options, elevationRoomId:r.id }))
+    })
+    if (!rowSheets.length) continue
     rows.push(rowSheets)
   }
 
@@ -1176,7 +1183,7 @@ function collectSheets(project, options = {}) {
   }
   for (const page of placed) {
     page.texts.push({ layer: 'A-TITLE', x: page.bounds.x + 300, y: page.bounds.y + page.bounds.h - 220, h: 130,
-      text: '设计草案 · 现场复核后使用' + (routes.some(r => r.status !== 'verified') ? ' · 含未复核线路' : ''), align: 'left' })
+      text: '设计草案 · 现场复核后使用' + (['ceiling','switch'].includes(page.sheetKind) ? ' · 自动布点建议' : '') + (routes.some(r => r.status !== 'verified') ? ' · 含未复核线路' : ''), align: 'left' })
   }
   return placed
 }

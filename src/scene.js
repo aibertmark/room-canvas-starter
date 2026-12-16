@@ -1,4 +1,5 @@
-import { resolveWalls } from './design.js'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { sceneModel, fits, cameraSet } from './design.js'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -25,7 +26,7 @@ function buildProceduralItem(item, palette, wood) {
   const matGlow = new THREE.MeshStandardMaterial({ color: 0xfff0d4, emissive: 0xffd296, emissiveIntensity: 0.9, roughness: 0.3 })
 
   const box = (mat, w, h, d, x = 0, y = h / 2, z = 0) => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)
+    const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 2, Math.min(w*.18, h*.2, d*.2, mat === matBoucle ? .055 : .012)), mat)
     m.position.set(x, y, z)
     grp.add(m)
   }
@@ -47,8 +48,13 @@ function buildProceduralItem(item, palette, wood) {
     box(matBrass, 0.08, 0.018, 0.02, 0, sh * 0.62, sd / 2 + 0.012)
   } else if (/sofa|沙发/.test(label)) {
     box(wood, sw, 0.12, sd * 0.94, 0, 0.06, 0)
-    box(matBoucle, sw * 0.96, 0.26, sd * 0.88, 0, 0.25, 0.02)
-    box(matBoucle, sw * 0.96, 0.44, sd * 0.24, 0, 0.56, -sd * 0.34)
+    const seats = Math.max(1, Math.round(sw / .85))
+    const span = (sw - .28) / seats
+    for (let i=0; i<seats; i++) {
+      const x=(i-(seats-1)/2)*span
+      box(matBoucle, span-.01, .26, sd*.88, x,.25,.02)
+      box(matBoucle, span-.01, .44, sd*.24, x,.56,-sd*.34)
+    }
     box(matBoucle, 0.16, 0.44, sd * 0.92, -sw / 2 + 0.08, 0.34, 0)
     box(matBoucle, 0.16, 0.44, sd * 0.92, sw / 2 - 0.08, 0.34, 0)
     box(matTerracotta, 0.34, 0.32, 0.14, -sw * 0.28, 0.52, -sd * 0.16)
@@ -107,7 +113,7 @@ function buildProceduralItem(item, palette, wood) {
     box(wood, sw, sh, sd, 0, sh / 2, 0)
     box(matBrass, 0.025, sh * 0.45, 0.02, -0.05, sh * 0.5, sd / 2 + 0.01)
     box(matBrass, 0.025, sh * 0.45, 0.02, 0.05, sh * 0.5, sd / 2 + 0.01)
-  } else if (/nightstand|cabinet|边柜|床头柜|水吧|柜/.test(label)) {
+  } else if (!/tv|电视/.test(label) && /nightstand|cabinet|边柜|床头柜|水吧|柜/.test(label)) {
     box(wood, sw, sh - 0.14, sd, 0, (sh - 0.14) / 2 + 0.10, 0)
     box(matMarble, sw * 1.02, 0.035, sd * 1.02, 0, sh - 0.02, 0)
     box(matBrass, 0.08, 0.018, 0.02, 0, sh * 0.62, sd / 2 + 0.012)
@@ -218,6 +224,10 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       mesh.position.set(cx, y0 + segH / 2, cz)
       mesh.rotation.y = -theta
       mesh.scale.y = segH
+      if (mat === wMat) {
+        const uv = mesh.geometry.attributes.uv
+        for (let i=0;i<uv.count;i++) uv.setXY(i, (u0+uv.getX(i)*segW)/2, (y0+uv.getY(i)*segH)/2)
+      }
       mesh.userData.isGlass = isGlass
       wallsGroup.add(mesh)
       if (sectional) sectionParts.push({ mesh, y0, y1, front })
@@ -309,16 +319,16 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       holder.position.set(...item.position)
       if (item.rotation) holder.rotation.set(...item.rotation)
       if (item.scale) holder.scale.set(...item.scale)
-      holder.userData.rcItemId = item.id
+      if (!item.preview) holder.userData.rcItemId = item.id
       furniture.add(holder)
 
       const tagItem = obj => {
-        if (obj.isMesh) obj.userData.rcItemId = item.id
+        if (!item.preview && obj.isMesh) obj.userData.rcItemId = item.id
       }
       const styled = buildProceduralItem(item, palette, materials.wood)
       styled.traverse(tagItem)
       holder.add(styled)
-      itemHolders.set(item.id, { holder, item, roomId: data.id, bounds, elev })
+      if (!item.preview) itemHolders.set(item.id, { holder, item, roomId: data.id, bounds, elev })
 
       if (item.asset) {
         loadModel(item.asset).then(sceneObj => {
@@ -511,6 +521,7 @@ export function createScene(host, project, {
   onRoom = () => {}, onRoomCross = null, onLevelStep = null, onNotice = null, onKeysChange = null,
   onError = () => {}, onItemMove = null, onItemKeyAction = null
 } = {}) {
+  project = sceneModel(project)
   const scene = new THREE.Scene()
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.shadowMap.enabled = true
@@ -586,7 +597,7 @@ export function createScene(host, project, {
   const itemHolders = new Map()
   const maxLevel = project.rooms.length ? Math.max(...project.rooms.map(roomLevel)) : 1
   const layoutOpts = { ...(project.render?.layout || {}), maxLevel, wallThicknessMm: project.wallThicknessMm ?? 180 }
-  const rooms = resolveWalls(project).rooms.map(room => buildRoom(
+  const rooms = project.rooms.map(room => buildRoom(
     room, surfaces, palette, itemsByRoom.get(room.id) || [], loadModel,
     (mesh, roomId) => hits.set(mesh, roomId), redraw, itemHolders, layoutOpts
   ))
@@ -1123,8 +1134,12 @@ export function createScene(host, project, {
       }
     }
     if (active === next && next) {
-      const base = roomBaseEye(next)
-      Object.assign(interior, { yaw: 0, tilt: 0.04, zoom: 1, eyeX: base.x, eyeY: base.y, eyeZ: base.z, field: idealField(next) })
+      const view = cameraSet(next.data)[0]
+      const [x,y,z] = view.position
+      const [tx,ty,tz] = view.target
+      const field = THREE.MathUtils.degToRad(view.fov)
+      Object.assign(interior, { yaw: Math.atan2(x-tx,z-tz), tilt: Math.atan2(y-ty,Math.hypot(x-tx,z-tz)),
+        zoom: idealField(next)/field, eyeX:x, eyeY:y, eyeZ:z, field })
     }
     rebuildPortals(active)
     clearFloorHover()
@@ -1567,6 +1582,9 @@ export function createScene(host, project, {
         else if (Math.abs(lx - (entry.bounds.width - hx)) < 0.16) lx = entry.bounds.width - hx
         if (Math.abs(lz - hz) < 0.16) lz = hz
         else if (Math.abs(lz - (entry.bounds.depth - hz)) < 0.16) lz = entry.bounds.depth - hz
+        lx = Number(lx.toFixed(2))
+        lz = Number(lz.toFixed(2))
+        if (!fits(lookup.get(entry.roomId).data, { ...entry.item, position:[lx,entry.item.position[1],lz] })) return
         entry.holder.position.x = lx
         entry.holder.position.z = lz
         entry.item.position[0] = Number(lx.toFixed(2))
@@ -1776,7 +1794,7 @@ export function createScene(host, project, {
     if (disposed || !cam || !Array.isArray(cam.position) || !Array.isArray(cam.target)) return false
     const [px, py, pz] = cam.position
     const [tx, ty, tz] = cam.target
-    const hostRoom = rooms.find(rm =>
+    const hostRoom = lookup.get(cam.room) || rooms.find(rm =>
       px >= rm.bounds.x - 0.25 && px <= rm.bounds.maxX + 0.25 &&
       pz >= rm.bounds.z - 0.25 && pz <= rm.bounds.maxZ + 0.25 &&
       py >= rm.elev - 0.25 && py <= rm.elev + rm.data.height + 0.25
@@ -1793,7 +1811,8 @@ export function createScene(host, project, {
     const dx = tx - px, dy = ty - py, dz = tz - pz
     interior.yaw = Math.atan2(-dx, -dz)
     interior.tilt = clamp(Math.atan2(-dy, Math.max(0.05, Math.hypot(dx, dz))), -0.62, 0.65)
-    interior.zoom = 1
+    interior.field = THREE.MathUtils.degToRad(clamp(cam.fov || 55, 15, 120))
+    interior.zoom = idealField(hostRoom)/interior.field
     rebuildPortals(hostRoom)
     clearFloorHover()
     redraw()
