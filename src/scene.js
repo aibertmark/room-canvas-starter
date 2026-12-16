@@ -411,7 +411,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       if (item.scale && !item._parts?.length) holder.scale.set(...item.scale)
       if (!item.preview) holder.userData.rcItemId = item.id
       furniture.add(holder)
-      if (item.position[1] > 0.9) hung.push(holder)
+      if (item.position[1] > 0.9 && !isOutdoor) hung.push(holder)
 
       const tagItem = obj => {
         if (!item.preview && obj.isMesh) obj.userData.rcItemId = item.id

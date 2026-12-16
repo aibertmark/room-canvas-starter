@@ -285,6 +285,26 @@ const models = [
     }
     b.box('screen', .18, .28, .004, -w / 4, 1.35, d / 2 + .001, .002)
   }],
+  [/阳光房.*顶/, (b, w, h, d) => {
+    // Glazed lean-to roof on dark frames. High side at the back.
+    const bars = Math.max(3, Math.round(w / .7) + 1), steps = 10, y = k => (h - .1) * (1 - k)
+    for (const i of times(bars, v => v)) for (const k of times(steps, v => v)) b.box('dark', .045, .07, d / steps + .012, -w / 2 + .0225 + i * (w - .045) / (bars - 1), y((k + .5) / steps), -d / 2 + d * (k + .5) / steps, .003)
+    for (const k of times(steps, v => v)) b.box('glass', w - .02, .014, d / steps + .004, 0, y((k + .5) / steps) + .072, -d / 2 + d * (k + .5) / steps, .001)
+    b.box('dark', w, .09, .05, 0, h - .1, -d / 2 + .025, .004)
+    b.box('dark', w, .08, .06, 0, 0, d / 2 - .03, .004)
+  }],
+  [/雨棚/, (b, w, h, d) => {
+    // Wall-hung glass canopy. Falls slightly towards the gutter at the front.
+    b.box('dark', w, .1, .05, 0, h - .1, -d / 2 + .025, .004)
+    b.box('dark', w, .07, .06, 0, 0, d / 2 - .03, .006)
+    const n = Math.max(3, Math.round(w / .8) + 1)
+    for (const i of times(n, v => v)) {
+      const x = -w / 2 + .025 + i * (w - .05) / (n - 1)
+      for (const k of times(8, v => v)) b.box('dark', .04, .05, d / 8 + .01, x, (h - .09) * (1 - (k + .5) / 8) + .01, -d / 2 + d * (k + .5) / 8, .002)
+    }
+    for (const k of times(8, v => v)) b.box('glass', w - .02, .012, d / 8 + .004, 0, (h - .09) * (1 - (k + .5) / 8) + .062, -d / 2 + d * (k + .5) / 8, .001)
+    b.box('glow', w - .2, .008, .016, 0, h - .112, -d / 2 + .06, .001)
+  }],
   [/家政柜|洗衣/, (b, w, h, d) => {
     // Washer and dryer under the counter, utility sink at the end, closed cabinets above.
     const unit = .62, sink = w - unit * 2, top = .92
@@ -301,6 +321,8 @@ const models = [
     b.box('white', Math.max(.3, sink - .14), .014, .4, w / 2 - sink / 2, top - .004, .03, .02)
     b.box('steel', Math.max(.24, sink - .2), .012, .34, w / 2 - sink / 2, top + .001, .03, .02)
     tap(b, w / 2 - sink / 2, top, -d / 2 + .08, .3)
+    // A counter-height unit has no wall cabinets, for glass-walled rooms.
+    if (h < 1.5) return
     const deep = .36, low = 1.42, z = -d / 2 + deep / 2, n = Math.max(2, Math.round(w / .5))
     b.box('travertine', w, low - top, .015, 0, top, -d / 2 + .008, .002)
     b.box('taupe', w, h - low, deep - .03, 0, low, z - .015, .003)
