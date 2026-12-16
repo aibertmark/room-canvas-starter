@@ -18,6 +18,7 @@ import sys
 import bpy
 import bmesh
 from mathutils import Euler, Matrix, Vector
+from mathutils.geometry import tessellate_polygon
 
 
 def srgb_to_linear(c: float) -> float:
@@ -325,6 +326,8 @@ def build_materials(project: dict, assets_dir: str):
                 scale = 2.0 / float(item.get("tileMeters", 2.0))
                 node.inputs["Scale"].default_value = tuple(v * scale for v in node.inputs["Scale"].default_value)
                 node.inputs["Rotation"].default_value[2] = -math.radians(float(item.get("grainAngle", 0)))
+            if node.type == "BSDF_PRINCIPLED" and "metalness" in item:
+                set_bsdf_input(node, "Metallic", item["metalness"])
             if node.type == "BSDF_PRINCIPLED" and "roughness" in item:
                 if not node.inputs["Roughness"].is_linked:
                     set_bsdf_input(node, "Roughness", float(item["roughness"]))
@@ -394,18 +397,27 @@ def build_materials(project: dict, assets_dir: str):
     return mats, palette
 
 
-def create_polygon_mesh(name, contour, z_elevation, flip_down, material, collection, extrude_down=0.0):
+def create_polygon_mesh(name, contour, z_elevation, flip_down, material, collection, extrude_down=0.0, holes=None):
     mesh = bpy.data.meshes.new(name)
     bm = bmesh.new()
     pts = list(contour)
     if signed_area_rc(pts) < 0:
         pts.reverse()
-    verts = [bm.verts.new((px, -pz, z_elevation)) for px, pz in pts]
-    face = bm.faces.new(verts)
-    if flip_down:
-        face.normal_flip()
+    if holes:
+        loops = [[Vector((px, -pz, z_elevation)) for px, pz in pts]]
+        for x, z, w, d in holes:
+            loops.append([Vector((u, -v, z_elevation)) for u, v in
+                          [(x, z), (x, z+d), (x+w, z+d), (x+w, z)]])
+        vertices = [bm.verts.new(v) for loop in loops for v in loop]
+        faces = [bm.faces.new([vertices[i] for i in tri]) for tri in tessellate_polygon(loops)]
+    else:
+        faces = [bm.faces.new([bm.verts.new((px, -pz, z_elevation)) for px, pz in pts])]
+    for face in faces:
+        face.normal_update()
+        if (face.normal.z > 0) == flip_down:
+            face.normal_flip()
     if extrude_down > 0.0:
-        ret = bmesh.ops.extrude_face_region(bm, geom=[face])
+        ret = bmesh.ops.extrude_face_region(bm, geom=faces)
         extruded_verts = [e for e in ret["geom"] if isinstance(e, bmesh.types.BMVert)]
         bmesh.ops.translate(bm, vec=(0.0, 0.0, -extrude_down), verts=extruded_verts)
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
@@ -556,8 +568,9 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
     floor_mat = mats.get(finishes["floor"])
     wall_mat = mats.get(finishes["wall"])
 
-    create_polygon_mesh(f"RC_Floor_{rid}", contour, elev, False, floor_mat, col_level)
-    create_polygon_mesh(f"RC_Slab_{rid}", contour, elev - 0.005, False, palette["slab"], col_level, extrude_down=0.13)
+    holes = [(bounds["x"]+v["x"], bounds["z"]+v["z"], v["width"], v["depth"]) for v in room.get("voids", [])]
+    create_polygon_mesh(f"RC_Floor_{rid}", contour, elev, False, floor_mat, col_level, holes=holes)
+    create_polygon_mesh(f"RC_Slab_{rid}", contour, elev - 0.005, False, palette["slab"], col_level, extrude_down=0.13, holes=holes)
     if not is_outdoor:
         create_polygon_mesh(f"RC_Ceiling_{rid}", contour, elev + h, True, palette["trim"], col_level)
 
@@ -1047,6 +1060,40 @@ def build_procedural_item_bl(item, world_loc, euler, scale, wood_mat, palette, c
         obj.parent = anchor
         return obj
 
+    if item.get("_parts"):
+        anchor.scale = (1, 1, 1)
+        anchor["rc_open"] = 0.0
+        anchor.id_properties_ui("rc_open").update(min=0.0, max=1.0)
+        pivots = {}
+        for part in item["_parts"]:
+            key = part["move"]
+            x, y, z = part["center"]
+            u, v, w = part["size"]
+            obj = pbox(x, -z, y, u, w, v, palette["brass"] if part["hardware"] else wood_mat, bevel=0.001)
+            obj.name = f"RC_{iid}_{part['name']}"
+            if key == "fixed":
+                continue
+            if key not in pivots:
+                pivot = bpy.data.objects.new(f"RC_{iid}_{key}", None)
+                link_obj(pivot, col_furniture)
+                pivot.parent = anchor
+                if key == "drawer":
+                    driver = pivot.driver_add("location", 1).driver
+                    ratio = -item["cabinet"]["travel"]/1000
+                else:
+                    pivot.location = (part["pivot"], -sd*scale[2]/2, 0)
+                    driver = pivot.driver_add("rotation_euler", 2).driver
+                    ratio = -math.pi/2 if key == "left" else math.pi/2
+                var = driver.variables.new()
+                var.name = "amount"
+                var.targets[0].id = anchor
+                var.targets[0].data_path = '["rc_open"]'
+                driver.expression = f"amount*{ratio}"
+                pivots[key] = pivot
+            obj.parent = pivots[key]
+            obj.location -= pivots[key].location
+        return
+
     # 注：Three.js 局部 (x, y, z) 映射到 Blender 局部 (x, -z, y)
     if any(k in label for k in ("nightstand", "床头柜")):
         pbox(0, 0, (sh - 0.14) * 0.5 + 0.10, sw, sd, max(0.1, sh - 0.14), wood_mat, bevel=0.01)
@@ -1146,7 +1193,7 @@ def build_items(project, assets_dir, mats, palette, col_furniture):
 
         asset = item.get("asset")
         asset_path = os.path.join(assets_dir, asset) if asset else None
-        if asset_path and os.path.isfile(asset_path):
+        if asset_path and os.path.isfile(asset_path) and not item.get("_parts"):
             before = set(bpy.data.objects)
             bpy.ops.import_scene.gltf(filepath=asset_path)
             added = [o for o in bpy.data.objects if o not in before]
@@ -1166,7 +1213,15 @@ def build_items(project, assets_dir, mats, palette, col_furniture):
             imported += 1
         else:
             wood_mat = mats.get(room["finishes"].get("wood")) or palette["walnut"]
-            build_procedural_item_bl(item, world_loc, euler, scale, wood_mat, palette, col_furniture)
+            styled = dict(palette)
+            style = room.get("_style", {})
+            for key, color in [("boucle", "fabric"), ("cashmere", "accent"), ("brass", "trim")]:
+                if color in style:
+                    styled[key] = palette[key].copy()
+                    for node in styled[key].node_tree.nodes:
+                        if node.type == "BSDF_PRINCIPLED":
+                            set_bsdf_input(node, "Base Color", hex_to_rgba(style[color]))
+            build_procedural_item_bl(item, world_loc, euler, scale, wood_mat, styled, col_furniture)
             slots += 1
 
     # 未配置外部 GLB 占位盒的房间，自动布置意式轻奢家具组合
@@ -1233,7 +1288,25 @@ def setup_world_and_lights(project, col_lights, assets_dir=""):
         area_data.size = min(1.8, b["width"] * 0.42)
         area_data.size_y = min(1.8, b["depth"] * 0.42)
         area_data.energy = 85.0
-        area_data.color = (1.0, 0.91, 0.78)
+        color = {"warm2700": (1.0, .65, .35), "cool4000": (1.0, .86, .7)}.get(project.get("lighting"), (1.0, .91, .78))
+        area_data.color = color
+        for i, lamp in enumerate(room.get("_lights", [])):
+            if lamp["kind"] == "sun":
+                continue
+            strip = lamp["kind"] == "cove"
+            data = bpy.data.lights.new(f"RC_{lamp['kind']}_{room['id']}_{i}", "AREA" if strip else "POINT")
+            if strip:
+                data.shape = "RECTANGLE"
+                data.size = lamp["length"]
+                data.size_y = .035
+            else:
+                data.shadow_soft_size = .065
+            data.color = color
+            data.energy = 9.0 if strip else 5.0
+            source = bpy.data.objects.new(data.name, data)
+            x, y, z = lamp["at"]
+            source.location = rc_to_bl(b["x"]+x, elev+y-.03, b["z"]+z)
+            link_obj(source, col_lights)
         area_obj = bpy.data.objects.new(name=f"RC_Light_{room['id']}", object_data=area_data)
         area_obj.location = rc_to_bl(cx, elev + h - 0.1, cz)
         link_obj(area_obj, col_lights)
@@ -1355,7 +1428,7 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
         ax, az = float(cw["a"][0]), float(cw["a"][1])
         bx, bz = float(cw["b"][0]), float(cw["b"][1])
         length = math.hypot(bx - ax, bz - az)
-        if length <= 0.1:
+        if length <= 0.0001:
             continue
         wh = float(cw.get("height", 2.8))
         wt = float(cw.get("thickness", 0.12))

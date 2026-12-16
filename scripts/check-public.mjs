@@ -32,8 +32,13 @@ const allowed = new Set([
   'src/design.js',
   'src/review.js',
   'src/detail.js',
+  'src/visual.js',
+  'src/lighting.js',
+  'src/studio.js',
+  'src/studio-panel.js',
   'src/detail-panel.js',
   'tests/detail.test.mjs',
+  'tests/studio.test.mjs',
   'src/review-panel.js',
   'tests/review.test.mjs',
   'src/dxf.js',
@@ -93,7 +98,7 @@ for (const entry of entries) {
     /(?:github_pat_|gh[pousr]_|sk-)[\w-]{15,}/,
     /-----BEGIN [A-Z ]*PRIVATE KEY-----/
   ].some(rule => rule.test(text))
-  const expected = name === 'example/tour.json' ? '6cdd8851b197f7de01b1ed57b9988a70b800ce32382a9aa7247850bf89b37d8b' : name === 'example/project.json' ? exampleHash : null
+  const expected = name === 'example/tour.json' ? 'df6a47688f32b45b01be79d93dfd989370933aa7bc98bf7e448065acc923b446' : name === 'example/project.json' ? exampleHash : null
   const changed = expected && createHash('sha256').update(bytes).digest('hex') !== expected
   if (risk || changed) {
     console.error(name, changed ? '示例与公开版本不一致' : '可能包含个人资料或密钥')

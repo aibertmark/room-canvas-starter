@@ -103,3 +103,11 @@ private/
 - 项目 `links` 最多 24 条双向连接。示例见 `example/tour.json`。每条含 id、name、a/b 房间 ID、start/end 全局米制平面坐标、type、verified、可选 source。没有核实依据的连接不参与路径。通用尺寸 width、height、sill 为最小净宽、最小净高、最大高差，单位毫米。lift 和 retrofit 分别为新扩建、既有改建电梯，附 turn、carW、carD。ramp 为单段坡道，附 run、landing、platform 和以百分数表示的 cross。提升高度取房间标高差。
 - 项目 `building` 可选。height、distance 单位米，area 为平方米，exits 为每层最少安全出口数，integrity 为最小户门耐火完整性分钟数。复核选项为 yes/no/unknown，source 记录资料版本。缺失数字请留空。
 - 独立柜体 `shop` 保存加工设置。edge、gap、side、bottom、depth、height 依次为封边厚度、导轨单侧预留、抽箱侧厚、底厚、外深、外高，单位毫米。edges 的每件四位掩码依次为左、右、上、下。holes 逐孔保存 part、face、x、y、d、depth。A 和 B 面统一使用 A 面成品左上原点，B 面不自动翻转。signature 由柜体尺寸及配置生成，失配后需重配。source 为厂家型号及图纸依据。
+
+### 弧墙、洞口与机电
+
+- v2 的独立墙可附加 `arc`，含平面全局圆心 `center: [x,z]`、半径 `radius`（米）、起始角 `start` 和带方向的扫角 `sweep`（度）。从正 X 轴往正 Z 轴为正向，端点 a、b 必须与圆弧一致。工程量按弧长计算。可填每平方米单价 `unitPrice`。
+- 房间 `voids` 里的矩形以包围框左上为原点，字段为 id、name、x、z、width、depth，长度用米。洞口严格在房间内，互不接触，仅切本层楼板。请另核下层净高与洞边防护。
+- 房间 `services.air` 与 `services.drain` 的长度为毫米，坐标 x、z 相对房间包围框。vx、vz 是风口中心。排水管起、终管顶和地漏标高相对完成面，沉箱深度向下取正，slope 为百分数。每间支持一组设备和一段排水，检查竖向空间与落差，不推断完整管网或水力能力。
+- 房间 `stylePreset` 记录软装风格。项目 `lighting` 记录全局灯光选择。外部 GLB 保留自身造型。
+- 偏心轮孔可带 `bore`，含进刀边 edge（左、右、上、下）、横孔直径 d、深度 depth 和横孔轴距 A 面 z。进刀边以扣除封边的基材为准，单位毫米。模板值仅供填写演示，加工前须复核厂家图及刀具。

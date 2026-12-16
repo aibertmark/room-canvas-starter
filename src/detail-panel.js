@@ -1,7 +1,7 @@
 import { node,action,field,select,number,dialog,shape,map,saveSvg,csv } from './review-panel.js'
-import { roomLevel,roomCentroid } from './geometry.js'
+import { formatLevel,roomLevel,roomCentroid } from './geometry.js'
 import { accessibleRoute,linkKeys,linkFields,linkIssues,activities,stairFields,fireFields,buildingReport,
-  fabrication,signature,machiningFields } from './detail.js'
+  holePattern,fabrication,signature,machiningFields } from './detail.js'
 
 function line(form,title,value='') {
   const input=field(form,title,node('input'))
@@ -46,7 +46,7 @@ export function detailIssues(p) {
 
 export function accessDialog(p,change,download) {
   const {form,view}=dialog('跨层无障碍通行')
-  const roomList=p.rooms.map(r=>[r.id,roomLevel(r)+'F · '+r.name])
+  const roomList=p.rooms.map(r=>[r.id,formatLevel(roomLevel(r))+' · '+r.name])
   const links=p.links||[]
   const from=select(form,'出发房间',roomList), to=select(form,'到达房间',roomList)
   from.value=links[0]?.a||from.value
@@ -182,7 +182,7 @@ export function buildingDialog(p,change,download) {
     result.append(node('p','仅核对部分禁止事项、文件、出口数量及室内楼梯部分条件。未计算承载力、抗震性能、耐火等级或疏散能力，不能作为审批或开工结论。'))
     grid(result).append(action('应用审查记录',()=>{
       apply(change,p,()=>{p.building=record})
-      result.append(node('p','已应用，关闭后保存项目。'))
+      result.append(node('p','已应用。'))
     }),action('导出审查表',()=>report(download,'building',[
       ['依据',record.source||'待补'],...Object.entries({...activities,...stairFields,...fireFields}).map(([k,title])=>[title,({yes:'是',no:'否',unknown:'待核'})[record[k]]??record[k]??'待测']),...rows])))
   }
@@ -221,6 +221,64 @@ export function shopDialog(p,change,download) {
     const face=select(holes,'钻孔面',[['A','A'],['B','B']])
     const point={}
     for (const [k,label] of [['x','X mm'],['y','Y mm'],['d','孔径 mm'],['depth','深度 mm']]) point[k]=numeric(holes,label,'',100000,k==='x'||k==='y'?0:.01)
+    const batch=node('details')
+    batch.append(node('summary','批量孔位模板 · 系统孔 / 铰链 / 三合一'))
+    view.append(batch)
+    const options=grid(batch)
+    const template=select(options,'孔位模板',[['system','32 mm 系统孔'],['hinge','35 mm 铰链杯与固定孔'],['cam','三合一偏心轮与预埋孔']])
+    const axis=select(options,'排列方向',[['y','沿 Y'],['x','沿 X']])
+    const count=numeric(options,'组数',4,128,1)
+    count.step='1'
+    const params=grid(batch), message=node('p')
+    batch.append(message)
+    function configure() {
+      params.replaceChildren()
+      const type=template.value
+      const values={}
+      if(type!=='system') values.pitch=numeric(params,'组距 mm',type==='cam'?128:200,10000,.1)
+      if(type==='hinge') {
+        values.spacing=numeric(params,'固定孔间距',45,500,.01)
+        values.offset=numeric(params,'垂直排列轴偏移',-9.5,500,-500)
+      }
+      if(type==='cam') {
+        values.mate=select(params,'配合板',fabrication(item,m).parts.map(q=>[q.id,q.id]))
+        if(values.mate.value===parts.value) values.mate.selectedIndex=1
+        values.edge=select(params,'板端进刀边',[['左','左'],['右','右'],['上','上'],['下','下']])
+        values.boreD=numeric(params,'横孔径 mm',8,100,.01)
+        values.boreDepth=numeric(params,'横孔深 mm',40,10000,.01)
+        values.boreZ=numeric(params,'横孔中心距 A 面 mm',9,100,.01)
+        values.mateX=numeric(params,'配合孔 X',32)
+        values.mateY=numeric(params,'配合孔 Y',32)
+      }
+      if(type!=='system') {
+        values.pilot=numeric(params,'配合孔径',type==='cam'?8:3,100,.01)
+        values.pilotDepth=numeric(params,'配合孔深',type==='cam'?10:8,100,.01)
+      }
+      if(!point.x.value) point.x.value=37
+      if(!point.y.value) point.y.value=64
+      point.d.value=type==='system'?5:type==='cam'?15:35
+      point.depth.value=type==='system'?10:12
+      message.textContent='沿用上方板件、面和起始坐标。参数为示例，请按厂家图修改。三合一横孔从扣封边后的基材边起算。'
+      params.append(action('校验并批量添加',()=>{
+        try {
+          const data={part:parts.value,face:face.value,kind:type,axis:axis.value}
+          for(const [k,input] of Object.entries({...point,...values,count})) {
+            if(!input.reportValidity()) return
+            data[k]=(k==='mate'||k==='edge')?input.value:+input.value
+          }
+          const added=holePattern(data)
+          const holes=[...m.holes,...added]
+          if(holes.length>256) throw Error('合计不能超过 256 孔')
+          const errors=fabrication(item,{...m,holes}).errors
+          if(errors.length) throw Error([...new Set(errors)].join(' / '))
+          m.holes=holes
+          message.textContent='已试排 '+added.reduce((n,h)=>n+(h.bore?2:1),0)+' 孔，点应用加工记录保存。'
+          draw()
+        } catch(err) {message.textContent=err.message}
+      }))
+    }
+    template.onchange=configure
+    batch.ontoggle=()=>{if(batch.open && !params.children.length) configure()}
     const result=node('article')
     view.append(result)
     function draw() {
@@ -234,9 +292,9 @@ export function shopDialog(p,change,download) {
       const data=fabrication(item,m), part=data.parts.find(q=>q.id===parts.value)
       const round=n=>Number(n.toFixed(4))
       const partRows=[['板件','成品 X','成品 Y','厚','左右上下','基材 X','基材 Y','封边长'],...data.parts.map(q=>[q.id,q.x,q.y,q.t,'边 '+q.mask,round(q.coreX),round(q.coreY),q.length])]
-      const holeRows=[['板件','面','成品 X','成品 Y','基材 X','基材 Y','孔径','深度'],...data.holes.map(h=>[h.part,h.face,h.x,h.y,round(h.coreX),round(h.coreY),h.d,h.depth])]
+      const holeRows=[['板件','面','成品 X','成品 Y','基材 X','基材 Y','孔径','深度','横孔边','入口基材 X','入口基材 Y','距 A 面','横孔径','横孔深'],...data.holes.map(h=>[h.part,h.face,h.x,h.y,round(h.coreX),round(h.coreY),h.d,h.depth,...(h.bore?[h.bore.edge,...h.entry.map(round),h.bore.z,h.bore.d,h.bore.depth]:[])])]
       const actions=grid(result)
-      result.append(node('strong',data.errors.join(' / ')||'封边净长 '+round(data.tape/1000)+' m · '+m.holes.length+' 孔'))
+      result.append(node('strong',data.errors.join(' / ')||'封边净长 '+round(data.tape/1000)+' m · '+m.holes.reduce((n,h)=>n+(h.bore?2:1),0)+' 孔'))
       const pad=Math.max(part.x,part.y)*.1
       const svg=shape(result,'svg',{xmlns:'http://www.w3.org/2000/svg',viewBox:[-pad,-pad,part.x+pad*2,part.y+pad*2].join(' ')})
       shape(svg,'rect',{x:0,y:0,width:part.x,height:part.y,fill:'#c59157',stroke:'#345249'})
@@ -244,6 +302,7 @@ export function shopDialog(p,change,download) {
       shape(svg,'text',{x:0,y:-pad*.28,'font-size':pad*.32},part.id+' '+part.x+' × '+part.y+' mm · A 面投影')
       data.holes.forEach((h,i)=>{
         if (h.part!==part.id) return
+        if(h.bore) shape(svg,'line',{x1:h.entry[0]+part.left,y1:h.entry[1]+part.up,x2:h.end[0]+part.left,y2:h.end[1]+part.up,stroke:'#856dcc','stroke-width':h.bore.d})
         shape(svg,'circle',{cx:h.x,cy:h.y,r:h.d/2,fill:h.face==='A'?'#007565':'#bd5321'})
         shape(svg,'text',{x:h.x+h.d/2,y:h.y,'font-size':pad*.26},h.face+(i+1))
       })
@@ -254,7 +313,7 @@ export function shopDialog(p,change,download) {
       if (m.holes.length) table(result,holeRows)
       actions.append(action('应用加工记录',()=>{
         apply(change,p,()=>{item.shop=structuredClone(m)})
-        actions.append(node('p','已应用，关闭后保存项目。'))
+        actions.append(node('p','已应用。'))
       }),action('导出加工复核表',()=>report(download,'parts',[[item.name,m.source||'未录孔位','mm','A 面左上原点','封边厚',m.edge],['封边净长 mm',round(data.tape)],...Object.keys(dims).filter(k=>k!=='edge').map(k=>[machiningFields[k],m[k]]),...partRows,...holeRows])),
       action('本件孔位 SVG',()=>saveSvg(svg,'holes',download)))
     }

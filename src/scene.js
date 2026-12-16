@@ -1,5 +1,8 @@
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { sceneModel, fits, cameraSet } from './design.js'
+import {fits,cameraSet} from './design.js'
+import {visualModel,cabinetView} from './visual.js'
+import {cabinetReview} from './review.js'
+import {ambientPass,roomLighting} from './lighting.js'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -13,7 +16,7 @@ const axes = ['floor', 'wall', 'wood']
 const up = new THREE.Vector3(0, 1, 0)
 const plain = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.87, ...extra })
 
-function buildProceduralItem(item, palette, wood) {
+function buildProceduralItem(item, palette, wood, style) {
   const [sw, sh, sd] = item.size || [0.9, 0.8, 0.9]
   const label = `${item.name || item.id || ''}`.toLowerCase()
   const grp = new THREE.Group()
@@ -25,8 +28,34 @@ function buildProceduralItem(item, palette, wood) {
   const matOlive = new THREE.MeshStandardMaterial({ color: 0x4e6446, roughness: 0.78 })
   const matGlow = new THREE.MeshStandardMaterial({ color: 0xfff0d4, emissive: 0xffd296, emissiveIntensity: 0.9, roughness: 0.3 })
 
+  if(style) {
+    matBoucle.color.set(style.fabric)
+    matTerracotta.color.set(style.accent)
+    matBrass.color.set(style.trim)
+    matTaupe.color.set(style.fabric).multiplyScalar(.75)
+  }
+  if(item._parts?.length) {
+    const groups=new Map()
+    const front=wood.clone()
+    const depth=item.size[2]*(item.scale?.[2]||1)
+    for(const part of item._parts) {
+      if(!groups.has(part.move)) {
+        const pivot=new THREE.Group()
+        if(['left','right'].includes(part.move)) pivot.position.set(part.pivot,0,depth/2)
+        grp.add(pivot)
+        groups.set(part.move,pivot)
+      }
+      const pivot=groups.get(part.move)
+      const mesh=new THREE.Mesh(new THREE.BoxGeometry(...part.size),part.hardware?matBrass:part.move==='fixed'?wood:front)
+      mesh.name=part.name
+      mesh.position.fromArray(part.center).sub(pivot.position)
+      pivot.add(mesh)
+    }
+    grp.userData.cabinet={groups,front,wood,progress:0,target:0}
+    return grp
+  }
   const box = (mat, w, h, d, x = 0, y = h / 2, z = 0) => {
-    const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 2, Math.min(w*.18, h*.2, d*.2, mat === matBoucle ? .055 : .012)), mat)
+    const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 2, Math.min(w*.18, h*.2, d*.2, mat === matBoucle ? (style?.radius??.055) : .012)), mat)
     m.position.set(x, y, z)
     grp.add(m)
   }
@@ -48,7 +77,7 @@ function buildProceduralItem(item, palette, wood) {
     box(matBrass, 0.08, 0.018, 0.02, 0, sh * 0.62, sd / 2 + 0.012)
   } else if (/sofa|沙发/.test(label)) {
     box(wood, sw, 0.12, sd * 0.94, 0, 0.06, 0)
-    const seats = Math.max(1, Math.round(sw / .85))
+    const seats = style?.seats || Math.max(1, Math.round(sw / .85))
     const span = (sw - .28) / seats
     for (let i=0; i<seats; i++) {
       const x=(i-(seats-1)/2)*span
@@ -152,6 +181,10 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     else floorShape.lineTo(lx, -lz)
   })
   floorShape.closePath()
+  for (const v of data.voids||[]) {
+    const {x,z,width,depth}=v
+    floorShape.holes.push(new THREE.Path([[x,z],[x+width,z],[x+width,z+depth],[x,z+depth]].map(([u,y])=>new THREE.Vector2(u,-y))))
+  }
 
   const ceilShape = new THREE.Shape()
   localPts.forEach(([lx, lz], i) => {
@@ -318,19 +351,19 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       const holder = new THREE.Group()
       holder.position.set(...item.position)
       if (item.rotation) holder.rotation.set(...item.rotation)
-      if (item.scale) holder.scale.set(...item.scale)
+      if (item.scale && !item._parts?.length) holder.scale.set(...item.scale)
       if (!item.preview) holder.userData.rcItemId = item.id
       furniture.add(holder)
 
       const tagItem = obj => {
         if (!item.preview && obj.isMesh) obj.userData.rcItemId = item.id
       }
-      const styled = buildProceduralItem(item, palette, materials.wood)
+      const styled = buildProceduralItem(item, palette, materials.wood,data._style)
       styled.traverse(tagItem)
       holder.add(styled)
-      if (!item.preview) itemHolders.set(item.id, { holder, item, roomId: data.id, bounds, elev })
+      if (!item.preview) itemHolders.set(item.id, { holder, item, roomId: data.id, bounds, elev, cabinet:styled.userData.cabinet })
 
-      if (item.asset) {
+      if (item.asset && !item._parts?.length) {
         loadModel(item.asset).then(sceneObj => {
           if (!sceneObj) return
           styled.visible = false
@@ -521,7 +554,7 @@ export function createScene(host, project, {
   onRoom = () => {}, onRoomCross = null, onLevelStep = null, onNotice = null, onKeysChange = null,
   onError = () => {}, onItemMove = null, onItemKeyAction = null
 } = {}) {
-  project = sceneModel(project)
+  project = visualModel(project)
   const scene = new THREE.Scene()
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.shadowMap.enabled = true
@@ -603,6 +636,7 @@ export function createScene(host, project, {
   ))
   const lookup = new Map(rooms.map(room => [room.data.id, room]))
   for (const room of rooms) {
+    room.lightRig=roomLighting(room)
     scene.add(room.root)
     for (const [mesh] of room.meshes) hits.set(mesh, room.data.id)
     host.append(room.marker)
@@ -614,7 +648,7 @@ export function createScene(host, project, {
   for (const w of project.walls || []) {
     const dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1]
     const len = Math.hypot(dx, dz)
-    if (len < 0.1) continue
+    if (len < 0.0001) continue
     const wLevel = Number.isInteger(w.level) ? w.level : 1
     const wElev = typeof w.elevation === 'number' ? w.elevation : 0
     const h = w.height || 2.8
@@ -695,7 +729,7 @@ export function createScene(host, project, {
       addSeg(mat, cursor, len, 0, h, effThick, true, isGlass)
       addBase(cursor, len)
     }
-    if (isGlass) {
+    if (isGlass && !w.segment) {
       addSeg(palette.frame, 0, 0.036, 0, h, Math.max(0.04, thick), true, false)
       addSeg(palette.frame, len - 0.036, len, 0, h, Math.max(0.04, thick), true, false)
       if (!cwOpenings.length) addSeg(palette.frame, 0, len, 0, 0.05, Math.max(0.04, thick), false, false)
@@ -1134,7 +1168,9 @@ export function createScene(host, project, {
       }
     }
     if (active === next && next) {
-      const view = cameraSet(next.data)[0]
+      let view = cameraSet(next.data)[0]
+      const cabinet=(itemsByRoom.get(next.data.id)||[]).find(i=>i.cabinet)
+      if(cabinet) view=cabinetView(next.data,cabinet)||view
       const [x,y,z] = view.position
       const [tx,ty,tz] = view.target
       const field = THREE.MathUtils.degToRad(view.fov)
@@ -1279,6 +1315,49 @@ export function createScene(host, project, {
     camera.updateMatrixWorld()
   }
 
+  let post=null,aoFailed=false
+  function toggleCabinet(id,focus=false) {
+    const entry=itemHolders.get(id)
+    if (!entry?.cabinet) return false
+    if(focus) {
+      const view=cabinetView(lookup.get(entry.roomId).data,entry.item)
+      if(view) jumpToCamera(view)
+    }
+    const c=entry.cabinet
+    c.target=c.target?0:1
+    c.time=performance.now()
+    c.lastRisk=''
+    redraw()
+    return true
+  }
+  function animateCabinets(now) {
+    let pending=false
+    for(const {cabinet:c,item,roomId} of itemHolders.values()) {
+      if(!c) continue
+      if(c.front.map!==c.wood.map) {
+        c.front.copy(c.wood)
+        c.front.needsUpdate=true
+      }
+      if(c.progress===c.target) continue
+      const dt=state.reduced?1:Math.max(.01,(now-c.time)/650)
+      c.time=now
+      c.progress=clamp(c.progress+(c.target?dt:-dt),0,1)
+      const f=smoothstep(c.progress,0,1)
+      for(const [key,pivot] of c.groups) {
+        if(key==='drawer') pivot.position.z=f*item.cabinet.travel/1000
+        if(key==='left'||key==='right') pivot.rotation.y=(key==='left'?-1:1)*f*Math.PI/2
+      }
+      const issues=f?cabinetReview(project,lookup.get(roomId).data,item,f).issues:[]
+      const risk=issues.join(' · ')
+      c.front.emissive.setHex(risk?0x8d1e04:0)
+      if(risk && risk!==c.lastRisk) onNotice?.(item.name+' · '+risk)
+      else if(!risk && c.progress===1) onNotice?.(item.name+' · 已展开，未发现扫掠干涉')
+      c.lastRisk=risk
+      if(c.progress!==c.target) pending=true
+    }
+    if(pending) redraw()
+  }
+
   function illuminate() {
     const modeL = state.lighting || 'day'
     const bgDay = modeL === 'warm2700' ? new THREE.Color(0xf3ece2) : modeL === 'cool4000' ? new THREE.Color(0xf0f4f8) : day
@@ -1289,6 +1368,7 @@ export function createScene(host, project, {
     sky.intensity = lerp(1.05, modeL === 'warm2700' ? 1.85 : 2.15, light)
     sun.color.copy(warm).lerp(sunDay, light)
     sun.intensity = lerp(1.4, modeL === 'warm2700' ? 1.82 : 1.96, light)
+    for(const r of rooms) r.lightRig(r===active && travel>.94 && state.mode==='real' && !state.route,lampCol,light)
     lamp.color.setHex(lampCol)
     lamp.intensity = 0
     if (active) {
@@ -1460,7 +1540,19 @@ export function createScene(host, project, {
       p.el.hidden = false
       p.el.style.display = ''
     }
-    renderer.render(scene, camera)
+    animateCabinets(now)
+    if(state.ao && camera===lens && travel>.98 && state.mode==='real' && !state.route && !aoFailed && renderer.extensions.has('EXT_color_buffer_float')) {
+      try {
+        post??=ambientPass(renderer,scene,camera)
+        post.draw(width,height)
+      } catch(error) {
+        aoFailed=true
+        renderer.setRenderTarget(null)
+        scene.overrideMaterial=null
+        onNotice?.('环境光遮蔽不可用，已恢复普通渲染。')
+        renderer.render(scene,camera)
+      }
+    } else renderer.render(scene, camera)
     const fieldSettling = Boolean(active && travel >= 0.98 && Math.abs(interior.field - idealField(active) / interior.zoom) > 0.002)
     if (blending || movement || relight || glide || rippleAnim || heldWalk.size || fieldSettling) redraw()
   }
@@ -1486,6 +1578,13 @@ export function createScene(host, project, {
   function pick(event) {
     if (movement) return
     if (active && travel > 0.85 && !state.dragItems && !state.route) {
+      setRayFromEvent(event)
+      const first=ray.intersectObjects(buildings,true).find(({object})=>{
+        if (object.userData.isGlass) return false
+        for(let o=object;o;o=o.parent) if(!o.visible) return false
+        return object.isMesh
+      })
+      if(first && toggleCabinet(first.object.userData.rcItemId)) return
       const targetHit = raycastFloorTarget(event)
       if (targetHit) {
         const { point, room: rm, dist } = targetHit
@@ -1755,6 +1854,7 @@ export function createScene(host, project, {
     if (envRT) { envRT.dispose(); envRT = null }
     surfaces.dispose()
     sun.shadow.dispose()
+    post?.dispose()
     renderer.dispose()
     canvas.remove()
   }
@@ -1769,7 +1869,8 @@ export function createScene(host, project, {
     if (!entry) return
     entry.holder.position.set(...item.position)
     if (item.rotation) entry.holder.rotation.set(...item.rotation)
-    if (item.scale) entry.holder.scale.set(...item.scale)
+    entry.item=item
+    if (item.scale && !entry.cabinet) entry.holder.scale.set(...item.scale)
     if (selectedItemId === item.id && selHelper.visible) selHelper.setFromObject(entry.holder)
     redraw()
   }
@@ -1819,5 +1920,5 @@ export function createScene(host, project, {
     return hostRoom.data.id
   }
 
-  return { update, registerMaterial, updateItemTransform, captureCamera, jumpToCamera, setWalkKey, stepFloor, stepRoom, snapshot, dispose }
+  return { update, toggleCabinet, registerMaterial, updateItemTransform, captureCamera, jumpToCamera, setWalkKey, stepFloor, stepRoom, snapshot, dispose }
 }

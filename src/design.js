@@ -1,4 +1,4 @@
-import { largestInscribedRect, roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
+import { wallPieces,slabHoles,partitionLength, largestInscribedRect, roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
 import { decomposeDefaultFurniture } from './furnish.js'
 
 export function furnishings(project, room) {
@@ -115,7 +115,7 @@ export function footprint(room,item) {
 export function fits(room,item) {
   const poly=footprint(room,item), space=volume(room)
   const pts=poly.map(p=>[...p,space.bottom])
-  return pts.every((p,i)=>covered(p,pts[(i+1)%4],[space]))
+  return !slabHoles(room).some(h=>polygonsOverlap(poly,h)) && pts.every((p,i)=>covered(p,pts[(i+1)%4],[space]))
 }
 
 export function doorSweep(w, o) {
@@ -193,8 +193,18 @@ export function estimate(project, level = null) {
   for (const item of project.items || []) {
     if (rooms.some(r => r.id === item.room)) rows.push({ object:item, unit:'件', quantity:1 })
   }
-  const total = rows.reduce((v,r) => v + Math.round((r.object.unitPrice || 0) * r.quantity * 100), 0) / 100
-  return { rows, total, missing: rows.filter(r => r.object.unitPrice == null).length }
+  for (const wall of project.walls || []) {
+    if (level!=null && roomLevel(wall)!==level) continue
+    const glass=wall.material==='glass'
+    const material=glass?null:project.materials.find(m=>m.id===wall.material)
+    const area=Math.max(0,partitionLength(wall)*wall.height-(wall.openings||[]).reduce((sum,o)=>sum+o.width*o.height,0))
+    const quantity=Number((area*(glass?1:2.1)).toFixed(2))
+    const inherited=wall.unitPrice==null && material?.unitPrice!=null
+    rows.push({object:wall,quantity,unit:'m²',price:wall.unitPrice??material?.unitPrice,
+      label:wall.name+' · '+(glass?'玻璃净面积':'隔墙双面含损耗')+(inherited?'（沿用材质单价）':'')})
+  }
+  const total = rows.reduce((v,r) => v + Math.round((r.price ?? r.object.unitPrice ?? 0) * r.quantity * 100), 0) / 100
+  return { rows, total, missing: rows.filter(r => (r.price ?? r.object.unitPrice) == null).length }
 }
 
 export function cameraSet(room) {
@@ -264,5 +274,5 @@ export function sceneModel(project) {
     }
     r.customFurnished = true
   }
-  return { ...model, items }
+  return { ...model, items, walls:(project.walls||[]).flatMap(wallPieces) }
 }

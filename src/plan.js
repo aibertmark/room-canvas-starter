@@ -1,5 +1,5 @@
 import { furnishings, fits } from './design.js'
-import { roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { partitionLength,slabHoles,wallPieces,contourBounds,roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 
 const svgNS = 'http://www.w3.org/2000/svg'
 const accent = '#325c50'
@@ -142,6 +142,7 @@ function nearestWallHit(rooms, customWalls, wx, wz, maxDist, selectedRoomId = nu
   }
   // 1. 优先命中独立隔墙（project.walls）与所有实体房间墙（自动跳过 openWalls 无墙敞开边，避免被相邻房间的虚线边遮挡）
   for (const cw of customWalls || []) {
+    if(cw.arc) continue
     const dx = cw.b[0] - cw.a[0], dz = cw.b[1] - cw.a[1]
     const lenSq = dx * dx + dz * dz
     if (lenSq < 1e-6) continue
@@ -473,6 +474,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const rooms = hideRooms ? [] : (level == null ? project.rooms : project.rooms.filter(r => roomLevel(r) === level))
   const items = edit || mepView ? [] : rooms.flatMap(r => furnishings(project, r))
   const boxes = rooms.map(roomBounds)
+  for(const w of project.walls||[]) if(level==null || roomLevel(w)===level) boxes.push(contourBounds(wallPieces(w).flatMap(s=>[s.a,s.b])))
   let left = boxes.length ? Math.min(...boxes.map(b => b.x)) : Infinity
   let top = boxes.length ? Math.min(...boxes.map(b => b.z)) : Infinity
   let right = boxes.length ? Math.max(...boxes.map(b => b.maxX)) : -Infinity
@@ -627,12 +629,19 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     for (const cw of list) {
       const [ax, ay] = toScreen(cw.a[0], cw.a[1])
       const [bx, by] = toScreen(cw.b[0], cw.b[1])
-      const len = Math.hypot(cw.b[0] - cw.a[0], cw.b[1] - cw.a[1])
+      const len = partitionLength(cw)
       const isSel = edit?.selectedCustomWallId === cw.id
       const isGlass = cw.material === 'glass'
       const thickPx = Math.max(4, (cw.thickness || 0.12) * view.scale)
       const g = add(customWallsLayer, 'g', { 'data-custom-wall': cw.id, cursor: canPick ? 'pointer' : 'default' })
       add(g, 'title', {}, `${cw.name || '隔墙'} · 长 ${len.toFixed(2)}m · 高 ${(cw.height || 2.8).toFixed(2)}m`)
+      if(cw.arc) {
+        const radius=cw.arc.radius*view.scale
+        const path='M'+ax+' '+ay+' A'+radius+' '+radius+' 0 '+Number(Math.abs(cw.arc.sweep)>180)+' '+Number(cw.arc.sweep>0)+' '+bx+' '+by
+        add(g,'path',{d:path,fill:'none',stroke:isGlass?'#3588b8':ink,'stroke-width':thickPx})
+        if(isGlass) add(g,'path',{d:path,fill:'none',stroke:'#d5f3ff','stroke-width':thickPx*.54})
+        continue
+      }
       add(g, 'line', {
         x1: ax, y1: ay, x2: bx, y2: by,
         stroke: isSel ? highlight : (isGlass ? '#3588b8' : '#26342f'),
@@ -869,7 +878,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
       // 独立隔墙上的门窗同样支持直接点选与沿墙拖动
       const cwList = (project.walls || []).filter(w => level == null || (Number.isInteger(w.level) ? w.level : 1) === level)
       for (const cw of cwList) {
-        const len = Math.hypot(cw.b[0] - cw.a[0], cw.b[1] - cw.a[1])
+        const len = partitionLength(cw)
         if (len < 0.05) continue
         const dir = [(cw.b[0] - cw.a[0]) / len, (cw.b[1] - cw.a[1]) / len]
         for (const o of cw.openings || []) {
@@ -1297,6 +1306,20 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id), seen)
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
+    for(const r of rooms) for(const hole of slabHoles(r)) {
+      const [a,b,c,d]=hole.map(q=>toScreen(...q))
+      const group=add(openingsLayer,'g',{'pointer-events':'none'})
+      add(group,'polygon',{points:[a,b,c,d].join(' '),fill:'#fff',stroke:highlight,'stroke-dasharray':'6 3'})
+      add(group,'path',{d:'M'+a+' L'+c+' M'+b+' L'+d,stroke:highlight,opacity:.45})
+      add(group,'text',{x:(a[0]+c[0])/2,y:(a[1]+c[1])/2,fill:highlight,'font-size':12},'挑空')
+    }
+    for(const r of rooms) if(r.services) {
+      const {air,drain}=r.services,b=roomBounds(r)
+      for(const [pt,label] of [[air,'内机'],[air&&{x:air.vx,z:air.vz},'风口'],[drain,'地漏']]) if(pt) {
+        const [u,v]=toScreen(b.x+pt.x/1000,b.z+pt.z/1000)
+        add(openingsLayer,'text',{x:u,y:v,fill:'#075887','font-size':13,'pointer-events':'none'},label)
+      }
+    }
     renderCustomWalls()
     drawFurniture2d(furnitureLayer, items, rooms, x, y, left, top, scale, toWorld, furnitureView)
     drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, toWorld, mepView)

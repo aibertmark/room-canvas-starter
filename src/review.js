@@ -1,4 +1,4 @@
-import { contourBounds, contourWalls, roomContour, roomWalls, roomLevel, roomElevation, roomCentroid,
+import { wallPieces,slabHoles,contourBounds, contourWalls, roomContour, roomWalls, roomLevel, roomElevation, roomCentroid,
   openingSill, pointInPolygon, polygonsOverlap, EPS } from './geometry.js'
 import { resolveWalls, sharedEdges, footprint, furnishings, doorSweep } from './design.js'
 
@@ -28,7 +28,7 @@ function solidParts(w, openings, rules, left, right) {
 }
 
 function partitions(project,room,rules) {
-  return (project.walls || []).filter(w=>sameFloor(w,room)).flatMap(w=>{
+  return (project.walls || []).filter(w=>sameFloor(w,room)).flatMap(wallPieces).flatMap(w=>{
     const half=(w.thickness ?? .12)/2
     return solidParts(contourWalls([w.a,w.b])[0],w.openings || [],rules,-half,half)
   })
@@ -49,7 +49,7 @@ export function circulation(project,from,to,rules=project.review || defaults,ope
   const rooms=model.rooms.filter(r=>sameFloor(r,start))
   const areas=rooms.map(roomContour)
   const edges=sharedEdges(rooms)
-  const solids=partitions(model,start,rules)
+  const solids=[...partitions(model,start,rules),...rooms.flatMap(slabHoles)]
   const half=(project.wallThicknessMm || 180)/2000
   for (const r of rooms) {
     for (const w of roomWalls(r)) {
