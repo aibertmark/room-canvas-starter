@@ -1,6 +1,7 @@
 import { DxfWriter,point3d,HatchBoundaryPaths,HatchPolylineBoundary,vertex,pattern } from '@tarikjabiri/dxf'
+import {serviceReport} from './studio.js'
 import { estimate, furnishings, resolveWalls } from './design.js'
-import { formatLevel, roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { slabHoles,wallPieces,contourBounds,formatLevel, roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { buildBreakerSchedule } from './mep.js'
 
 const mm = v => Number((v * 1000).toFixed(1))
@@ -32,6 +33,7 @@ const MEP_META = {
 }
 
 const DXF_LAYERS = [
+  ['A-VOID',1,'CONTINUOUS'],['M-HVAC',4,'CONTINUOUS'],
   ['A-HATCH', 8, 'CONTINUOUS'],
   ['A-WALL', 7, 'CONTINUOUS'],
   ['A-WALL-IN', 8, 'CONTINUOUS'],
@@ -190,6 +192,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
   const showMep = sheetKind === 'mep' || sheetKind === 'combined'
 
   const boxes = floorRooms.map(roomBounds)
+  for(const w of project.walls||[]) if(roomLevel(w)===lv) boxes.push(contourBounds(wallPieces(w).flatMap(q=>[q.a,q.b])))
   const minX = Math.min(...boxes.map(b => b.x))
   const maxX = Math.max(...boxes.map(b => b.maxX))
   const minZ = Math.min(...boxes.map(b => b.z))
@@ -372,6 +375,25 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
       // 房间名称 + 面积 + 层高/标高注释
       const [rcx, rcz] = roomCentroid(room)
       const [tx, ty] = toCad(rcx, rcz)
+      for (const hole of slabHoles(room)) {
+        const [a,b,c,d]=hole.map(q=>toCad(...q))
+        addRect('A-VOID',a[0],c[1],c[0]-a[0],a[1]-c[1])
+        addLine('A-VOID',...a,...c,true)
+        addLine('A-VOID',...b,...d,true)
+        texts.push({layer:'A-VOID',x:(a[0]+c[0])/2,y:(a[1]+c[1])/2,h:120,text:'挑空 VOID',align:'center'})
+      }
+      const bounds=roomBounds(room)
+      const {air,drain}=room.services||{}
+      function mark(layer,x,z,text) {
+        const [u,v]=toCad(bounds.x+x/1000,bounds.z+z/1000)
+        addRect(layer,u-75,v-75,150,150)
+        texts.push({layer,x:u+105,y:v,h:100,text})
+      }
+      if(air && (showCeiling || showMep)) {
+        mark('M-HVAC',air.x,air.z,'内机 H'+air.unit+' 下返 '+air.drop)
+        mark('M-HVAC',air.vx,air.vz,'风口箱 H'+air.vent)
+      }
+      if(drain && showMep) mark('M-DRAIN',drain.x,drain.z,'地漏 '+drain.grate+' 设计坡度 '+drain.slope+'% 沉箱 '+drain.recess)
       const elev = roomElevation(room)
       const area = roomArea(room).toFixed(2)
       const elevTag = (elev >= 0 ? '+' : '') + elev.toFixed(2)
@@ -380,6 +402,14 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
     }
     // 用户自定义室内隔墙（project.walls，含门窗开口）同步绘制到 CAD A-WALL / A-DOOR / A-WIND 图层
     for (const cw of (project.walls || []).filter(w => (Number.isInteger(w.level) ? w.level : 1) === lv)) {
+      if (cw.arc) {
+        const {center,radius,start,sweep}=cw.arc
+        const [cx,cy]=toCad(...center)
+        const layer=cw.material==='glass'?'A-WIND':'A-WALL'
+        for (const sign of [-1,1]) arcs.push({cx,cy,layer,r:mm(radius+sign*(cw.thickness||.12)/2),
+          a1:-start-Math.max(0,sweep),a2:-start-Math.min(0,sweep),solid:true})
+        continue
+      }
       const [ax, ay] = toCad(cw.a[0], cw.a[1])
       const [bx, by] = toCad(cw.b[0], cw.b[1])
       const dx = bx - ax, dy = by - ay
@@ -1320,7 +1350,7 @@ export function generateCadSvg(project, options = {}) {
       const diff = (((a.a2 - a.a1) % 360) + 360) % 360
       const large = diff > 180 ? 1 : 0
       // CAD CCW 映射到 SVG Y 翻转后为 sweep=0
-      parts.push(`<path d="M${x1} ${y1} A${a.r.toFixed(1)} ${a.r.toFixed(1)} 0 ${large} 0 ${x2} ${y2}" fill="none" stroke="${col}" stroke-width="${strokeWidth(a.layer)}" stroke-dasharray="70 55"/>`)
+      parts.push(`<path d="M${x1} ${y1} A${a.r.toFixed(1)} ${a.r.toFixed(1)} 0 ${large} 0 ${x2} ${y2}" fill="none" stroke="${col}" stroke-width="${strokeWidth(a.layer)}" stroke-dasharray="${a.solid?'none':'70 55'}"/>`)
     }
     for (const c of s.circles) {
       const col = colors[c.layer] || colors['A-TITLE']
@@ -1377,7 +1407,7 @@ export function generateBoqCsv(project, { level = null } = {}) {
     const wallNet = round2(mainWallNet)
     const baseLen = round2(Math.max(0, perim - doorW))
     const isOut = ['courtyard', 'terrace'].includes(r.kind)
-    const ceilA = isOut ? 0 : floorA
+    const ceilA = isOut ? 0 : round2(floorA+(r.voids||[]).reduce((n,v)=>n+v.width*v.depth,0))
     sumFloor += floorA; sumWall += wallNet; sumBase += isOut ? 0 : baseLen; sumCeil += ceilA
     row(formatLevel(roomLevel(r)), r.name, matName(r.finishes?.floor), floorA, round2(floorA * 1.05), matName(r.finishes?.wall), wallNet, isOut ? 0 : baseLen, ceilA)
   }
@@ -1423,6 +1453,7 @@ export function generateBoqCsv(project, { level = null } = {}) {
       row(formatLevel(roomLevel(rm)), rm?.name || it.room, it.name, round2(sw * sx), round2(sd * sz), round2(sh * sy), it.asset || it.source || 'procedural')
     }
   }
+  for(const r of rooms) for(const check of serviceReport(r)) row(formatLevel(roomLevel(r)),r.name,check.name,check.description,check.risk?'需复核':'试算')
   const budget = estimate(project, level)
   row('')
   row('六、材料和独立家具预算（人民币，饰面含 5% 损耗）')

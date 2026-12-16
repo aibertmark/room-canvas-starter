@@ -145,6 +145,10 @@ export function createSurfaces(materials, redraw, report) {
     bindings.set(mat, token)
     if (!cache.has(id)) cache.set(id, tiled(pattern(item),item))
     const fallback = cache.get(id)
+    mat.metalness=item.metalness??0
+    mat.bumpMap=item.bumpScale?fallback:null
+    mat.bumpScale=item.bumpScale??0
+    mat.needsUpdate=true
     if (!item.texture || assets.has(id)) {
       replace(mat, assets.get(id) || fallback, animate)
       return

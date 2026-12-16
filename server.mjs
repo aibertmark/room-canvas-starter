@@ -86,7 +86,7 @@ export async function loadProject({ root = here, example = false } = {}) {
   } catch {
     throw Error('检查 ' + source + '/' + filename + ' 的 JSON 格式、大小和文件类型。')
   }
-  const project = validateProject(input)
+  const project = validateProject(input,{repair:source==='private'})
   const assets = collectProjectAssets(project)
   try {
     await Promise.all([...assets].map(name => checkAsset(folder, name)))
@@ -189,11 +189,15 @@ export async function savePrivateAsset(name, buffer, { root = here } = {}) {
 
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
+  ...['main.js','visual.js','lighting.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ['/vendor/dxf.js','node_modules/@tarikjabiri/dxf/lib/index.mjs'],
   ...['three.module.js', 'three.core.js']
     .map(name => ['/vendor/' + name, 'node_modules/three/build/' + name]),
+  ...['postprocessing/EffectComposer','postprocessing/RenderPass','postprocessing/SSAOPass','postprocessing/OutputPass',
+    'postprocessing/Pass','postprocessing/MaskPass','postprocessing/ShaderPass','shaders/CopyShader',
+    'shaders/SSAOShader','shaders/OutputShader','math/SimplexNoise']
+    .map(name=>['/vendor/addons/'+name+'.js','node_modules/three/examples/jsm/'+name+'.js']),
   ['/vendor/addons/geometries/RoundedBoxGeometry.js', 'node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js'],
   ['/vendor/addons/environments/RoomEnvironment.js', 'node_modules/three/examples/jsm/environments/RoomEnvironment.js'],
   ['/vendor/addons/loaders/GLTFLoader.js', 'node_modules/three/examples/jsm/loaders/GLTFLoader.js'],

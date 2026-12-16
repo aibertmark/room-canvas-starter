@@ -664,7 +664,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
     if (!added) return notify('没有可导入的新房间（均与现有空间重叠）。')
     project.rooms = targetRooms
     if (replaceAll && project.items) project.items = []
-    if (replaceAll) project.routes = []
+    if (replaceAll) {project.routes = []; delete project.links}
     dirty = true
     setRoom(targetRooms[0]?.id || null)
     notify(`已从 DXF 导入 ${added} 个房间，请复核水电点位。`)
@@ -1094,7 +1094,7 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
 
     // D. 本层独立隔墙列表（即使隔墙与主墙/门窗完全重合，也可直接从列表选中、编辑或删除）
     const activeLv = getLevel()
-    const levelWalls = (project.walls || []).filter(w => activeLv == null || (Number.isInteger(w.level) ? w.level : 1) === activeLv)
+    const levelWalls = (project.walls || []).filter(w=>!w.arc).filter(w => activeLv == null || (Number.isInteger(w.level) ? w.level : 1) === activeLv)
     if (levelWalls.length) {
       const lvLabel = activeLv == null ? '全屋' : (activeLv < 0 ? `B${Math.abs(activeLv)}` : `${activeLv}F`)
       panel.append(el('h3', `${lvLabel} 独立隔墙（${levelWalls.length} 道）`))

@@ -1,3 +1,6 @@
+import {interiors} from './visual.js'
+import {batchDialog,geometryDialog,repairDialog,servicesDialog} from './studio-panel.js'
+import {serviceReport} from './studio.js'
 import { accessDialog, buildingDialog, shopDialog, detailIssues } from './detail-panel.js'
 import { constructionReview } from './review.js'
 import { housingDialog, routeDialog, cabinetDialog, csv } from './review-panel.js'
@@ -78,12 +81,13 @@ function start({ project: initial, source, readOnly }) {
   }
   const layers = { furniture:true, dims:true, underlay:true, cameras:true }
   let clearance = 0.8
+  let ao=true
   const panel = $('#panel')
   const getRoom = id => project.rooms.find(r => r.id === id)
   let base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))
   const plans = { A: structuredClone(base), B: structuredClone(base) }
   let mode = 'real', room = null, route = null, tool = '', level = null
-  let lighting = 'day', surface = 'wall', scope = '', accentWallIdx = '', reduced = false
+  let lighting = project.lighting||'day', surface = 'wall', scope = '', accentWallIdx = '', reduced = false
   let scene, canRender = true
   let blenderState = null
   let blenderBusy = false
@@ -305,6 +309,7 @@ function start({ project: initial, source, readOnly }) {
     try {
       const snap = JSON.parse(rawJson)
       project = snap.project
+      lighting=project.lighting||'day'
       editor.reset(true)
       scheme = snap.scheme || 'A'
       other = snap.other || structuredClone(project)
@@ -1313,17 +1318,22 @@ function start({ project: initial, source, readOnly }) {
     for (const th of styleThemes) {
       themeRow.append(button('风格：' + th.label, () => {
         project.version = 2
+        const decor=interiors[th.id]
+        for (const r of selected) r.stylePreset=th.id
+        lighting=project.lighting=decor.lighting
         for (const sf of ['floor', 'wall', 'wood']) {
           const mid = `${th.id}_${sf}`
-          const spec = { id: mid, surface: sf, ...th[sf] }
+          const spec = { id:mid,surface:sf,...th[sf],roughness:decor.rough[['floor','wall','wood'].indexOf(sf)],
+            metalness:sf==='wood'?.025:0,bumpScale:th.id==='theme_wabi'?.044:.016,tileMeters:sf==='floor'?1.2:2,
+            grainAngle:th.id==='theme_french' && sf==='floor'?45:0 }
           const idx = project.materials.findIndex(x => x.id === mid)
-          if (idx >= 0) project.materials[idx] = spec
+          if (idx >= 0) Object.assign(project.materials[idx],spec)
           else project.materials.push(spec)
           scene?.registerMaterial(spec)
           for (const r of selected) plans[scheme][r.id][sf] = mid
         }
-        notify(`已将「${scopeLabel}」一键切换为「${th.label}」材质方案！`)
-        render()
+        notify(`已应用「${scopeLabel} · ${th.label}」材质、软装与灯光。`)
+        rebuildSceneNow()
       }))
     }
 
@@ -1560,7 +1570,8 @@ function start({ project: initial, source, readOnly }) {
         for (const r of rooms) r.finishes = structuredClone(plans[scheme][r.id])
       }
     }, 'primary')
-    panel.append(target, themeRow, tabs, ...(wallSelWrap ? [wallSelWrap] : []), grid, optics, phMatBox, customBox,
+    panel.append(button(ao?'环境光遮蔽 SSAO · 开':'环境光遮蔽 SSAO · 关',()=>{ao=!ao;render()},'full'))
+    panel.append(target, themeRow,el('small','套用 PBR 表面、程序化家具与全局色温。保留独立墙材和外部模型。'), tabs, ...(wallSelWrap ? [wallSelWrap] : []), grid, optics, phMatBox, customBox,
       button('恢复所选范围的' + surfaces[surface], () => {
         for (const r of selected) plans[scheme][r.id][surface] = base[r.id][surface]
         render()
@@ -1573,6 +1584,7 @@ function start({ project: initial, source, readOnly }) {
     if (!getRoom(furnitureRoomId)) furnitureRoomId = room || project.rooms[0]?.id || ''
     const targetRoom = getRoom(furnitureRoomId)
 
+    panel.append(button('暖通与排水标高',()=>servicesDialog(project,commitStudio,downloadText),'primary full'))
     const viewTabs = el('div', '', 'tabs categories')
     const b3d = button('3D 实景摆放', () => { mode = 'real'; render() })
     const b2d = button('2D 平面拖放', () => {
@@ -1938,6 +1950,7 @@ function start({ project: initial, source, readOnly }) {
           onChg(n)
           syncItemCanvas()
         }
+        if(item.cabinet) inp.onchange=()=>rebuildSceneNow()
         wrap.append(inp)
         return wrap
       }
@@ -2520,7 +2533,11 @@ function start({ project: initial, source, readOnly }) {
       if (status?.isConnected) status.textContent=message
       else notify(message)
     }
-    if (readOnly) return say('只读示例 · 修改仅供试算，未写入磁盘。')
+    if (readOnly) {
+      const message='只读示例 · 修改仅供试算，未写入磁盘。'
+      if(status) status.textContent=message
+      return notify(message)
+    }
     say('正在保存整个项目…')
     while (saving) await new Promise(resolve=>setTimeout(resolve,50))
     if (revision!==applyRevision) return
@@ -2530,14 +2547,36 @@ function start({ project: initial, source, readOnly }) {
     if (!ok && status?.isConnected) status.append(button('重试保存',()=>applyAndSave(()=>{})))
   }
 
+  function commitStudio(next) {
+    // A file without saved comparisons starts with an identical, implicit B snapshot.
+    const mirrorRepair=!initial.comparison && JSON.stringify(project)===JSON.stringify(other)
+      && inspectDesign(other).some(i=>i.text.startsWith('共墙洞口冲突'))
+    applyAndSave(()=>{
+      if(mirrorRepair) other=structuredClone(next)
+      project=next
+      editor.reset(true)
+      syncRoomCatalog()
+    })
+  }
+
   function reviewPanel() {
     const model = activeDesign()
     const issues = [...inspectDesign(model,clearance),...constructionReview(model),...detailIssues(model)]
+    for (const r of model.rooms) for(const result of serviceReport(r)) if(result.risk) issues.push({room:r.id,services:true,text:result.name+' · '+result.description})
     const budget = estimate(model)
     const comparison = estimate(other)
     panel.append(el('h3', '方案 ' + scheme + ' · ' + issues.length + ' 项待检查'))
     const change = applyAndSave
+    for(const it of project.items||[]) if(it.cabinet) panel.append(button('3D 开合 · '+it.name,()=>{
+      mode='real'
+      room=it.room
+      level=roomLevel(getRoom(room))
+      render()
+      scene?.toggleCabinet(it.id,true)
+    },'full'))
     panel.append(button('连续通行复核',()=>routeDialog(project,room,change,downloadText),'primary full'),
+      button('一键对齐共墙洞口',()=>repairDialog(project,commitStudio),'full'),
+      button('暖通与排水标高',()=>servicesDialog(project,commitStudio,downloadText),'full'),
       button('跨层无障碍通行',()=>accessDialog(project,change,downloadText),'full'),
       button('结构与消防复核',()=>buildingDialog(project,change,downloadText),'full'),
       button('五金与板件加工',()=>shopDialog(project,change,downloadText),'full'),
@@ -2552,6 +2591,7 @@ function start({ project: initial, source, readOnly }) {
     panel.append(gap,el('p','按家具占地、90° 门扇扫掠和预留区检查，包含默认软装估算。施工复核按项目目标提示，连续通行请单独选点试算。'))
     for (const issue of issues) {
       panel.append(button((getRoom(issue.room)?.name || '') + ' · ' + issue.text, () => {
+        if (issue.services) return servicesDialog(project,commitStudio,downloadText)
         if (!issue.room) return buildingDialog(project,change,downloadText)
         level = roomLevel(getRoom(issue.room))
         room = furnitureRoomId = issue.room
@@ -2908,7 +2948,12 @@ function start({ project: initial, source, readOnly }) {
       tool === 'finish' ? '材质与墙面配色' : tool === 'lines' ? '水电三维管路示意' : getRoom(room)?.name || ''
     panel.replaceChildren()
     if (tool === 'review') reviewPanel()
-    if (tool === 'edit') editor.renderPanel(panel)
+    if (tool === 'edit') {
+      editor.renderPanel(panel)
+      panel.prepend(button('框选与批量编辑',()=>batchDialog(project,commitStudio,level),'full'),
+        button('弧墙、落地窗与楼板洞口',()=>geometryDialog(project,commitStudio,room),'full'),
+        button('一键对齐共墙洞口',()=>repairDialog(project,commitStudio),'full'))
+    }
     if (tool === 'calibrate') calibratePanel()
     if (tool === 'cad') cadPanel()
     if (tool === 'blender') blenderPanel()
@@ -2995,7 +3040,7 @@ function start({ project: initial, source, readOnly }) {
         return switchMode('plan')
       }
     }
-    scene.update({ mode, room, lighting, finishes: plans[scheme], route, mepRoom: tool === 'lines' ? (mepRoomId || null) : null, reduced: less, level, dragItems: tool === 'furniture' })
+    scene.update({ mode, room, lighting, ao, finishes: plans[scheme], route, mepRoom: tool === 'lines' ? (mepRoomId || null) : null, reduced: less, level, dragItems: tool === 'furniture' })
   }
 
   syncRoomCatalog()
@@ -3075,7 +3120,7 @@ function start({ project: initial, source, readOnly }) {
   }
   $('#reduce').onclick = () => { reduced = !reduced; render() }
   for (const b of all('[data-mode]')) b.onclick = () => switchMode(b.dataset.mode)
-  for (const b of all('[data-light]')) b.onclick = () => { lighting = b.dataset.light; render() }
+  for (const b of all('[data-light]')) b.onclick = () => { lighting = b.dataset.light; project.version=2; project.lighting=lighting; render() }
   for (const b of all('[data-scheme]')) b.onclick = () => {
     if (scheme === b.dataset.scheme) return
     if (saving || aiPlanState.mepBusy || aiPlanState.furnBusy || blenderBusy) return notify('当前方案任务进行中，请在任务完成后再切换。')
@@ -3083,6 +3128,7 @@ function start({ project: initial, source, readOnly }) {
     const cam = mode !== 'plan' && room && scene?.captureCamera()
     const current = structuredClone(activeDesign())
     project = other
+    lighting=project.lighting||'day'
     other = current
     scheme = b.dataset.scheme
     base = Object.fromEntries(project.rooms.map(r => [r.id, structuredClone(r.finishes)]))

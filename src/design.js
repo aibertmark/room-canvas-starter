@@ -1,4 +1,4 @@
-import { partitionLength, largestInscribedRect, roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
+import { wallPieces,slabHoles,partitionLength, largestInscribedRect, roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
 import { decomposeDefaultFurniture } from './furnish.js'
 
 export function furnishings(project, room) {
@@ -115,7 +115,7 @@ export function footprint(room,item) {
 export function fits(room,item) {
   const poly=footprint(room,item), space=volume(room)
   const pts=poly.map(p=>[...p,space.bottom])
-  return pts.every((p,i)=>covered(p,pts[(i+1)%4],[space]))
+  return !slabHoles(room).some(h=>polygonsOverlap(poly,h)) && pts.every((p,i)=>covered(p,pts[(i+1)%4],[space]))
 }
 
 export function doorSweep(w, o) {
@@ -274,5 +274,5 @@ export function sceneModel(project) {
     }
     r.customFurnished = true
   }
-  return { ...model, items }
+  return { ...model, items, walls:(project.walls||[]).flatMap(wallPieces) }
 }

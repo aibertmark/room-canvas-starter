@@ -1,0 +1,121 @@
+import * as T from 'three'
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js'
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js'
+import {SSAOPass} from 'three/addons/postprocessing/SSAOPass.js'
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js'
+
+// Direct diffuse floor irradiance from discrete downlights and sampled linear strips.
+// Bake in room coordinates, independent of the material's repeating surface UV.
+function bake(room) {
+  const points=[]
+  for (const l of room.data._lights) {
+    if(l.kind==='sun') continue
+    const [x,y,z]=l.at
+    if(l.kind==='down') points.push([x,y,z,3.2,5])
+    else for(let i=0;i<10;i++) points.push([x+l.length*((i+.5)/10-.5),y,z,l.length*.22,1])
+  }
+  const {width,depth}=room.bounds
+  const n=96, data=new Uint8Array(n*n*4)
+  for(let j=0;j<n;j++) for(let i=0;i<n;i++) {
+    const x=(i+.5)*width/n,z=(j+.5)*depth/n
+    let power=0
+    for(const [u,h,v,flux,exponent] of points) {
+      const d2=(u-x)**2+(v-z)**2+h*h
+      power+=flux*(h/Math.sqrt(d2))**exponent/d2
+    }
+    data.set([255,228,198,255].map(c=>Math.min(255,c*power*.52)),(j*n+i)*4)
+  }
+  const lightMap=new T.DataTexture(data,n,n)
+  lightMap.magFilter=lightMap.minFilter=T.LinearFilter
+  lightMap.channel=1
+  lightMap.needsUpdate=true
+  const geo=room.floor.geometry
+  const pos=geo.attributes.position,uv=new Float32Array(pos.count*2)
+  for(let i=0;i<pos.count;i++) {uv[2*i]=pos.getX(i)/width;uv[2*i+1]=-pos.getY(i)/depth}
+  geo.setAttribute('uv1',new T.BufferAttribute(uv,2))
+  Object.assign(room.materials.floor,{lightMap,needsUpdate:true})
+}
+
+function windowBeam(l) {
+  const [nx,nz]=l.normal
+  const height=l.at[1]
+  const end=new T.Vector3(nx*height*1.2,-height+.015,nz*height*1.2)
+  const geo=new T.CylinderGeometry(l.width*.32,l.width*.51,end.length(),24,1,true)
+  const mat=new T.ShaderMaterial({
+    transparent:true,depthWrite:false,blending:T.AdditiveBlending,side:T.DoubleSide,
+    uniforms:{power:{value:0}},
+    vertexShader:'varying vec2 v; void main(){ v=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader:'varying vec2 v; uniform float power; void main(){ gl_FragColor=vec4(1.,.86,.64,power*smoothstep(0.,1.,v.y)); }'
+  })
+  const mesh=new T.Mesh(geo,mat)
+  mesh.position.fromArray(l.at).addScaledVector(end,.5)
+  mesh.quaternion.setFromUnitVectors(new T.Vector3(0,-1,0),end.clone().normalize())
+  mesh.raycast=()=>{}
+  return mesh
+}
+
+export function roomLighting(room) {
+  const rig=new T.Group()
+  room.root.add(rig)
+  const fixtures=[],beams=[]
+  const glow=new T.MeshBasicMaterial({color:0xffebc3,toneMapped:false})
+  let baked=false
+  for(const l of room.data._lights) {
+    if(l.kind==='sun') {
+      const shaft=windowBeam(l)
+      beams.push(shaft)
+      rig.add(shaft)
+      continue
+    }
+    const strip=l.kind==='cove'
+    const lamp=new T.Mesh(strip?new T.BoxGeometry(l.length,.018,.035):new T.CylinderGeometry(.06,.06,.016,20),glow)
+    lamp.position.fromArray(l.at)
+    rig.add(lamp)
+    const light=new T.PointLight(0xffebcf,0,Math.max(3,room.data.height*1.45),2)
+    light.position.copy(lamp.position)
+    light.position.y-=.07
+    fixtures.push(light)
+    rig.add(light)
+  }
+  rig.visible=false
+  return (enabled,color,daylight)=>{
+    rig.visible=enabled
+    if(enabled && !baked && fixtures.length) { bake(room);baked=true }
+    if(baked) room.materials.floor.lightMapIntensity=enabled?1.15-daylight*.75:0
+    if(!enabled) return
+    glow.color.setHex(color)
+    for(const light of fixtures) {
+      light.color.setHex(color)
+      light.intensity=1.4-daylight*.85
+    }
+    for(const beam of beams) beam.material.uniforms.power.value=.057*daylight
+  }
+}
+
+export function ambientPass(renderer,scene,camera) {
+  const composer=new EffectComposer(renderer)
+  composer.setPixelRatio(1)
+  const render=new RenderPass(scene,camera), ao=new SSAOPass(scene,camera,1,1,12),output=new OutputPass()
+  ao.kernelRadius=.28
+  ao.minDistance=.001
+  ao.maxDistance=.13
+  for(const pass of [render,ao,output]) composer.addPass(pass)
+  return {
+    draw(w,h) {
+      const scale=Math.min(1,Math.sqrt(1800000/(w*h)))
+      const width=Math.round(w*scale),height=Math.round(h*scale)
+      if(ao.width!==width || ao.height!==height) composer.setSize(width,height)
+      const u=ao.ssaoMaterial.uniforms
+      u.cameraNear.value=camera.near
+      u.cameraFar.value=camera.far
+      u.cameraProjectionMatrix.value.copy(camera.projectionMatrix)
+      u.cameraInverseProjectionMatrix.value.copy(camera.projectionMatrixInverse)
+      composer.render()
+    },
+    dispose() {
+      for(const pass of [render,ao,output,composer]) pass.dispose()
+      ao.ssaoMaterial.dispose()
+      ao.noiseTexture.dispose()
+    }
+  }
+}

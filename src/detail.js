@@ -100,6 +100,32 @@ export function fabrication(item,m) {
     if (holes.some(o=>o.part===h.part && Math.hypot(h.x-o.x,h.y-o.y)<(h.d+o.d)/2 && (o.face===h.face || o.depth+h.depth>part.t))) errors.push(h.part+' 孔位相交')
     holes.push({...h,coreX:x,coreY:y})
   }
+  // An edge bore belongs to its cam. Coordinates start at the bare core edge, Z from A.
+  for(const h of holes) {
+    if(!h.bore) continue
+    const part=parts.find(q=>q.id===h.part)
+    const {edge,d,depth,z}=h.bore, r=d/2
+    const [dx,dy]=({左:[1,0],右:[-1,0],上:[0,1],下:[0,-1]})[edge]
+    const x=dx===1?0:dx===-1?part.coreX:h.coreX
+    const y=dy===1?0:dy===-1?part.coreY:h.coreY
+    const span=dx?part.coreX:part.coreY
+    const along=dx?Math.min(y,part.coreY-y):Math.min(x,part.coreX-x)
+    if(![d,depth,z].every(Number.isFinite)||Math.min(d,depth,z)<=0||Math.min(along,z,part.t-z)<r ||
+       depth>span || depth<Math.hypot(h.coreX-x,h.coreY-y) || (h.face==='A'?z:part.t-z)>h.depth)
+      errors.push(h.part+' 板端孔越界或未到偏心轮中心线')
+    h.entry=[x,y]
+    h.end=[x+dx*depth,y+dy*depth]
+    for(const o of holes) {
+      if(o===h || o.part!==h.part) continue
+      const t=Math.max(0,Math.min(depth,(o.coreX-x)*dx+(o.coreY-y)*dy))
+      if((o.face==='A'?z:part.t-z)<o.depth+r && Math.hypot(x+dx*t-o.coreX,y+dy*t-o.coreY)<r+o.d/2)
+        errors.push(h.part+' 板端孔与其他孔相交')
+      if(o.entry && Math.abs(z-o.bore.z)<r+o.bore.d/2 &&
+          [0,1].every(i=>Math.max(Math.min(h.entry[i],h.end[i]),Math.min(o.entry[i],o.end[i]))<
+            Math.min(Math.max(h.entry[i],h.end[i]),Math.max(o.entry[i],o.end[i]))+r+o.bore.d/2))
+        errors.push(h.part+' 板端孔路径重叠')
+    }
+  }
   if (holes.length && !m.source) errors.push('请填写厂家型号及孔位图版本')
   if (m.signature && m.signature!==signature(item)) errors.push('柜体参数已变化，请重新核对孔位和封边')
   if (Object.keys(m.edges).some(k=>!parts.some(q=>q.id===k))) errors.push('存在失效的封边板件，请重新配置')
@@ -182,7 +208,7 @@ export function buildingReport(v) {
 }
 
 // All coordinates are A-face projections. Cam and stud holes belong to separate parts.
-export function holePattern({kind,part,face,x,y,count,pitch,axis,d,depth,spacing,offset,pilot,pilotDepth,mate,mateX,mateY}) {
+export function holePattern({kind,part,face,x,y,count,pitch,axis,d,depth,spacing,offset,pilot,pilotDepth,mate,mateX,mateY,edge,boreD,boreDepth,boreZ}) {
   if (!Number.isInteger(count)||count<1||count>128) throw Error('数量须为 1–128 的整数')
   const row=[]
   const put=(id,u,v,diameter,deep)=>row.push({part:id,face,x:+u.toFixed(4),y:+v.toFixed(4),d:diameter,depth:deep})
@@ -195,6 +221,7 @@ export function holePattern({kind,part,face,x,y,count,pitch,axis,d,depth,spacing
       put(part,u+(axis==='x'?delta:offset),v+(axis==='y'?delta:offset),pilot,pilotDepth)
     }
     if(kind==='cam') {
+      if(edge) row.at(-1).bore={edge,d:boreD,depth:boreDepth,z:boreZ}
       if(part===mate) throw Error('请选择另一块配合板')
       put(mate,mateX+(axis==='x'?step:0),mateY+(axis==='y'?step:0),pilot,pilotDepth)
     }

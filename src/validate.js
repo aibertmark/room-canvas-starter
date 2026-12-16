@@ -3,7 +3,7 @@ import { checks } from './review.js'
 import { routeInside, resolveWalls } from './design.js'
 // 所有坐标均为米。房间默认从 (x, 0, z) 向坐标正方向延伸，v2 支持多边形轮廓与门窗开口；共用边界不算重叠。
 import {
-  EPS, contourBounds, contourWalls, isSimplePolygon, openingSill,
+  holesFit,arcPoint,partitionLength,EPS, contourBounds, contourWalls, isSimplePolygon, openingSill,
   pointInPolygon, polygonsOverlap, roomContour, roomElevation, roomsVerticallyOverlap, signedArea
 } from './geometry.js'
 
@@ -186,7 +186,7 @@ export function collectProjectAssets(project) {
 }
 
 /** 校验从 JSON 解析的完整项目（兼容版本 1 与版本 2）。成功时返回输入对象，不修改原数据。 */
-export function validateProject(value) {
+export function validateProject(value,{repair=false}={}) {
   if (!value || typeof value !== 'object' ||
       ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
     fail('项目', '应为对象')
@@ -195,7 +195,8 @@ export function validateProject(value) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['lighting','links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+  if (value.lighting!==undefined) choice(value.lighting,'lighting',['day','night','warm2700','cool4000'])
   if (value.review !== undefined) {
     fields(value.review, 'review', ['width','height','sill'], [])
     integer(value.review.width, 'review.width', 100, 5000)
@@ -207,13 +208,15 @@ export function validateProject(value) {
     fields(pair, 'comparison', ['active', 'other'], [])
     choice(pair.active, 'comparison.active', ['A', 'B'])
     if (pair.other?.comparison !== undefined) fail('comparison', '不能嵌套比选项目')
-    validateProject(pair.other)
+    validateProject(pair.other,{repair})
   }
   if (value.wallThicknessMm !== undefined) integer(value.wallThicknessMm, 'wallThicknessMm', 80, 360)
   text(value.title, 'title', 100)
 
   const materials = group(value.materials, 'materials', 3, 256,
-    ['surface', 'color'], ['pattern', 'texture', 'unitPrice', 'spec', 'roughness', 'tileMeters', 'grainAngle'], (item, at) => {
+    ['surface', 'color'], ['pattern', 'texture', 'unitPrice', 'spec', 'roughness','metalness','bumpScale', 'tileMeters', 'grainAngle'], (item, at) => {
+      if(item.metalness!==undefined) range(item.metalness,at+'.metalness',0,1)
+      if(item.bumpScale!==undefined) range(item.bumpScale,at+'.bumpScale',0,.2)
       if (item.roughness !== undefined) range(item.roughness, at + '.roughness', 0, 1)
       if (item.tileMeters !== undefined) range(item.tileMeters, at + '.tileMeters', 0.05, 20)
       if (item.grainAngle !== undefined) range(item.grainAngle, at + '.grainAngle', -360, 360)
@@ -236,10 +239,11 @@ export function validateProject(value) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource', 'housing']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource', 'housing','voids','services','stylePreset']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
+    if(room.stylePreset!==undefined) choice(room.stylePreset,at+'.stylePreset',['theme_italian','theme_minimal','theme_wabi','theme_french'])
     if (room.geometryLocked !== undefined && typeof room.geometryLocked !== 'boolean') fail(at+'.geometryLocked', '须为布尔值')
     if (room.housing !== undefined) {
       const h=room.housing
@@ -293,6 +297,26 @@ export function validateProject(value) {
       if (room.x + room.width > 1000 + EPS) fail(at + '.width', '房间右边界超出 1000 米')
       if (room.z + room.depth > 1000 + EPS) fail(at + '.depth', '房间下边界超出 1000 米')
       contour = roomContour(room)
+    }
+    if (room.voids!==undefined) {
+      group(room.voids,at+'.voids',0,32,['x','z','width','depth'],[],(v,path)=>{
+        for (const k of ['x','z','width','depth']) range(v[k],path+'.'+k,.001,100)
+      })
+      if(!holesFit(room)) fail(at+'.voids','楼板洞口须完全在房间内且互不接触')
+    }
+    if(room.services!==undefined) {
+      fields(room.services,at+'.services',[],['air','drain'])
+      for(const [kind,keys] of [['air',['drop','unit','clearance','duct','insulation','vent','x','z','vx','vz']],['drain',['length','slope','start','outlet','diameter','grate','recess','x','z']]]) {
+        const s=room.services[kind]
+        if(s===undefined) continue
+        fields(s,at+'.'+kind,keys,[])
+        for(const k of keys) range(s[k],at+'.'+kind+'.'+k,['start','outlet','grate'].includes(k)?-10000:['length','diameter','slope','unit','duct','vent'].includes(k)?.01:0,k==='slope'?100:100000,'')
+        const b=contourBounds(contour)
+        for(const [x,z] of [[s.x,s.z],...(kind==='air'?[[s.vx,s.vz]]:[])]) {
+          const u=b.x+x/1000,v=b.z+z/1000
+          if(!pointInPolygon(u,v,contour) || (room.voids||[]).some(h=>x/1000>=h.x && x/1000<=h.x+h.width && z/1000>=h.z && z/1000<=h.z+h.depth)) fail(at+'.'+kind,'设备中心须在房间内并避开楼板洞口')
+        }
+      }
     }
     if (Object.hasOwn(room, 'drawing')) file(room.drawing, at + '.drawing', 'drawing')
     fields(room.finishes, at + '.finishes', surfaces)
@@ -403,7 +427,12 @@ export function validateProject(value) {
           for (const v of Object.values(m.edges)) if (typeof v!=='string'||!/^[01]{4}$/.test(v)) fail(path,'封边应按左右上下四位填写')
           list(m.holes,path+'.holes',0,256)
           for (const h of m.holes) {
-            fields(h,path+'.holes',['part','face','x','y','depth','d'])
+            fields(h,path+'.holes',['part','face','x','y','depth','d'],['bore'])
+            if(h.bore!==undefined) {
+              fields(h.bore,path+'.bore',['edge','d','depth','z'],[])
+              choice(h.bore.edge,path+'.edge',['左','右','上','下'])
+              for(const k of ['d','depth','z']) range(h.bore[k],path+'.bore.'+k,.01,100000,'')
+            }
             text(h.part,path+'.part',40)
             choice(h.face,path+'.face',['A','B'])
             for (const k of ['x','y','depth','d']) range(h[k],path+'.'+k,k==='x'||k==='y'?0:.01,100000,'')
@@ -437,7 +466,18 @@ export function validateProject(value) {
       vec(w.a, at + '.a', 2, -1000, 1000, '，单位为米')
       vec(w.b, at + '.b', 2, -1000, 1000, '，单位为米')
       const len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1])
-      if (len < 0.2 - EPS || len > 100 + EPS) fail(at + '.b', '墙体长度应在 0.2 至 100 米之间')
+      if (w.arc!==undefined) {
+        const a=w.arc
+        fields(a,at+'.arc',['center','radius','start','sweep'])
+        vec(a.center,at+'.center',2,-1000,1000)
+        range(a.radius,at+'.radius',.15,100)
+        range(a.start,at+'.start',-360,360,'°')
+        range(Math.abs(a.sweep),at+'.sweep',1,359.99,'°')
+        if(a.radius<=(w.thickness||.12)/2) fail(at,'半径必须大于半墙厚')
+        if(typeof a.sweep!=='number'||w.openings?.length) fail(at,'圆弧墙请按门窗位置分段建模')
+        for (const [i,p] of [w.a,w.b].entries()) if(arcPoint(a,i).some((v,k)=>Math.abs(v-p[k])>.00001)) fail(at,'圆弧端点不匹配')
+      }
+      if (partitionLength(w) < 0.2 - EPS || partitionLength(w) > 100 + EPS) fail(at + '.b', '墙体长度应在 0.2 至 100 米之间')
       range(w.height, at + '.height', 0.2, 20)
       if (Object.hasOwn(w, 'thickness')) range(w.thickness, at + '.thickness', 0.02, 1.5)
       if (Object.hasOwn(w, 'level')) {
@@ -520,6 +560,6 @@ export function validateProject(value) {
   const issues = []
   resolveWalls(value, issues)
   const conflict = issues.find(i => !i.reviewOnly)
-  if (conflict) fail('rooms', conflict.text)
+  if (conflict && !(repair && issues.every(i=>i.reviewOnly || i.text.startsWith('共墙洞口冲突')))) fail('rooms', conflict.text)
   return value
 }

@@ -235,13 +235,18 @@ export function shopDialog(p,change,download) {
       params.replaceChildren()
       const type=template.value
       const values={}
-      if(type!=='system') values.pitch=numeric(params,'组距 mm',200,10000,.1)
+      if(type!=='system') values.pitch=numeric(params,'组距 mm',type==='cam'?128:200,10000,.1)
       if(type==='hinge') {
         values.spacing=numeric(params,'固定孔间距',45,500,.01)
         values.offset=numeric(params,'垂直排列轴偏移',-9.5,500,-500)
       }
       if(type==='cam') {
         values.mate=select(params,'配合板',fabrication(item,m).parts.map(q=>[q.id,q.id]))
+        if(values.mate.value===parts.value) values.mate.selectedIndex=1
+        values.edge=select(params,'板端进刀边',[['左','左'],['右','右'],['上','上'],['下','下']])
+        values.boreD=numeric(params,'横孔径 mm',8,100,.01)
+        values.boreDepth=numeric(params,'横孔深 mm',40,10000,.01)
+        values.boreZ=numeric(params,'横孔中心距 A 面 mm',9,100,.01)
         values.mateX=numeric(params,'配合孔 X',32)
         values.mateY=numeric(params,'配合孔 Y',32)
       }
@@ -253,13 +258,13 @@ export function shopDialog(p,change,download) {
       if(!point.y.value) point.y.value=64
       point.d.value=type==='system'?5:type==='cam'?15:35
       point.depth.value=type==='system'?10:12
-      message.textContent='沿用上方板件、面和起始坐标。参数为示例，请按厂家图修改。三合一还需单独核对板端横孔。'
+      message.textContent='沿用上方板件、面和起始坐标。参数为示例，请按厂家图修改。三合一横孔从扣封边后的基材边起算。'
       params.append(action('校验并批量添加',()=>{
         try {
           const data={part:parts.value,face:face.value,kind:type,axis:axis.value}
           for(const [k,input] of Object.entries({...point,...values,count})) {
             if(!input.reportValidity()) return
-            data[k]=k==='mate'?input.value:+input.value
+            data[k]=(k==='mate'||k==='edge')?input.value:+input.value
           }
           const added=holePattern(data)
           const holes=[...m.holes,...added]
@@ -267,7 +272,7 @@ export function shopDialog(p,change,download) {
           const errors=fabrication(item,{...m,holes}).errors
           if(errors.length) throw Error([...new Set(errors)].join(' / '))
           m.holes=holes
-          message.textContent='已试排 '+added.length+' 孔，点应用加工记录保存。'
+          message.textContent='已试排 '+added.reduce((n,h)=>n+(h.bore?2:1),0)+' 孔，点应用加工记录保存。'
           draw()
         } catch(err) {message.textContent=err.message}
       }))
@@ -287,9 +292,9 @@ export function shopDialog(p,change,download) {
       const data=fabrication(item,m), part=data.parts.find(q=>q.id===parts.value)
       const round=n=>Number(n.toFixed(4))
       const partRows=[['板件','成品 X','成品 Y','厚','左右上下','基材 X','基材 Y','封边长'],...data.parts.map(q=>[q.id,q.x,q.y,q.t,'边 '+q.mask,round(q.coreX),round(q.coreY),q.length])]
-      const holeRows=[['板件','面','成品 X','成品 Y','基材 X','基材 Y','孔径','深度'],...data.holes.map(h=>[h.part,h.face,h.x,h.y,round(h.coreX),round(h.coreY),h.d,h.depth])]
+      const holeRows=[['板件','面','成品 X','成品 Y','基材 X','基材 Y','孔径','深度','横孔边','入口基材 X','入口基材 Y','距 A 面','横孔径','横孔深'],...data.holes.map(h=>[h.part,h.face,h.x,h.y,round(h.coreX),round(h.coreY),h.d,h.depth,...(h.bore?[h.bore.edge,...h.entry.map(round),h.bore.z,h.bore.d,h.bore.depth]:[])])]
       const actions=grid(result)
-      result.append(node('strong',data.errors.join(' / ')||'封边净长 '+round(data.tape/1000)+' m · '+m.holes.length+' 孔'))
+      result.append(node('strong',data.errors.join(' / ')||'封边净长 '+round(data.tape/1000)+' m · '+m.holes.reduce((n,h)=>n+(h.bore?2:1),0)+' 孔'))
       const pad=Math.max(part.x,part.y)*.1
       const svg=shape(result,'svg',{xmlns:'http://www.w3.org/2000/svg',viewBox:[-pad,-pad,part.x+pad*2,part.y+pad*2].join(' ')})
       shape(svg,'rect',{x:0,y:0,width:part.x,height:part.y,fill:'#c59157',stroke:'#345249'})
@@ -297,6 +302,7 @@ export function shopDialog(p,change,download) {
       shape(svg,'text',{x:0,y:-pad*.28,'font-size':pad*.32},part.id+' '+part.x+' × '+part.y+' mm · A 面投影')
       data.holes.forEach((h,i)=>{
         if (h.part!==part.id) return
+        if(h.bore) shape(svg,'line',{x1:h.entry[0]+part.left,y1:h.entry[1]+part.up,x2:h.end[0]+part.left,y2:h.end[1]+part.up,stroke:'#856dcc','stroke-width':h.bore.d})
         shape(svg,'circle',{cx:h.x,cy:h.y,r:h.d/2,fill:h.face==='A'?'#007565':'#bd5321'})
         shape(svg,'text',{x:h.x+h.d/2,y:h.y,'font-size':pad*.26},h.face+(i+1))
       })

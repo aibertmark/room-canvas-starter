@@ -22,7 +22,7 @@ export function signedArea(contour) {
 }
 
 export function roomArea(room) {
-  return Math.abs(signedArea(roomContour(room)))
+  return Math.abs(signedArea(roomContour(room))) - (room.voids||[]).reduce((n,v)=>n+v.width*v.depth,0)
 }
 
 export function contourBounds(contour) {
@@ -692,4 +692,29 @@ export function straightenGeometry(project) {
     }
   }
   return stats
+}
+
+// Arc angles are in degrees in the plan's X/Z frame (clockwise on screen).
+export function arcPoint(arc,t) {
+  const a=(arc.start+t*arc.sweep)*Math.PI/180
+  return [arc.center[0]+arc.radius*Math.cos(a),arc.center[1]+arc.radius*Math.sin(a)]
+}
+export function wallPieces(w) {
+  if (!w.arc) return [w]
+  const n=Math.ceil(Math.abs(w.arc.sweep)/5)
+  return Array.from({length:n},(_,i)=>({...w,arc:undefined,id:w.id+'_'+i,
+    a:arcPoint(w.arc,i/n),b:arcPoint(w.arc,(i+1)/n),segment:true}))
+}
+export function slabHoles(room) {
+  const b=roomBounds(room)
+  return (room.voids||[]).map(({x,z,width:w,depth:d})=>{
+    const u=b.x+x, v=b.z+z
+    return [[u,v],[u+w,v],[u+w,v+d],[u,v+d]]
+  })
+}
+export function holesFit(r) {
+  const holes=slabHoles(r), perimeter=roomContour(r)
+  const touches=(p,q)=>contourWalls(p).some(w=>contourWalls(q).some(v=>segmentsTouchOrIntersect(w.a,w.b,v.a,v.b)))
+  return holes.every((h,i)=>pointStrictlyInside(...h[0],perimeter) && !touches(h,perimeter)
+    && holes.slice(0,i).every(p=>!polygonsOverlap(h,p)&&!touches(h,p)))
 }
