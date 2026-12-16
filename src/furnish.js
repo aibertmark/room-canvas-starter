@@ -855,6 +855,7 @@ export const furniturePresets = [
   { key: 'shower', name: '玻璃淋浴房', size: [0.95, 2.1, 0.9] },
   { key: 'mirror', name: '古铜圆镜', size: [0.9, 0.9, 0.05] },
   { key: 'art', name: '抽象装饰画', size: [1.0, 1.2, 0.05] },
+  { key: 'laundry', name: '洗烘家政柜', size: [1.9, 2.0, 0.65] },
   { key: 'tea', name: '胡桃木茶桌', size: [2.0, 0.72, 0.85] },
   { key: 'steps', name: '错层踏步', size: [1.5, 1.5, 2.2] },
   { key: 'garden', name: '庭院造景（枫树景石苔藓）', size: [3.0, 3.2, 1.5] }

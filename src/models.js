@@ -285,6 +285,28 @@ const models = [
     }
     b.box('screen', .18, .28, .004, -w / 4, 1.35, d / 2 + .001, .002)
   }],
+  [/家政柜|洗衣/, (b, w, h, d) => {
+    // Washer and dryer under the counter, utility sink at the end, closed cabinets above.
+    const unit = .62, sink = w - unit * 2, top = .92
+    b.box('taupe', w, top - .04, d - .05, 0, 0, -.025, .003)
+    for (const i of [0, 1]) {
+      const x = -w / 2 + unit * (i + .5)
+      b.box('white', unit - .02, .84, .03, x, .02, d / 2 - .015, .012)
+      b.cyl('steel', .2, .03, x, .42, d / 2 + .004, 'z')
+      b.cyl('dark', .155, .036, x, .42, d / 2 + .006, 'z')
+      b.box('screen', .2, .05, .006, x + .12, .75, d / 2 + .002, .002)
+    }
+    b.box('taupe', sink - .01, top - .1, .02, w / 2 - sink / 2, .05, d / 2 - .012, .002)
+    b.box('marble', w, .04, d, 0, top - .04, 0, .004)
+    b.box('white', Math.max(.3, sink - .14), .014, .4, w / 2 - sink / 2, top - .004, .03, .02)
+    b.box('steel', Math.max(.24, sink - .2), .012, .34, w / 2 - sink / 2, top + .001, .03, .02)
+    tap(b, w / 2 - sink / 2, top, -d / 2 + .08, .3)
+    const deep = .36, low = 1.42, z = -d / 2 + deep / 2, n = Math.max(2, Math.round(w / .5))
+    b.box('travertine', w, low - top, .015, 0, top, -d / 2 + .008, .002)
+    b.box('taupe', w, h - low, deep - .03, 0, low, z - .015, .003)
+    for (const x of bays(n, w)) b.box('taupe', w / n - .006, h - low - .006, .018, x, low + .003, z + deep / 2 - .012, .002)
+    b.box('glow', w - .1, .01, .02, 0, low - .011, z, .001)
+  }],
   [/中岛|岛台/, (b, w, h, d) => {
     b.box('dark', w - .2, .08, d - .2, 0, 0)
     b.box('glow', w - .18, .014, d - .18, 0, .082, 0, .002)
