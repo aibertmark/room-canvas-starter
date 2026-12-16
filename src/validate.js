@@ -544,13 +544,22 @@ export function validateProject(value,{repair=false}={}) {
       const lay = cfg.layout
       fields(lay, 'render.layout', [], [
         'elevatorX', 'elevatorZ', 'stairDirection', 'elevatorStyle', 'stairStyle',
-        'railStyle', 'ledTreads', 'diningAxis', 'tvWallSide'
+        'railStyle', 'ledTreads', 'diningAxis', 'tvWallSide', 'stairWell', 'stairTread'
       ])
+      if (Object.hasOwn(lay, 'stairWell')) {
+        const well = lay.stairWell, at = 'render.layout.stairWell'
+        fields(well, at, ['x', 'z', 'width', 'depth'], ['facing'])
+        for (const key of ['x', 'z']) range(well[key], at + '.' + key, -1000, 1000)
+        range(well.width, at + '.width', 1.4, 12)
+        range(well.depth, at + '.depth', 1.4, 12)
+        if (well.facing !== undefined) choice(well.facing, at + '.facing', ['east', 'south', 'west', 'north'])
+      }
       if (Object.hasOwn(lay, 'elevatorX')) range(lay.elevatorX, 'render.layout.elevatorX', -100, 100, '，单位为米')
       if (Object.hasOwn(lay, 'elevatorZ')) range(lay.elevatorZ, 'render.layout.elevatorZ', -100, 100, '，单位为米')
       if (Object.hasOwn(lay, 'stairDirection')) choice(lay.stairDirection, 'render.layout.stairDirection', ['north-up', 'south-up'])
       if (Object.hasOwn(lay, 'elevatorStyle')) choice(lay.elevatorStyle, 'render.layout.elevatorStyle', ['bronze-cylinder', 'black-cylinder', 'square-glass', 'none'])
       if (Object.hasOwn(lay, 'stairStyle')) choice(lay.stairStyle, 'render.layout.stairStyle', ['curved_smooth', 'floating_cantilever', 'straight_l'])
+      if (Object.hasOwn(lay, 'stairTread')) choice(lay.stairTread, 'render.layout.stairTread', ['wood', 'marble', 'dark'])
       if (Object.hasOwn(lay, 'railStyle')) choice(lay.railStyle, 'render.layout.railStyle', ['glass_bronze', 'solid_plaster', 'minimal_metal'])
       if (Object.hasOwn(lay, 'ledTreads') && typeof lay.ledTreads !== 'boolean') fail('render.layout.ledTreads', '应为布尔值')
       if (Object.hasOwn(lay, 'diningAxis')) choice(lay.diningAxis, 'render.layout.diningAxis', ['west-facing', 'north-facing'])

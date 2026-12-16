@@ -104,6 +104,13 @@ private/
 - 项目 `building` 可选。height、distance 单位米，area 为平方米，exits 为每层最少安全出口数，integrity 为最小户门耐火完整性分钟数。复核选项为 yes/no/unknown，source 记录资料版本。缺失数字请留空。
 - 独立柜体 `shop` 保存加工设置。edge、gap、side、bottom、depth、height 依次为封边厚度、导轨单侧预留、抽箱侧厚、底厚、外深、外高，单位毫米。edges 的每件四位掩码依次为左、右、上、下。holes 逐孔保存 part、face、x、y、d、depth。A 和 B 面统一使用 A 面成品左上原点，B 面不自动翻转。signature 由柜体尺寸及配置生成，失配后需重配。source 为厂家型号及图纸依据。
 
+### 贯通楼梯与电梯
+
+- `render.layout.stairWell` 为全局米制矩形，含 x、z、width、depth，可选 `facing`（`east`、`south`、`west`、`north`，默认 `east`）表示各层出入口朝向。楼梯从最低层连到最高层，绕电梯背面转半圈，级高按层高均分且不超过 185 mm。
+- `stairDirection` 为 `north-up` 时从北侧上楼、南侧下楼，`south-up` 相反。出入口朝南或朝北时，两者对应东西两侧。款式字段为 `stairStyle`、`stairTread`（`wood`、`marble`、`dark`）、`elevatorStyle`、`railStyle` 和 `ledTreads`。
+- 中间各层所在房间的 `voids` 会有一个 ID 为 `stairwell` 的洞口，由程序随梯井更新，请勿手动修改。未设置 `stairWell` 的项目沿用大厅内的单层示意楼梯。
+- 显示几何供方案比选。踏步有效宽度、净高、结构开洞与电梯井道需由专业人员复核。
+
 ### 弧墙、洞口与机电
 
 - v2 的独立墙可附加 `arc`，含平面全局圆心 `center: [x,z]`、半径 `radius`（米）、起始角 `start` 和带方向的扫角 `sweep`（度）。从正 X 轴往正 Z 轴为正向，端点 a、b 必须与圆弧一致。工程量按弧长计算。可填每平方米单价 `unitPrice`。

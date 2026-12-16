@@ -13,10 +13,11 @@ import { arcPoint, formatLevel, roomBounds, roomContour, roomElevation, roomLeve
 import { planMepWithAI } from '../src/mep-ai.js'
 import { buildBreakerSchedule } from '../src/mep.js'
 import { cabinetDefaults, cabinetReview, checks, circulation, defaults as reviewDefaults, nodeSchedule } from '../src/review.js'
+import { placeStair, removeStair, stairCore, stairOptions, suggestStair } from '../src/stair.js'
 import { alignShared, arrange, auditProject, moveRoom, serviceReport } from '../src/studio.js'
 import { styleMaterials, styleThemes } from '../src/visual.js'
 import { deleteProject, listBackups, listProjects, loadBaseline, restoreBackup, saveProjectAs, switchProject } from '../server.mjs'
-import { describeItem, describeRoom, find, findRoom, kelvinOf, round, summarize } from './describe.mjs'
+import { describeItem, describeRoom, describeStair, find, findRoom, kelvinOf, round, summarize } from './describe.mjs'
 
 // ---- 参数积木。保持为扁平对象，兼容只支持 JSON Schema 子集的客户端。 ----
 const number = (min, max, text) => z.number().min(min).max(max).describe(text)
@@ -425,7 +426,7 @@ export function createTools(store) {
   const span = number(.2, 1000, '实测值')
   define('rc_batch_geometry', {
     title: '批量几何与校尺', shared: Object.keys(common),
-    description: '批量排布房间、合并共墙门窗、按实测尺寸联动校正，以及维护跨层连接和项目级几何参数。',
+    description: '批量排布房间、合并共墙门窗、按实测尺寸联动校正，维护跨层连接和项目级几何参数，以及摆放贯通各层的楼梯与电梯。',
     shape: {
       rooms: many(roomKey, '参与排布的同层房间').optional(),
       mode: choice(['copy', 'startX', 'centerX', 'endX', 'gapX', 'startZ', 'centerZ', 'endZ', 'gapZ'], '复制、按包围框对齐、等距').optional(),
@@ -438,6 +439,11 @@ export function createTools(store) {
       conflictPolicy: choice(['strict', 'prefer-local', 'prefer-overall'], '尺寸矛盾时的处理，默认 strict 停止').optional(),
       link: text(48, '跨层连接 ID').optional(), name: text(80, '连接名称').optional(), type: choice(['lift', 'retrofit', 'ramp'], '新建电梯、既有改建电梯、单段坡道').optional(),
       from: roomKey.optional(), to: roomKey.optional(), start: point('起点停靠点').optional(), end: point('终点停靠点').optional(), verified: flag('现场条件已由用户核实').optional(), source: text(100, '核实依据').optional(), ...linkShape,
+      well: z.strictObject({ x: coord('左侧 X').optional(), z: coord('上侧 Z').optional(), width: number(1.4, 12, '东西宽').optional(), depth: number(1.4, 12, '南北深').optional(),
+        facing: choice(['east', 'south', 'west', 'north'], '出入口朝向，默认 east').optional() }).describe('梯井矩形，全局坐标。移动时只给要改的字段').optional(),
+      upSide: choice(['north', 'south', 'east', 'west'], '每层上楼的一侧，另一侧下楼').optional(),
+      ...Object.fromEntries(Object.entries(stairOptions).map(([key, [title, options]]) => [key, choice(options.map(o => o[0]), title + '：' + options.map(o => o.join(' ')).join('，')).optional()])),
+      ledTreads: flag('踏步灯带').optional(),
       title: text(100, '项目标题').optional(), wallThicknessMm: int(80, 360, '墙厚，毫米').optional(),
       review: z.strictObject({ width: int(100, 5000, '目标净宽'), height: int(100, 5000, '目标净高'), sill: int(0, 500, '最大门槛') }).describe('通行目标，毫米').optional(), ...common
     },
@@ -488,6 +494,17 @@ export function createTools(store) {
         find(p.links, args.link, '跨层连接')
         p.links = p.links.filter(l => l.id !== args.link)
         return { deleted: args.link }
+      }) },
+      set_stair: { about: '放置、移动、旋转贯通各层的楼梯与电梯，或更换款式。楼板洞口自动更新，压墙时报错。首次未给 well 时自动选址。', may: ['well', 'upSide', ...Object.keys(stairOptions), 'ledTreads'], run: args => edit(args, p => {
+        const well = args.well || p.render?.layout?.stairWell ? args.well : suggestStair(p)
+        if (well === null) throw Error('没有找到各层都能容纳的位置，请给出 well 或先调整户型。')
+        const { opened } = placeStair(p, { ...args, well })
+        return { opened, stair: describeStair(p) }
+      }) },
+      remove_stair: { about: '删除贯通楼梯与电梯，并补回楼板。', run: args => edit(args, p => {
+        if (!p.render?.layout?.stairWell) throw Error('当前没有贯通楼梯。')
+        removeStair(p)
+        return {}
       }) },
       set_project: { about: '修改标题、墙厚或通行目标。', may: ['title', 'wallThicknessMm', 'review'], run: args => edit(args, p => {
         assign(p, args, ['title', 'wallThicknessMm', 'review'])

@@ -1,6 +1,7 @@
 import { furnishings, estimate, resolveWalls, sharedEdges } from '../src/design.js'
 import { formatLevel, openingSill, partitionLength, roomArea, roomBounds, roomContour, roomElevation, roomLevel, roomWalls } from '../src/geometry.js'
 import { housingReport } from '../src/review.js'
+import { stairCore, stairOptions } from '../src/stair.js'
 import { auditProject, serviceReport } from '../src/studio.js'
 
 export const round = (n, digits = 3) => Number(Number(n).toFixed(digits))
@@ -31,6 +32,16 @@ export function find(list, id, label) {
   if (row) return row
   const ids = (list || []).map(x => x.id)
   throw Error('未找到' + label + '「' + id + '」。' + (ids.length ? '现有：' + ids.slice(0, 40).join('、') + (ids.length > 40 ? ' 等' : '') : '当前列表为空。'))
+}
+
+/** 贯通楼梯与电梯的位置、款式和各段级数。 */
+export function describeStair(project) {
+  const core = stairCore(project)
+  if (!core) return null
+  const layout = project.render.layout
+  return { well: layout.stairWell, facing: core.facing, upSide: core.upSide, elevatorCenter: core.center.map(v => round(v)),
+    style: Object.fromEntries(Object.entries(stairOptions).map(([key, [, , initial]]) => [key, layout[key] || initial])), ledTreads: layout.ledTreads !== false,
+    flights: core.flights.map(f => ({ from: f.from, to: f.to, rise: round(f.rise), risers: f.risers, riserMm: Math.round(f.riser * 1000) })) }
 }
 
 function describeOpening(o) {
@@ -68,6 +79,7 @@ export function summarize({ design, project, scheme, source, revision }, { level
         })
       }
     }),
+    stair: describeStair(project),
     partitions: (project.walls || []).filter(w => level == null || roomLevel(w) === level)
       .map(w => ({ id: w.id, name: w.name, type: w.arc ? 'arc' : 'straight', material: w.material, length: round(partitionLength(w)), level: roomLevel(w), openings: (w.openings || []).length })),
     materials: project.materials.map(m => ({ id: m.id, name: m.name, surface: m.surface, color: m.color, ...(m.unitPrice != null ? { unitPrice: m.unitPrice } : {}) })),

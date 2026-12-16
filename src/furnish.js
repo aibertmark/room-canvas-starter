@@ -300,6 +300,8 @@ export function furnish(group, room, wood, layoutOpts = {}) {
 
   // 雕塑级平滑弧底旋转楼梯 + 居中弧形观光电梯生成器（支持多种楼梯/电梯/护栏/盘旋方向定制）
   function buildSculpturalStairElevator(parent, cx, cz, riseH, rOut = 1.24, opts = {}) {
+    // 已设置贯通梯井时，由 stair.js 统一绘制各层楼梯与电梯
+    if (opts.stairWell) return
     const stairStyle = opts.stairStyle || 'curved_smooth'
     const elevatorStyle = opts.elevatorStyle || 'bronze-cylinder'
     const railStyle = opts.railStyle || 'glass_bronze'
@@ -628,6 +630,10 @@ export function furnish(group, room, wood, layoutOpts = {}) {
   }
 
   if (room.kind === 'open_hall') {
+    // 西中雕塑平滑弧底旋转楼梯 + 居中弧形观光电梯（全程距西墙 >= 24cm，与 2F/3F 垂直贯通）
+    buildSculpturalStairElevator(group, 1.50, 6.35, Math.min(room.height - 0.06, 3.22), 1.24, layoutOpts)
+  }
+  if (room.kind === 'open_hall' && !room.customFurnished) {
     // 一层开放式全功能布局（按原平面图比例：西北开放厨房 + 东北六人餐区 + 西中弧形楼梯电梯 + 南侧意式轻奢大客厅）
     // 1. 西北开放厨房（洗菜台 + 瀑布中岛 + 高柜，严格避开 z=2.51 客卫墙体）
     box(glaze, -1.75, 0.88, 0.35, 1.9, 0.06, 0.58, 0.01)
@@ -647,9 +653,7 @@ export function furnish(group, room, wood, layoutOpts = {}) {
     })
     box(wood, 2.52, 0.52, 1.4, 0.48, 0.95, 1.65, 0.01)
     box(glaze, 2.52, 1.01, 1.4, 0.5, 0.04, 1.68, 0.01)
-    // 3. 西中雕塑平滑弧底旋转楼梯 + 居中弧形观光电梯（全程距西墙 >= 24cm，与 2F/3F 垂直贯通）
-    buildSculpturalStairElevator(group, 1.50, 6.35, Math.min(room.height - 0.06, 3.22), 1.24, layoutOpts)
-    // 4. 南侧意式轻奢大客厅（贴东墙电视格栅地台 + 西侧羊羔绒模块化沙发 + 双拼圆茶几）
+    // 3. 南侧意式轻奢大客厅（贴东墙电视格栅地台 + 西侧羊羔绒模块化沙发 + 双拼圆茶几）
     box(wood, 2.48, 0.32, 9.65, 0.44, 0.28, 2.65, 0.015)
     box(glaze, 2.48, 0.48, 9.65, 0.46, 0.035, 2.68, 0.01)
     box(iron, 2.66, 1.38, 9.65, 0.04, 0.86, 1.52, 0.01)

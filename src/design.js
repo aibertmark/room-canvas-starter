@@ -1,5 +1,6 @@
 import { wallPieces,slabHoles,partitionLength, largestInscribedRect, roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
 import { decomposeDefaultFurniture } from './furnish.js'
+import { stairCore, containsWell } from './stair.js'
 
 export function furnishings(project, room) {
   const items = (project.items || []).filter(it => it.room === room.id)
@@ -133,6 +134,7 @@ export function doorSweep(w, o) {
 export function inspectDesign(project, clearance=.8) {
   const issues=[]
   const model=resolveWalls(project,issues)
+  const core=stairCore(project)
   const swings = model.rooms.flatMap(r => {
     const walls = roomWalls(r)
     return r.openings.filter(o=>walls[o.wall]).map(o=>({ level:roomLevel(r), poly:doorSweep(walls[o.wall],o) }))
@@ -142,7 +144,11 @@ export function inspectDesign(project, clearance=.8) {
     const items=furnishings(project,room)
     const boxes=items.map(it=>footprint(room,it))
     const walls=roomWalls(room)
+    // Upper floors report the slab opening through fits(). The lowest floor has steps but no opening.
+    const steps=core && roomLevel(room)===core.floors[0].level && containsWell(room,core.rect)
+    const {x0,z0,x1,z1}=core?.rect || {}
     for (const [i,it] of items.entries()) {
+      if (steps && polygonsOverlap(boxes[i],[[x0,z0],[x1,z0],[x1,z1],[x0,z1]])) warn(it.name+' 与楼梯占地重叠')
       if (swings.some(x=>x.level===roomLevel(room) && polygonsOverlap(boxes[i],x.poly))) warn(it.name+' 与门扇开启范围冲突')
       if (!fits(room,it)) warn(it.name+' 超出房间边界')
       for (let j=0;j<i;j++) {

@@ -192,6 +192,10 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     else ceilShape.lineTo(lx, lz)
   })
   ceilShape.closePath()
+  for (const { x, z, width, depth } of data._ceilingHoles || []) {
+    const u = x - bounds.x, v = z - bounds.z
+    ceilShape.holes.push(new THREE.Path([[u, v], [u + width, v], [u + width, v + depth], [u, v + depth]].map(p => new THREE.Vector2(...p))))
+  }
 
   const slabGeo = new THREE.ExtrudeGeometry(floorShape, { depth: 0.13, bevelEnabled: false })
   const slab = new THREE.Mesh(slabGeo, palette.edge)
@@ -340,7 +344,8 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
 
   // 1. 房间基础意式轻奢布局（当房间开启 customFurnished 时交由独立 project.items 完全接管）
   //    由 furnish() 内部按最大内接矩形 + 门洞净空避让 + 1:1 真实人体尺度自动摆放，严禁穿墙与堵门
-  if (data.kind !== 'empty' && !data.customFurnished) {
+  //    open_hall 的楼梯与电梯属于建筑构件，独立家具模式下仍需绘制
+  if (data.kind !== 'empty' && (!data.customFurnished || data.kind === 'open_hall')) {
     const isTopFloor = Number.isFinite(layoutOpts.maxLevel) ? level >= layoutOpts.maxLevel : false
     furnish(furniture, data, materials.wood, { ...layoutOpts, isTopFloor })
   }
@@ -552,7 +557,7 @@ function formatLvTag(lv) {
 
 export function createScene(host, project, {
   onRoom = () => {}, onRoomCross = null, onLevelStep = null, onNotice = null, onKeysChange = null,
-  onError = () => {}, onItemMove = null, onItemKeyAction = null
+  onError = () => {}, onItemMove = null, onItemKeyAction = null, onStairSelect = null, onStairMove = null
 } = {}) {
   project = visualModel(project)
   const scene = new THREE.Scene()
@@ -736,6 +741,40 @@ export function createScene(host, project, {
     }
     scene.add(grp)
     customWalls.push({ data: w, level: wLevel, height: h, root: grp, sectionParts, meshes, isGlass })
+  }
+  // 贯通各层的楼梯与电梯。按所在楼层显隐，规则与独立隔墙一致
+  const stairGroups = []
+  const stairMaterials = project._stair ? {
+    wood: surfaces.create('wood'),
+    plaster: new THREE.MeshStandardMaterial({ color: 0xf1ece4, roughness: 0.84, side: THREE.DoubleSide }),
+    metal: new THREE.MeshStandardMaterial({ color: 0xa28150, roughness: 0.28, metalness: 0.78, side: THREE.DoubleSide }),
+    marble: new THREE.MeshStandardMaterial({ color: 0xece5d9, roughness: 0.24, metalness: 0.04, side: THREE.DoubleSide }),
+    dark: new THREE.MeshStandardMaterial({ color: 0x242220, roughness: 0.34, metalness: 0.65, side: THREE.DoubleSide }),
+    led: new THREE.MeshStandardMaterial({ color: 0xfff0d4, emissive: 0xffc67c, emissiveIntensity: 1.25, side: THREE.DoubleSide }),
+    glass: new THREE.MeshStandardMaterial({ color: 0xe2d9cc, roughness: 0.06, metalness: 0.14, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide })
+  } : null
+  if (stairMaterials) {
+    const host = project.rooms.find(r => r.kind === 'open_hall') || project.rooms[0]
+    surfaces.select(stairMaterials.wood, host.finishes.wood, false)
+    stairMaterials.wood.side = THREE.DoubleSide
+    for (const { level, parts } of project._stair.groups) {
+      const grp = new THREE.Group()
+      const meshes = []
+      for (const { material, positions } of parts) {
+        const geo = new THREE.BufferGeometry()
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(Array.from({ length: positions.length / 3 }, (_, i) => [positions[i * 3] / 2, positions[i * 3 + 2] / 2]).flat(), 2))
+        geo.computeVertexNormals()
+        const mesh = new THREE.Mesh(geo, stairMaterials[material])
+        mesh.userData.isGlass = material === 'glass'
+        mesh.castShadow = mesh.receiveShadow = material !== 'glass'
+        grp.add(mesh)
+        meshes.push([mesh, mesh.material])
+      }
+      scene.add(grp)
+      stairGroups.push(grp)
+      customWalls.push({ data: {}, level, height: 0, root: grp, sectionParts: [], meshes, isGlass: false })
+    }
   }
   const receiver = new THREE.Mesh(new THREE.PlaneGeometry(extent * 4, extent * 4), new THREE.ShadowMaterial({ opacity: 0.16 }))
   receiver.position.set(center.x, minY - 0.14, center.z)
@@ -1068,7 +1107,13 @@ export function createScene(host, project, {
       activePortals.push({ el: btn, pos: computeThresholdPoint(rm, peer), kind: 'room', roomId: peer.data.id })
     }
     // 2. 跨楼层步进热点仅出现在楼梯/交通厅/大厅区域，不悬浮在卧室床面上（其他房间仍可用 F/C 或面板按钮切层）
-    const hasStairAccess = rm.data.kind === 'stair' || rm.data.kind === 'open_hall' || /梯|厅|错层/.test(rm.data.name || '')
+    const core = project._stair
+    const hasStairAccess = core ? core.floors.some(f => f.room === rm.data.id) : rm.data.kind === 'stair' || rm.data.kind === 'open_hall' || /梯|厅|错层/.test(rm.data.name || '')
+    // 楼梯口：上楼与下楼分居电梯两侧
+    const stairMouth = side => {
+      const [x, z] = core.local(core.edge + 0.2, -side * core.dir * core.half * 0.65)
+      return new THREE.Vector3(x, rm.elev + 0.4, z)
+    }
     const lvIdx = allLevels.indexOf(rm.level)
     const rect = rm.data.kind === 'open_hall' ? rm.bounds : largestInscribedRect(rm.data)
     const stairZ = rm.data.kind === 'open_hall' ? (rm.bounds.z + 6.15) : (rect.z + Math.min(rect.depth * 0.42, Math.max(0.65, rect.depth - 0.65)))
@@ -1085,7 +1130,7 @@ export function createScene(host, project, {
       portalLayer.append(btn)
       activePortals.push({
         el: btn,
-        pos: new THREE.Vector3(clamp(stairX + 0.55, rect.x + 0.4, rect.maxX - 0.4), rm.elev + 0.48, stairZ),
+        pos: core ? stairMouth(1) : new THREE.Vector3(clamp(stairX + 0.55, rect.x + 0.4, rect.maxX - 0.4), rm.elev + 0.48, stairZ),
         kind: 'floor-up'
       })
     }
@@ -1101,7 +1146,7 @@ export function createScene(host, project, {
       portalLayer.append(btn)
       activePortals.push({
         el: btn,
-        pos: new THREE.Vector3(clamp(stairX - 0.55, rect.x + 0.4, rect.maxX - 0.4), rm.elev + 0.24, stairZ),
+        pos: core ? stairMouth(-1) : new THREE.Vector3(clamp(stairX - 0.55, rect.x + 0.4, rect.maxX - 0.4), rm.elev + 0.24, stairZ),
         kind: 'floor-down'
       })
     }
@@ -1596,7 +1641,19 @@ export function createScene(host, project, {
   resize()
 
   const ray = new THREE.Raycaster()
+  let draggingStair = null
   const buildings = rooms.map(room => room.root)
+  // 楼梯电梯与其他物体中离视点最近的一个是楼梯时，返回命中点
+  function hitStair(e) {
+    if (!stairGroups.length || !onStairSelect) return null
+    setRayFromEvent(e)
+    const hit = ray.intersectObjects([...stairGroups, ...buildings], true).find(({ object }) => {
+      for (let o = object; o; o = o.parent) if (!o.visible) return false
+      return true
+    })
+    for (let o = hit?.object; o; o = o.parent) if (stairGroups.includes(o)) return hit
+    return null
+  }
   function pick(event) {
     if (movement) return
     if (active && travel > 0.85 && !state.dragItems && !state.route) {
@@ -1621,6 +1678,7 @@ export function createScene(host, project, {
       }
       return
     }
+    if (hitStair(event)) return onStairSelect?.()
     if (active) return
     const b = canvas.getBoundingClientRect()
     ray.setFromCamera(new THREE.Vector2(
@@ -1682,11 +1740,29 @@ export function createScene(host, project, {
         }
       }
     }
+    const stairHit = state.dragItems && pointers.size === 0 && onStairMove ? hitStair(e) : null
+    if (stairHit) {
+      dragPlane.setFromNormalAndCoplanarPoint(up, stairHit.point)
+      draggingStair = { pointerId: e.pointerId, start: stairHit.point.clone(), dx: 0, dz: 0 }
+      canvas.style.cursor = 'move'
+      return
+    }
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, movement: 0 })
     if (pointers.size > 1) for (const p of pointers.values()) p.movement = Infinity
     canvas.style.cursor = 'grabbing'
   })
   listen(canvas, 'pointermove', e => {
+    if (draggingStair?.pointerId === e.pointerId) {
+      setRayFromEvent(e)
+      if (ray.ray.intersectPlane(dragPlane, dragHit)) {
+        const { start } = draggingStair
+        draggingStair.dx = Number((dragHit.x - start.x).toFixed(2))
+        draggingStair.dz = Number((dragHit.z - start.z).toFixed(2))
+        for (const grp of stairGroups) grp.position.set(draggingStair.dx, 0, draggingStair.dz)
+        redraw()
+      }
+      return
+    }
     if (draggingItem && draggingItem.pointerId === e.pointerId) {
       setRayFromEvent(e)
       if (ray.ray.intersectPlane(dragPlane, dragHit)) {
@@ -1755,6 +1831,16 @@ export function createScene(host, project, {
   })
   listen(canvas, 'pointerleave', clearFloorHover)
   function release(e) {
+    if (draggingStair?.pointerId === e.pointerId) {
+      const { dx, dz } = draggingStair
+      draggingStair = null
+      canvas.style.cursor = 'grab'
+      for (const grp of stairGroups) grp.position.set(0, 0, 0)
+      redraw()
+      if (Math.hypot(dx, dz) > 0.04 && e.type !== 'pointercancel') onStairMove?.(dx, dz)
+      else onStairSelect?.()
+      return
+    }
     if (draggingItem && draggingItem.pointerId === e.pointerId) {
       const { entry } = draggingItem
       draggingItem = null

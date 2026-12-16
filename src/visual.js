@@ -1,7 +1,8 @@
 import {sceneModel} from './design.js'
+import {stairCore,stairParts,containsWell} from './stair.js'
 import {nodeSchedule} from './review.js'
 import {fabrication} from './detail.js'
-import {roomElevation,roomContour,slabHoles,pointInPolygon,largestInscribedRect,roomBounds,roomWalls,openingSill} from './geometry.js'
+import {roomLevel,roomElevation,roomContour,slabHoles,pointInPolygon,largestInscribedRect,roomBounds,roomWalls,openingSill} from './geometry.js'
 
 export const interiors={
   theme_italian:{lighting:'warm2700',fabric:'#dfd5c6',accent:'#9f5134',trim:'#b59860',radius:.045,rough:[.28,.67,.39],seats:3},
@@ -79,6 +80,14 @@ export function visualModel(p) {
   for(const r of model.rooms) {
     r._style=interiors[r.stylePreset]
     r._lights=fixtureLayout(r)
+  }
+  const core=stairCore(p)
+  if(core) {
+    const {x0,z0,x1,z1}=core.rect
+    model._stair={...core,groups:stairParts(core)}
+    const leaving=new Set(core.flights.map(f=>f.from))
+    // The flight passes through the ceiling of every room it leaves.
+    for(const r of model.rooms) if(leaving.has(roomLevel(r)) && containsWell(r,core.rect)) r._ceilingHoles=[{x:x0,z:z0,width:x1-x0,depth:z1-z0}]
   }
   model.items=model.items.map(it=>it.cabinet?{...it,_parts:cabinetParts(it)}:it)
   return model

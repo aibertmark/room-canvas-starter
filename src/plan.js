@@ -1,5 +1,6 @@
+import { stairCore, stairPlan } from './stair.js'
 import { furnishings, fits } from './design.js'
-import { partitionLength,slabHoles,wallPieces,contourBounds,roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { formatLevel,partitionLength,slabHoles,wallPieces,contourBounds,roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 
 const svgNS = 'http://www.w3.org/2000/svg'
 const accent = '#325c50'
@@ -1306,7 +1307,8 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     for (const room of rooms) drawWallDimensions(dimsLayer, room, x, y, left, top, scale, flaggedIds.has(room.id), seen)
     openingsLayer.replaceChildren()
     for (const room of rooms) drawOpenings(openingsLayer, room, x, y, left, top, scale, size)
-    for(const r of rooms) for(const hole of slabHoles(r)) {
+    const core=stairCore(project)
+    for(const r of rooms) for(const hole of slabHoles({...r,voids:(r.voids||[]).filter(h=>!core||h.id!=='stairwell')})) {
       const [a,b,c,d]=hole.map(q=>toScreen(...q))
       const group=add(openingsLayer,'g',{'pointer-events':'none'})
       add(group,'polygon',{points:[a,b,c,d].join(' '),fill:'#fff',stroke:highlight,'stroke-dasharray':'6 3'})
@@ -1322,6 +1324,46 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     }
     renderCustomWalls()
     drawFurniture2d(furnitureLayer, items, rooms, x, y, left, top, scale, toWorld, furnitureView)
+    for(const lv of core ? new Set(rooms.map(roomLevel)) : []) {
+      const plan=stairPlan(core,lv)
+      if(!plan) continue
+      const movable=furnitureView?.interactive && furnitureView.onMoveStair
+      const group=add(movable?furnitureLayer:openingsLayer,'g',movable?{cursor:'grab'}:{'pointer-events':'none'})
+      const {x0,z0,x1,z1}=plan.rect,[u,v]=toScreen(x0,z0),[u1,v1]=toScreen(x1,z1)
+      add(group,'rect',{x:u,y:v,width:u1-u,height:v1-v,fill:'#f3e3d3',stroke:'#9a6a43'})
+      add(group,'path',{d:plan.lines.map(([a,b])=>'M'+toScreen(...a)+' L'+toScreen(...b)).join(' '),stroke:'#9a6a43',fill:'none'})
+      const [cx,cy]=toScreen(...plan.center),r=toScreen(plan.center[0]+plan.radius,0)[0]-cx
+      add(group,'circle',{cx,cy,r,fill:'#bfdcdc',stroke:'#9a6a43','stroke-width':1.5})
+      const label=(x,y,text)=>add(group,'text',{x,y,fill:'#5b3413','font-size':Math.min(13,r*.62),'font-weight':600,'text-anchor':'middle','dominant-baseline':'central',stroke:'#fff8ef','stroke-width':3,'paint-order':'stroke'},text)
+      label(cx,cy,'电梯')
+      if(movable) {
+        let from=null, dx=0, dz=0
+        group.addEventListener('pointerdown',e=>{
+          if(e.button!==0) return
+          e.stopPropagation()
+          group.setPointerCapture(e.pointerId)
+          from=toWorld(e.clientX,e.clientY)
+          dx=dz=0
+        })
+        group.addEventListener('pointermove',e=>{
+          if(!from) return
+          e.stopPropagation()
+          const [u,v]=toWorld(e.clientX,e.clientY)
+          dx=Math.round((u-from[0])*20)/20
+          dz=Math.round((v-from[1])*20)/20
+          group.setAttribute('transform',`translate(${dx*scale} ${dz*scale})`)
+        })
+        for(const type of ['pointerup','pointercancel']) group.addEventListener(type,e=>{
+          if(!from) return
+          e.stopPropagation()
+          from=null
+          group.removeAttribute('transform')
+          if(type==='pointerup' && (dx||dz)) furnitureView.onMoveStair(dx,dz)
+          else if(type==='pointerup') furnitureView.onSelectStair?.()
+        })
+      }
+      for(const {text,to,at} of plan.labels) label(...toScreen(...at),text+(text==='上'?'至 ':'往 ')+formatLevel(to))
+    }
     drawMep2d(mepLayer, guides, project.routes || [], rooms, x, y, left, top, scale, toWorld, mepView)
     renderCameras2d()
     const layers = furnitureView?.layers || {}

@@ -9,6 +9,7 @@ import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrat
 import { createEditor } from './editor.js'
 import { decomposeDefaultFurniture, furniturePresets } from './furnish.js'
 import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { stairCore, stairOptions, suggestStair, withStair, removeStair } from './stair.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 import { drawPlan } from './plan.js'
 import { createScene } from './scene.js'
@@ -1280,8 +1281,9 @@ function start({ project: initial, source, readOnly, revision }) {
     saveAndBuildBtn.disabled = blenderBusy || !st?.available
 
     compBox.append(
+      ...(lay.stairWell ? [el('small', '楼梯与电梯的位置和方向请在「家具」面板的「楼梯与电梯」中调整。')] : [
       el('small', '电梯中心坐标 X / Z（米，可随时微调位置）'), elevCoords,
-      el('small', '弧形楼梯缠绕与上下方向'), stairSel,
+      el('small', '弧形楼梯缠绕与上下方向'), stairSel]),
       el('small', '观光电梯造型'), elevSel,
       el('small', '1F 餐桌与雪花石吊灯轴向'), dinSel,
       el('small', '1F 客厅电视背景墙与沙发朝向'), tvSel,
@@ -1649,6 +1651,92 @@ function start({ project: initial, source, readOnly, revision }) {
       saveLocal, exportBtn, el('p', '提示：选好「应用范围」（全屋或单个房间）后点色卡或调色器即可实时预览，保存后同步给 Blender 建模渲染。'))
   }
 
+  // ---- 楼梯与电梯：和家具一样可放置、拖动、旋转、换款式。楼板洞口自动跟随。 ----
+  function changeStair(change, message) {
+    try {
+      const next = withStair(project, change)
+      project.version = 2
+      project.render = next.render
+      for (const r of next.rooms) {
+        const target = getRoom(r.id)
+        if (r.voids) target.voids = r.voids
+        else delete target.voids
+      }
+      notify(message || '已更新楼梯与电梯，点「保存项目」后永久生效。')
+      rebuildSceneNow()
+    } catch (err) {
+      notify(err.message, true)
+      render()
+    }
+  }
+  function moveStair(dx, dz) {
+    const { x, z } = project.render.layout.stairWell
+    changeStair({ well: { x: x + dx, z: z + dz } }, '已移动楼梯与电梯，各层楼板洞口同步调整。')
+  }
+  let stairFocus = false
+  function selectStair() {
+    stairFocus = true
+    if (tool !== 'furniture') show('furniture')
+    else render()
+  }
+  function stairPanel() {
+    const box = el('section', '', 'detail edit-form stair-panel')
+    const layout = project.render?.layout || {}
+    const core = stairCore(project)
+    if (!core) {
+      box.append(el('small', '从最低层贯通到最高层的楼梯与电梯。放好后可在平面或 3D 中直接拖动，楼板自动开洞。'),
+        button('放置贯通楼梯与电梯', () => {
+          const well = suggestStair(project)
+          if (!well) return notify('没有找到各层都能容纳的位置，请先调整户型。')
+          stairFocus = true
+          changeStair({ well }, '已放置楼梯与电梯，可拖动到合适的位置。')
+        }, 'primary'))
+      return box
+    }
+    const well = layout.stairWell
+    box.append(el('small', '在平面或 3D 画面中按住楼梯即可拖动。压到墙时会自动吸附到旁边可用的位置。'))
+    for (const [key, [title, options, initial]] of Object.entries(stairOptions)) {
+      const grid = el('div', '', 'preset-grid')
+      for (const [value, label] of options) {
+        const card = button(label, () => changeStair({ [key]: value }, `已换为「${label}」。`))
+        pressed(card, (layout[key] || initial) === value)
+        grid.append(card)
+      }
+      box.append(el('small', title), grid)
+    }
+    const names = { east: '东', south: '南', west: '西', north: '北' }, order = ['east', 'south', 'west', 'north']
+    const acts = el('div', '', 'preset-grid')
+    acts.append(
+      button('旋转 90°（现朝' + names[core.facing] + '）', () => changeStair({ well: {
+        x: well.x + (well.width - well.depth) / 2, z: well.z + (well.depth - well.width) / 2, width: well.depth, depth: well.width,
+        facing: order[(order.indexOf(core.facing) + 1) % 4]
+      } })),
+      button('换侧上楼（现' + names[core.upSide] + '侧）', () => changeStair({ upSide: ({ north: 'south', south: 'north', east: 'west', west: 'east' })[core.upSide] })),
+      button(layout.ledTreads === false ? '开启踏步灯带' : '关闭踏步灯带', () => changeStair({ ledTreads: layout.ledTreads === false })),
+      button('删除楼梯与电梯', () => {
+        if (!confirm('删除贯通楼梯与电梯，并补回各层楼板？')) return
+        removeStair(project)
+        notify('已删除，可按 Ctrl/Cmd+Z 撤销。')
+        rebuildSceneNow()
+      })
+    )
+    box.append(el('small', '朝向与操作'), acts, el('small', '位置与尺寸（米）'))
+    const row = el('div', '', 'stair-fields')
+    for (const [key, label] of [['x', '距左 X'], ['z', '距上 Z'], ['width', '东西宽'], ['depth', '南北深']]) {
+      const input = el('input')
+      Object.assign(input, { type: 'number', step: '0.05', value: well[key], title: label })
+      input.setAttribute('aria-label', '楼梯' + label)
+      input.onchange = () => Number.isFinite(input.valueAsNumber) ? changeStair({ well: { [key]: input.valueAsNumber } }) : render()
+      const cell = el('label')
+      cell.append(el('small', label), input)
+      row.append(cell)
+    }
+    const first = core.flights[0]
+    box.append(row, el('small', core.flights.map(f => `${formatLevel(f.from)}→${formatLevel(f.to)} ${f.risers} 级，每级 ${Math.round(f.riser * 1000)} mm`).join('；')),
+      el('small', first ? '级高按层高均分，扇形踏步的有效宽度和净高需由专业人员复核。' : ''))
+    return box
+  }
+
   function furniturePanel() {
     if (!project.items) {
       project.items = []
@@ -1726,7 +1814,7 @@ function start({ project: initial, source, readOnly, revision }) {
     const isStairRoom = targetRoom.kind === 'open_hall' || targetRoom.kind === 'stair' || /梯|stair/i.test(targetRoom.name || '')
     const stairFold = el('details', '', 'fold')
     if (isStairRoom) stairFold.open = true
-    stairFold.append(el('summary', '🌀 弧形楼梯与电梯造型定制'))
+    stairFold.append(el('summary', '旧版单层示意楼梯造型'))
     const stairBox = el('div', '', 'edit-form')
     const ensureLayout = () => {
       project.version = 2
@@ -1784,7 +1872,16 @@ function start({ project: initial, source, readOnly, revision }) {
     ledLabel.append(ledCb, el('span', '踏步底部 3000K 暗藏暖光灯带'))
     stairBox.append(ledLabel)
     stairFold.append(stairBox)
-    panel.append(stairFold)
+    if (distinctLevels().length > 1) {
+      const fold = el('details', '', 'fold')
+      fold.open = stairFocus || isStairRoom
+      fold.ontoggle = () => { if (!fold.open) stairFocus = false }
+      fold.append(el('summary', '楼梯与电梯'), stairPanel())
+      panel.append(fold)
+      if (stairFocus) requestAnimationFrame(() => fold.scrollIntoView({ block: 'start' }))
+    }
+    // 未放置贯通楼梯时，大厅仍使用单层示意楼梯
+    if (!project.render?.layout?.stairWell && targetRoom.kind === 'open_hall') panel.append(stairFold)
 
     // AI 需求规划软装布局（自然语言输入 -> AI/规则生成不挡门窗、防重叠的独立家具并支持 3D/2D 微调）
     const aiFurnBox = el('section', '', 'detail edit-form')
@@ -2981,6 +3078,8 @@ function start({ project: initial, source, readOnly, revision }) {
         notify(`已在 2D 平面移动「${it.name}」至 X=${lx}m, Z=${lz}m（点下方保存即可写入项目）。`)
         if (tool === 'furniture') render()
       },
+      onMoveStair: moveStair,
+      onSelectStair: selectStair,
       onSelectItem: (_itemId, rmId) => {
         if (rmId && rmId !== furnitureRoomId) {
           furnitureRoomId = rmId
@@ -3108,6 +3207,8 @@ function start({ project: initial, source, readOnly, revision }) {
             notify(`已切换楼层视图：${level == null ? '全部楼层' : formatLevel(level)}`)
             render()
           },
+          onStairSelect: selectStair,
+          onStairMove: moveStair,
           onNotice: msg => notify(msg),
           onKeysChange: held => {
             for (const b of all('.wkey')) b.classList.toggle('active', held.has(b.dataset.wkey))

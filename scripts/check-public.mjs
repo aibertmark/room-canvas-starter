@@ -38,6 +38,7 @@ const allowed = new Set([
   'src/detail.js',
   'src/visual.js',
   'src/lighting.js',
+  'src/stair.js',
   'src/studio.js',
   'src/studio-panel.js',
   'src/detail-panel.js',
@@ -77,6 +78,7 @@ const allowed = new Set([
   'tests/mep.test.mjs',
   'tests/render.test.mjs',
   'tests/server.test.mjs',
+  'tests/stair.test.mjs',
   'tests/validate.test.mjs',
   'tests/vision.test.mjs'
 ])
