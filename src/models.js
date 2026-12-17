@@ -183,8 +183,8 @@ const models = [
       b.box('wood', w, .045, run + .03, 0, y - .045, z + run / 2 - .015, .004)
       b.box('glow', w - .16, .012, .008, 0, y - .058, z - .004, .001)
     }
-    // 两侧侧装玻璃栏板，顶部古铜扶手，均沿踏步坡度分段逼近斜线。
-    for (const s of [-1, 1]) for (const i of times(n - 1, v => v)) {
+    // 高差 0.6 m 以上时两侧侧装玻璃栏板，顶部古铜扶手，沿踏步坡度分段逼近斜线；入户矮台阶不设。
+    if (h >= .6) for (const s of [-1, 1]) for (const i of times(n - 1, v => v)) {
       const y = rise * (i + 1), z = -d / 2 + run * (i + .5), x = s * (w / 2 + .015)
       for (const k of times(8, v => v)) {
         const line = y - rise / 2 + rise * (k + .5) / 8, zz = z - run / 2 + run * (k + .5) / 8
@@ -228,6 +228,49 @@ const models = [
     b.cyl('metal', .03, .16, 0, h * .72, -d / 2 + .2, 'z')
     b.box('glass', w * .22, h * .72 - .46, .01, 0, .46, -d / 2 + .28, .001)
     b.box('metal', w * .7, .02, .03, 0, h - .1, -d / 2 + .15, .002)
+  }],
+  // 地中海式入户：石柱灯、座凳花池与拱形门廊。
+  [/石柱灯|门柱灯/, (b, w, h, d) => {
+    const post = h - .52
+    b.box('stone', w, post - .08, d, 0, 0, 0, .01)
+    b.box('travertine', w + .08, .08, d + .08, 0, post - .08, 0, .01)
+    b.box('dark', w * .5, .03, d * .5, 0, post, 0, .004)
+    for (const x of [-1, 1]) for (const z of [-1, 1]) b.box('dark', .025, .36, .025, x * w * .2, post + .03, z * d * .2, .002)
+    b.box('glow', w * .34, .3, d * .34, 0, post + .05, 0, .004)
+    b.box('dark', w * .56, .05, d * .56, 0, post + .39, 0, .006)
+    b.box('dark', w * .2, .08, d * .2, 0, post + .44, 0, .004)
+  }],
+  [/座凳花池|花池座凳/, (b, w, h, d) => {
+    // 后半为花池，前半为悬挑木座凳，凳下暗藏灯带。+Z 为座凳一侧。
+    const back = d * .55, seat = .45
+    b.box('travertine', w, h, back, 0, 0, -d / 2 + back / 2, .01)
+    b.box('moss', w - .08, .03, back - .08, 0, h, -d / 2 + back / 2, .004)
+    const n = Math.max(4, Math.round(w / .3))
+    for (const i of times(n, v => v)) {
+      const x = -w / 2 + (i + .5) * w / n
+      b.ball('foliage', .32, i % 2 ? .5 : .38, .3, x, h, -d / 2 + back / 2 + (i % 2 ? .05 : -.06))
+      if (i % 2 === 0) b.ball('linen', .14, .12, .14, x + .05, h + .3, -d / 2 + back / 2)
+    }
+    b.box('travertine', w, seat - .1, d - back - .1, 0, 0, d / 2 - (d - back) / 2 - .05, .01)
+    b.box('wood', w, .06, d - back + .02, 0, seat - .06, d / 2 - (d - back) / 2 + .01, .006)
+    b.box('glow', w - .1, .012, .02, 0, .02, d / 2 - .12, .001)
+  }],
+  // 门廊拆为两根石柱和门顶以上的拱顶，柱子立在门洞两侧，不占门前通道。
+  [/门廊石柱/, (b, w, h, d) => {
+    b.box('stone', w, h - .08, d, 0, 0, 0, .006)
+    b.box('travertine', w + .06, .08, d + .06, 0, h - .08, 0, .006)
+  }],
+  [/门廊拱顶|拱廊/, (b, w, h, d) => {
+    // 原点在拱脚标高；两端各留一根柱宽，中间为半圆拱腹，顶部木梁加陶土瓦雨棚。
+    const col = Math.min(.24, w * .15), r = (w - col * 2) / 2, n = 18
+    for (const s of [-1, 1]) b.box('travertine', col, h - .28, d, s * (w / 2 - col / 2), 0, 0, .004)
+    for (const i of times(n, v => v)) {
+      const x = -r + (i + .5) * 2 * r / n, under = Math.sqrt(Math.max(0, r * r - x * x)) * .78
+      b.box('plaster', 2 * r / n + .002, h - .28 - under, d, x, under, 0, .001)
+    }
+    b.box('travertine', w, .1, d + .04, 0, h - .28, 0, .006)
+    b.box('wood', w + .2, .08, .1, 0, h - .18, d / 2 + .12, .006)
+    b.box('accent', w + .3, .1, d + .4, 0, h - .1, .15, .02)
   }],
   [/庭院造景|采光井造景/, (b, w, h, d) => {
     b.box('gravel', w, .06, d, 0, 0, 0, .01)

@@ -601,12 +601,39 @@ def build_mesh_parts(named_parts, wood, palette, collection):
             link_obj(bpy.data.objects.new(mesh.name, mesh), collection)
 
 
+def arch_parts(u0, u1, top, bar, n=18):
+    """半圆拱顶：返回拱脚标高、拱上补墙条与沿弧门框条，与浏览器 archParts 一致。"""
+    r, c = (u1 - u0) * 0.5, (u0 + u1) * 0.5
+    spring = top - r
+    arc = lambda x: spring + math.sqrt(max(0.0, r * r - (x - c) ** 2))
+    fill, frame = [], []
+    for i in range(n):
+        a, b = u0 + (u1 - u0) * i / n, u0 + (u1 - u0) * (i + 1) / n
+        y = arc((a + b) * 0.5)
+        fill.append((a, b, min(arc(a), arc(b)), top))
+        frame.append((a, b, y - bar, y))
+    return spring, fill, frame
+
+
 def door_leaves(o, u0, u1, y0, y1):
     """关闭状态的门扇，规则与浏览器 scene.js 的 doorLeaves 一致。
     返回 (材质键, u0, u1, y0, y1, 厚度, 相对墙中线偏移)。"""
     if u1 - u0 < 0.2 or y1 - y0 < 0.5:
         return []
-    if o.get("swing") == "none" or float(o["width"]) >= 1.55:
+    leaf = o.get("leaf")
+    if leaf == "iron":
+        # 铁艺对开门：立梃、上中下横档与竖向栅条。
+        out, mid = [], (u0 + u1) * 0.5
+        for a, b in ((u0, mid - 0.005), (mid + 0.005, u1)):
+            out += [("frame", a, a + 0.045, y0, y1, 0.03, 0.0), ("frame", b - 0.045, b, y0, y1, 0.03, 0.0)]
+            for y in (y0 + 0.06, (y0 + y1) * 0.5, y1 - 0.05):
+                out.append(("frame", a + 0.045, b - 0.045, y - 0.025, y + 0.025, 0.03, 0.0))
+            n = max(2, round((b - a) / 0.12))
+            for i in range(1, n):
+                x = a + (b - a) * i / n
+                out.append(("frame", x - 0.009, x + 0.009, y0 + 0.06, y1 - 0.05, 0.02, 0.0))
+        return out
+    if leaf == "glass" or (leaf not in ("wood", "iron") and (o.get("swing") == "none" or float(o["width"]) >= 1.55)):
         mid, stile, out = (u0 + u1) * 0.5, 0.03, []
         for a, b, off in ((u0, mid + 0.03, -0.016), (mid - 0.03, u1, 0.016)):
             out += [("glass", a + stile, b - stile, y0 + stile, y1 - stile, 0.012, off),
@@ -719,17 +746,26 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
 
             frame_t = t * 1.18
             bar = min(0.036, (end - off) * 0.1, (top - sill) * 0.1)
+            arch = arch_parts(off, end, top, bar) if o.get("top") == "arch" and kind_o != "archway" else None
+            if arch:
+                for ai, (a, b, y0, y1) in enumerate(arch[1]):
+                    put_segment(f"RC_ArchFill_{rid}_{o['id']}_{ai}", seg_wall_mat, a, b, y0, y1, t, t * 0.5, col_level)
+                for ai, (a, b, y0, y1) in enumerate(arch[2]):
+                    put_segment(f"RC_ArchFrame_{rid}_{o['id']}_{ai}", palette["frame"], a, b, y0, y1, frame_t, t * 0.5, col_openings)
+            side = arch[0] if arch else top - bar
             if kind_o == "window":
                 put_segment(f"RC_WinBot_{rid}_{o['id']}", palette["frame"], off, end, sill, sill + bar, frame_t, t * 0.5, col_openings)
-                put_segment(f"RC_WinTop_{rid}_{o['id']}", palette["frame"], off, end, top - bar, top, frame_t, t * 0.5, col_openings)
-                put_segment(f"RC_WinL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill + bar, top - bar, frame_t, t * 0.5, col_openings)
-                put_segment(f"RC_WinR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill + bar, top - bar, frame_t, t * 0.5, col_openings)
+                if not arch:
+                    put_segment(f"RC_WinTop_{rid}_{o['id']}", palette["frame"], off, end, top - bar, top, frame_t, t * 0.5, col_openings)
+                put_segment(f"RC_WinL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill + bar, side, frame_t, t * 0.5, col_openings)
+                put_segment(f"RC_WinR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill + bar, side, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_Glass_{rid}_{o['id']}", palette["frosted" if o.get("glass") == "frosted" else "glass"], off + bar, end - bar, sill + bar, top - bar, 0.012, t * 0.5, col_openings)
                 opening_count += int(not o.get("mirror"))
             elif kind_o == "door":
-                put_segment(f"RC_DoorL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill, top, frame_t, t * 0.5, col_openings)
-                put_segment(f"RC_DoorR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill, top, frame_t, t * 0.5, col_openings)
-                put_segment(f"RC_DoorTop_{rid}_{o['id']}", palette["frame"], off + bar, end - bar, top - bar, top, frame_t, t * 0.5, col_openings)
+                put_segment(f"RC_DoorL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill, side if arch else top, frame_t, t * 0.5, col_openings)
+                put_segment(f"RC_DoorR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill, side if arch else top, frame_t, t * 0.5, col_openings)
+                if not arch:
+                    put_segment(f"RC_DoorTop_{rid}_{o['id']}", palette["frame"], off + bar, end - bar, top - bar, top, frame_t, t * 0.5, col_openings)
                 # 门扇：木门扇加拉手，宽门或推拉门为两扇错位玻璃推拉门。共墙门只画记录一侧。
                 if not o.get("mirror"):
                     for li, (key, a, b, y0, y1, th, shift) in enumerate(door_leaves(o, off + bar, end - bar, sill, top - bar)):
@@ -1562,16 +1598,25 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
                 cw_box(f"lintel{oi}", s, e, top, wh, eff_t, wmat)
             ft = max(0.04, eff_t * 1.12)
             bar = min(0.036, (e - s) * 0.12, (top - sill) * 0.12)
+            arch = arch_parts(s, e, top, bar) if op.get("top") == "arch" and op.get("kind") != "archway" else None
+            if arch:
+                for ai, (a, b, y0, y1) in enumerate(arch[1]):
+                    cw_box(f"archfill{oi}_{ai}", a, b, y0, y1, eff_t, wmat)
+                for ai, (a, b, y0, y1) in enumerate(arch[2]):
+                    cw_box(f"archframe{oi}_{ai}", a, b, y0, y1, ft, palette["frame"], col_openings)
+            side = arch[0] if arch else top - bar
             if op.get("kind") == "window":
                 cw_box(f"wf_b{oi}", s, e, sill, sill + bar, ft, palette["frame"], col_openings)
-                cw_box(f"wf_t{oi}", s, e, top - bar, top, ft, palette["frame"], col_openings)
-                cw_box(f"wf_l{oi}", s, s + bar, sill + bar, top - bar, ft, palette["frame"], col_openings)
-                cw_box(f"wf_r{oi}", e - bar, e, sill + bar, top - bar, ft, palette["frame"], col_openings)
+                if not arch:
+                    cw_box(f"wf_t{oi}", s, e, top - bar, top, ft, palette["frame"], col_openings)
+                cw_box(f"wf_l{oi}", s, s + bar, sill + bar, side, ft, palette["frame"], col_openings)
+                cw_box(f"wf_r{oi}", e - bar, e, sill + bar, side, ft, palette["frame"], col_openings)
                 cw_box(f"wg{oi}", s + bar, e - bar, sill + bar, top - bar, 0.014, palette["frosted" if op.get("glass") == "frosted" else "glass"], col_openings)
             elif op.get("kind") == "door":
-                cw_box(f"df_l{oi}", s, s + bar, sill, top, ft, palette["frame"], col_openings)
-                cw_box(f"df_r{oi}", e - bar, e, sill, top, ft, palette["frame"], col_openings)
-                cw_box(f"df_t{oi}", s + bar, e - bar, top - bar, top, ft, palette["frame"], col_openings)
+                cw_box(f"df_l{oi}", s, s + bar, sill, side if arch else top, ft, palette["frame"], col_openings)
+                cw_box(f"df_r{oi}", e - bar, e, sill, side if arch else top, ft, palette["frame"], col_openings)
+                if not arch:
+                    cw_box(f"df_t{oi}", s + bar, e - bar, top - bar, top, ft, palette["frame"], col_openings)
                 for li, (key, a, b, y0, y1, th, shift) in enumerate(door_leaves(op, s + bar, e - bar, sill, top - bar)):
                     cw_box(f"leaf{oi}_{li}", a, b, y0, y1, th, palette[key], col_openings, shift)
             total_openings += 1

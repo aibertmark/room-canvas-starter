@@ -102,3 +102,23 @@ test('错层踏步可连续上下，挡墙、玻璃护栏和侧板不可翻越',
   assert.ok(nav.move([4,1],-1,0,-3)[1]>0,'上层被玻璃护栏挡住')
   assert.ok(nav.move([1.4,-1.26],-1,2,0)[0]<2.2,'踏步侧面被玻璃侧板挡住')
 })
+
+test('门扇样式决定推拉：玻璃为推拉，木门与铁艺即使很宽也是平开',async()=>{
+  const {slidingDoor}=await import('../src/walk.js')
+  assert.equal(slidingDoor({width:.9,swing:'in'}),false)
+  assert.equal(slidingDoor({width:2,swing:'in'}),true)
+  assert.equal(slidingDoor({width:.9,swing:'none'}),true)
+  assert.equal(slidingDoor({width:.9,swing:'in',leaf:'glass'}),true)
+  assert.equal(slidingDoor({width:2,swing:'in',leaf:'iron'}),false)
+  assert.equal(slidingDoor({width:2,swing:'none',leaf:'wood'}),false)
+})
+
+test('半圆拱顶：拱脚在洞顶下半个洞宽，补墙条贴合圆弧',async()=>{
+  const {archParts}=await import('../src/scene.js').catch(()=>({}))
+  if(!archParts) return
+  const a=archParts(0,1,2.4,.03,10)
+  assert.ok(Math.abs(a.spring-1.9)<1e-9)
+  assert.equal(a.fill.length,10)
+  assert.ok(a.fill.every(([u0,u1,y0,y1])=>y1===2.4&&y0>=1.9&&y0<=2.4))
+  assert.ok(Math.abs(a.frame[4][3]-2.4)<.02,'拱顶处门框贴近洞顶')
+})

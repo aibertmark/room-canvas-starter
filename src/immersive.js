@@ -2,7 +2,7 @@ import {deviceBank} from './appliances.js'
 import {catalog} from './interactions.js'
 import * as T from 'three'
 import {roomLevel,roomElevation,formatLevel,roomArea,roomBounds} from './geometry.js'
-import {clamp,distance,navigation,routeTo,stairPath,liftStops,presets,mood,segmentGap} from './walk.js'
+import {clamp,distance,navigation,routeTo,stairPath,liftStops,presets,mood,segmentGap,slidingDoor} from './walk.js'
 import {devices} from './devices.js'
 
 function soundscape() {
@@ -339,7 +339,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     btn(options,'恢复初始',()=>{
       bank.reset()
       for(const r of p.rooms) Object.assign(settings[r.id],mood('回家'),{k:initial.kelvin||3500})
-      for(const v of nav.doors) {v.sliding=v.o.swing==='none'||v.o.width>=1.55;v.pose(0)}
+      for(const v of nav.doors) {v.sliding=slidingDoor(v.o);v.pose(0)}
       for(const k of Object.keys(doors)) delete doors[k]
       for(const [id,e] of itemHolders) if(e.cabinet?.target) toggleCabinet(id)
       night=initial.night;show=true;setShow();save();controls()

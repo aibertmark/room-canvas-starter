@@ -152,6 +152,8 @@ export function navigation(p) {
   const nav={zones,lines,boxes,openings,doors,ramps,inRoom,floor,clear,spawn,move,showSamples:true}
   return nav
 }
+/** 默认推拉：指定玻璃门扇，或未指定木门/铁艺时无平开门扇或宽 1.55 m 以上。 */
+export const slidingDoor=o=>o.leaf==='glass'||(!['wood','iron'].includes(o.leaf)&&(o.swing==='none'||o.width>=1.55))
 export function doorSegment(v,f) {
   const {o,w}=v,sign=o.swing==='right'?-1:1
   const u=o.offset+(sign<0?o.width:0)

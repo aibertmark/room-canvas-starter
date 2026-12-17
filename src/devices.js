@@ -1,7 +1,7 @@
 import {identify} from './interactions.js'
 import * as T from 'three'
 import {roomBounds,roomLevel,roomElevation,roomWalls,openingSill} from './geometry.js'
-import {along,doorSegment,distance,clamp} from './walk.js'
+import {along,doorSegment,distance,clamp,slidingDoor} from './walk.js'
 
 const group=(parent,[x,z],y=0,yaw=0)=>{
   const g=new T.Group()
@@ -76,13 +76,35 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
   const walkable=new Set(nav.doors.map(v=>v.o.id))
   scene.traverse(m=>{if(m.isMesh&&walkable.has(m.userData.doorId)&&m.visible) {hidden.push(m);m.visible=false}})
   for(const v of nav.doors) {
-    v.sliding=doors[v.id+'slide']??(v.o.swing==='none'||v.o.width>=1.55)
+    v.sliding=doors[v.id+'slide']??slidingDoor(v.o)
     const y=roomElevation(v.r),g=group(root,v.left,y)
     const h=v.o.height-.06,w=v.o.width-.075
-    box(g,w,h,.043,0,h/2+.01,0,0x986b4b)
-    for(const sign of [-1,1]) {
-      box(g,w*.82,h*.8,.008,0,h*.54,sign*.023,0x83593e)
-      box(g,.14,.035,.085,w*(v.o.swing==='right'?-.34:.34),1,sign*.055,0xc29a56)
+    // 门扇样式与三维视图一致：铁艺栅条、玻璃推拉或木门。
+    if(v.o.leaf==='iron') {
+      const iron=0x2f2924
+      for(const x of [-w/2+.022,w/2-.022]) box(g,.045,h,.03,x,h/2+.01,0,iron)
+      for(const yy of [.07,h/2,h-.04]) box(g,w-.09,.05,.03,0,yy+.01,0,iron)
+      const n=Math.max(3,Math.round(w/.12))
+      for(let i=1;i<n;i++) box(g,.018,h-.1,.02,-w/2+w*i/n,h/2+.01,0,iron)
+    } else if(slidingDoor(v.o)) {
+      const pane=box(g,w,h,.012,0,h/2+.01,0,0xc0e1ed)
+      pane.material.transparent=true;pane.material.opacity=.22;pane.castShadow=false
+      for(const x of [-w/2+.015,w/2-.015]) box(g,.03,h,.03,x,h/2+.01,0,0x2f2924)
+      for(const yy of [.015,h-.015]) box(g,w,.03,.03,0,yy+.01,0,0x2f2924)
+    } else if(v.o.top==='arch') {
+      // 拱形木门扇：竖条逼近半圆顶，开启时仍保持拱形。
+      const n=16,r=w/2,spring=h-r
+      for(let i=0;i<n;i++) {
+        const x=-w/2+w*(i+.5)/n,top=spring+Math.sqrt(Math.max(0,r*r-x*x))
+        box(g,w/n+.001,top,.043,x,top/2+.01,0,0x986b4b)
+      }
+      for(const sign of [-1,1]) box(g,.14,.035,.085,w*(v.o.swing==='right'?-.34:.34),1,sign*.055,0xc29a56)
+    } else {
+      box(g,w,h,.043,0,h/2+.01,0,0x986b4b)
+      for(const sign of [-1,1]) {
+        box(g,w*.82,h*.8,.008,0,h*.54,sign*.023,0x83593e)
+        box(g,.14,.035,.085,w*(v.o.swing==='right'?-.34:.34),1,sign*.055,0xc29a56)
+      }
     }
     target(g,v.r,v.id,'房门')
     const pose=f=>{

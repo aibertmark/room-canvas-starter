@@ -1,6 +1,7 @@
 import {dialog,node,action,field,select,number} from './review-panel.js'
 import {catalog,checkConfig,deviceTypes,identify,moods,nodeList,recommend,roomKeys,stamp,stateFor,supported} from './interactions.js'
 import {validateProject} from './validate.js'
+import {slidingDoor} from './walk.js'
 
 export async function interactionPanel(p,item,apply) {
   const {dlg,form,view}=dialog('设备交互 · '+item.name)
@@ -120,7 +121,7 @@ export function writeExperience(project,{units,settings,doors,nav,night,show,rot
   for(const v of nav.doors) {
     const owners=v.w.index===undefined?project.walls:project.rooms
     const o=owners?.find(r=>r.id===v.r.id)?.openings?.find(o=>o.id===v.o.id)
-    if(o) o.experience=stamp({open:!!doors[v.id],sliding:v.sliding??(v.o.swing==='none'||v.o.width>=1.55)})
+    if(o) o.experience=stamp({open:!!doors[v.id],sliding:v.sliding??slidingDoor(v.o)})
   }
   validateProject(project)
 }

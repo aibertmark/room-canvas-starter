@@ -160,7 +160,7 @@ function validateOpenings(openings, room, walls, at) {
   for (let i = 0; i < openings.length; i++) {
     const o = openings[i]
     const path = at + '[' + i + ']'
-    fields(o, path, ['id', 'kind', 'wall', 'offset', 'width', 'height'], ['sill', 'swing','glass','experience'])
+    fields(o, path, ['id', 'kind', 'wall', 'offset', 'width', 'height'], ['sill', 'swing','glass','leaf','top','experience'])
     experience(o.experience,path+'.experience',['open','sliding'])
     identifier(o.id, path + '.id')
     if (seen.has(o.id)) fail(path + '.id', '同一房间内开口 ID 重复')
@@ -178,6 +178,15 @@ function validateOpenings(openings, room, walls, at) {
     if (Object.hasOwn(o, 'glass')) {
       if (o.kind !== 'window') fail(path + '.glass', '仅用于窗')
       choice(o.glass, path + '.glass', ['clear', 'frosted'])
+    }
+    if (Object.hasOwn(o, 'leaf')) {
+      if (o.kind !== 'door') fail(path + '.leaf', '仅用于门')
+      choice(o.leaf, path + '.leaf', ['wood', 'iron', 'glass'])
+    }
+    if (Object.hasOwn(o, 'top')) {
+      if (o.kind === 'archway') fail(path + '.top', '仅用于门窗')
+      choice(o.top, path + '.top', ['flat', 'arch'])
+      if (o.top === 'arch' && o.height < o.width / 2 + .3) fail(path + '.top', '半圆拱需洞高不小于半个洞宽加 0.3 m')
     }
     if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'left', 'right', 'none'])
     if (!byWall.has(o.wall)) byWall.set(o.wall, [])
@@ -198,7 +207,7 @@ function validateCustomWallOpenings(openings, wallLen, wallHeight, at) {
   for (let i = 0; i < openings.length; i++) {
     const o = openings[i]
     const path = at + '[' + i + ']'
-    fields(o, path, ['id', 'kind', 'offset', 'width', 'height'], ['sill', 'swing','glass','experience'])
+    fields(o, path, ['id', 'kind', 'offset', 'width', 'height'], ['sill', 'swing','glass','leaf','top','experience'])
     experience(o.experience,path+'.experience',['open','sliding'])
     identifier(o.id, path + '.id')
     if (seen.has(o.id)) fail(path + '.id', '同一隔墙内开口 ID 重复')
@@ -214,6 +223,15 @@ function validateCustomWallOpenings(openings, wallLen, wallHeight, at) {
     if (Object.hasOwn(o, 'glass')) {
       if (o.kind !== 'window') fail(path + '.glass', '仅用于窗')
       choice(o.glass, path + '.glass', ['clear', 'frosted'])
+    }
+    if (Object.hasOwn(o, 'leaf')) {
+      if (o.kind !== 'door') fail(path + '.leaf', '仅用于门')
+      choice(o.leaf, path + '.leaf', ['wood', 'iron', 'glass'])
+    }
+    if (Object.hasOwn(o, 'top')) {
+      if (o.kind === 'archway') fail(path + '.top', '仅用于门窗')
+      choice(o.top, path + '.top', ['flat', 'arch'])
+      if (o.top === 'arch' && o.height < o.width / 2 + .3) fail(path + '.top', '半圆拱需洞高不小于半个洞宽加 0.3 m')
     }
     if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'left', 'right', 'none'])
     for (const prev of placed) {

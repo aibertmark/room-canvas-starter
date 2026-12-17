@@ -211,9 +211,33 @@ function buildProceduralItem(item, palette, wood, style) {
 
 // 门扇：普通门为木门扇加双面拉手；推拉或 1.55 m 以上的宽门为两扇错位玻璃推拉门。
 // 返回墙段坐标 u、高度 y、厚度及相对墙中线的偏移，由调用方按各自墙体放置。
+// 半圆拱顶门窗：返回拱脚标高、拱上补墙条和沿弧门框条。半径为洞宽一半，竖条逼近圆弧。
+export function archParts(u0, u1, top, bar, n = 18) {
+  const r = (u1 - u0) / 2, c = (u0 + u1) / 2, spring = top - r
+  const arc = x => spring + Math.sqrt(Math.max(0, r * r - (x - c) ** 2))
+  const fill = [], frame = []
+  for (let i = 0; i < n; i++) {
+    const a = u0 + (u1 - u0) * i / n, b = u0 + (u1 - u0) * (i + 1) / n, y = arc((a + b) / 2)
+    fill.push([a, b, Math.min(arc(a), arc(b)), top])
+    frame.push([a, b, y - bar, y])
+  }
+  return { spring, fill, frame }
+}
+// 铁艺对开门：每扇两侧立梃、上中下横档，中间竖向栅条。
+function ironLeaves(mat, u0, u1, y0, y1) {
+  const out = [], mid = (u0 + u1) / 2, bar = (a, b, c, d, th = .03) => out.push({ mat, u0: a, u1: b, y0: c, y1: d, th, off: 0 })
+  for (const [a, b] of [[u0, mid - .005], [mid + .005, u1]]) {
+    bar(a, a + .045, y0, y1); bar(b - .045, b, y0, y1)
+    for (const y of [y0 + .06, (y0 + y1) / 2, y1 - .05]) bar(a + .045, b - .045, y - .025, y + .025)
+    const n = Math.max(2, Math.round((b - a) / .12))
+    for (let i = 1; i < n; i++) { const x = a + (b - a) * i / n; bar(x - .009, x + .009, y0 + .06, y1 - .05, .02) }
+  }
+  return out
+}
 function doorLeaves(palette, o, u0, u1, y0, y1) {
   if (u1 - u0 < .2 || y1 - y0 < .5) return []
-  if (o.swing === 'none' || o.width >= 1.55) {
+  if (o.leaf === 'iron') return ironLeaves(palette.frame, u0, u1, y0, y1)
+  if (o.leaf !== 'wood' && (o.leaf === 'glass' || o.swing === 'none' || o.width >= 1.55)) {
     const mid = (u0 + u1) / 2, stile = .03
     return [[u0, mid + .03, -.016], [mid - .03, u1, .016]].flatMap(([a, b, off]) => [
       { mat: palette.glass, u0: a + stile, u1: b - stile, y0: y0 + stile, y1: y1 - stile, th: .012, off, glass: true },
@@ -390,17 +414,23 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       const ins = Math.min(0.002, (end - o.offset) * 0.01)
       const f0 = o.offset + ins, f1 = end - ins
       const fy0 = sill + (sill > 1e-4 ? 0.0015 : 0), fy1 = top - 0.0015
+      const arch = o.top === 'arch' && o.kind !== 'archway' ? archParts(f0, f1, fy1, bar) : null
+      if (arch) {
+        for (const [a, b, y0, y1] of arch.fill) wallBox(wMat, a, b, y0, y1, t, t / 2)
+        for (const [a, b, y0, y1] of arch.frame) wallBox(palette.frame, a, b, y0, y1, frameThick, t / 2)
+      }
+      const side = arch ? arch.spring : fy1 - bar
       if (o.kind === 'window') {
         wallBox(palette.frame, f0, f1, fy0, fy0 + bar, frameThick, t / 2)
-        wallBox(palette.frame, f0, f1, fy1 - bar, fy1, frameThick, t / 2)
-        wallBox(palette.frame, f0, f0 + bar, fy0 + bar, fy1 - bar, frameThick, t / 2)
-        wallBox(palette.frame, f1 - bar, f1, fy0 + bar, fy1 - bar, frameThick, t / 2)
+        if (!arch) wallBox(palette.frame, f0, f1, fy1 - bar, fy1, frameThick, t / 2)
+        wallBox(palette.frame, f0, f0 + bar, fy0 + bar, side, frameThick, t / 2)
+        wallBox(palette.frame, f1 - bar, f1, fy0 + bar, side, frameThick, t / 2)
         const glassPane=wallBox(o.glass === 'frosted' ? palette.frosted : palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, t / 2, true, true)
         if(glassPane) glassPane.userData.windowId=o.id
       } else if (o.kind === 'door') {
-        wallBox(palette.frame, f0, f0 + bar, fy0, fy1, frameThick, t / 2)
-        wallBox(palette.frame, f1 - bar, f1, fy0, fy1, frameThick, t / 2)
-        wallBox(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, t / 2)
+        wallBox(palette.frame, f0, f0 + bar, fy0, arch ? side : fy1, frameThick, t / 2)
+        wallBox(palette.frame, f1 - bar, f1, fy0, arch ? side : fy1, frameThick, t / 2)
+        if (!arch) wallBox(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, t / 2)
         // 关闭状态的门扇；共墙门只在记录一侧绘制，沉浸体验换成可开合的门扇。
         if (!o.mirror) for (const leaf of doorLeaves(palette, o, f0 + bar, f1 - bar, fy0, fy1 - bar)) {
           const m = wallBox(leaf.mat, leaf.u0, leaf.u1, leaf.y0, leaf.y1, leaf.th, t / 2 + leaf.off, true, leaf.glass)
@@ -832,16 +862,22 @@ export function createScene(host, project, {
       const ins = Math.min(0.002, (end - start) * 0.01)
       const f0 = start + ins, f1 = end - ins
       const fy0 = sill + (sill > 1e-4 ? 0.0015 : 0), fy1 = top - 0.0015
+      const arch = o.top === 'arch' && o.kind !== 'archway' ? archParts(f0, f1, fy1, bar) : null
+      if (arch) {
+        for (const [a, b, y0, y1] of arch.fill) addSeg(mat, a, b, y0, y1, effThick, true, isGlass)
+        for (const [a, b, y0, y1] of arch.frame) addSeg(palette.frame, a, b, y0, y1, frameThick, true, false)
+      }
+      const side = arch ? arch.spring : fy1 - bar
       if (o.kind === 'window') {
         addSeg(palette.frame, f0, f1, fy0, fy0 + bar, frameThick, true, false)
-        addSeg(palette.frame, f0, f1, fy1 - bar, fy1, frameThick, true, false)
-        addSeg(palette.frame, f0, f0 + bar, fy0 + bar, fy1 - bar, frameThick, true, false)
-        addSeg(palette.frame, f1 - bar, f1, fy0 + bar, fy1 - bar, frameThick, true, false)
+        if (!arch) addSeg(palette.frame, f0, f1, fy1 - bar, fy1, frameThick, true, false)
+        addSeg(palette.frame, f0, f0 + bar, fy0 + bar, side, frameThick, true, false)
+        addSeg(palette.frame, f1 - bar, f1, fy0 + bar, side, frameThick, true, false)
         addSeg(o.glass === 'frosted' ? palette.frosted : palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, true, true)
       } else if (o.kind === 'door') {
-        addSeg(palette.frame, f0, f0 + bar, fy0, fy1, frameThick, true, false)
-        addSeg(palette.frame, f1 - bar, f1, fy0, fy1, frameThick, true, false)
-        addSeg(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, true, false)
+        addSeg(palette.frame, f0, f0 + bar, fy0, arch ? side : fy1, frameThick, true, false)
+        addSeg(palette.frame, f1 - bar, f1, fy0, arch ? side : fy1, frameThick, true, false)
+        if (!arch) addSeg(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, true, false)
         for (const leaf of doorLeaves(palette, o, f0 + bar, f1 - bar, fy0, fy1 - bar)) {
           const m = addSeg(leaf.mat, leaf.u0, leaf.u1, leaf.y0, leaf.y1, leaf.th, true, leaf.glass)
           if (m) { m.position.z += leaf.off; m.userData.doorId = o.id }
