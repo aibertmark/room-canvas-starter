@@ -17,6 +17,17 @@ function box(g,w,h,d,x,y,z,color) {
   g.add(m)
   return m
 }
+// 圆弧壳体：theta 从 +Z 起算、朝 +X 为正，与 three 圆柱一致。
+function shell(g,r,h,y,from,len,color,thick=.025) {
+  const mat=new T.MeshStandardMaterial({color,roughness:.4,metalness:.45,side:T.DoubleSide})
+  const out=new T.Group()
+  for(const k of [0,thick]) {
+    const m=new T.Mesh(new T.CylinderGeometry(r+k,r+k,h,Math.max(6,Math.ceil(len/.08)),1,true,from,len),mat)
+    m.position.y=y;m.castShadow=true;out.add(m)
+  }
+  g.add(out)
+  return out
+}
 function drape(g,width,h,z,sheer) {
   const mat=new T.MeshStandardMaterial({color:sheer?0xfff7eb:0x948374,roughness:1,side:T.DoubleSide,transparent:sheer,opacity:sheer?.46:1})
   const folds=[-1,1].map(sign=>{
@@ -200,28 +211,65 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
   for(const t of targets) {
     for(let v=t.obj;v;v=v.parent) if(samples.includes(v)) t.sample=true
   }
-  const car=group(root,[0,0])
-  box(car,.95,.05,.95,0,-.025,0,0x645348)
-  box(car,.95,.08,.95,0,2.1,0,0xb3a286)
+  // 井道造型决定门与轿厢：圆柱井用贴壁弧形门和圆轿厢，方井按井道面宽配平开对开门。
+  const shaft=p._stair?.style.elevator, round=!!p._stair&&shaft!=='none'&&shaft!=='square-glass'
+  const square=!!p._stair&&shaft==='square-glass', R=p._stair?.rElev??.5
+  const facing=stops[0]?Math.atan2(stops[0].at[0]-stops[0].center[0],stops[0].at[1]-stops[0].center[1]):0
+  const car=group(root,[0,0],0,facing)
+  if(round) {
+    const disc=(y,h,color)=>{const m=new T.Mesh(new T.CylinderGeometry(R-.03,R-.03,h,48),new T.MeshStandardMaterial({color,roughness:.55}));m.position.y=y;car.add(m);return m}
+    disc(-.025,.05,0x645348);disc(2.1,.08,0xb3a286)
+  } else {
+    box(car,.95,.05,.95,0,-.025,0,0x645348)
+    box(car,.95,.08,.95,0,2.1,0,0xb3a286)
+  }
   for(const s of stops) {
     const yaw=Math.atan2(s.at[0]-s.center[0],s.at[1]-s.center[1])
-    const g=group(root,s.at,s.elev,yaw)
     const cab=group(root,s.center,s.elev,yaw)
-    if(!p._stair||p._stair.style.elevator==='none') {
+    if(!p._stair||shaft==='none') {
       box(cab,1.06,2.19,.045,0,1.09,-.5,0x514337)
       for(const sign of [-1,1]) box(cab,.04,2.19,1,sign*.52,1.09,0,0x766450)
       nav.boxes.push({level:s.level,center:s.center,width:1.04,depth:1,yaw})
     }
-    for(const sign of [-1,1]) {
-      const leaf=box(g,.47,2.08,.035,sign*.239,1.04,0,0x9d8974)
-      animate(()=>s.open,f=>leaf.position.x=sign*(.239+f*.46))
-      target(leaf,p.rooms.find(r=>r.id===s.room),'lift','电梯')
+    const room=p.rooms.find(r=>r.id===s.room)
+    if(round) {
+      // 两扇弧形门贴着玻璃井外侧，各占门洞一半，开门时沿井壁绕圆心滑开。
+      const half=Math.PI/4
+      for(const sign of [-1,1]) {
+        const pivot=group(cab,[0,0])
+        const leaf=shell(pivot,R+.012,2.08,1.04,sign>0?0:-half,half,0x9d8974)
+        animate(()=>s.open,f=>pivot.rotation.y=sign*f*(half+.04))
+        target(leaf.children[0],room,'lift','电梯')
+        leaf.children[1].userData.use=leaf.children[0].userData.use
+      }
+      // 召唤按钮装在门洞一侧的井壁立柱上。
+      const button=group(cab,[0,0],0,half+.14)
+      box(button,.08,.16,.04,0,1.15,R+.05,0xd7c6ae)
+    } else {
+      const g=group(root,s.at,s.elev,yaw)
+      const face=square?R*Math.SQRT1_2:.53, width=square?R*Math.SQRT2/2-.01:.47
+      g.position.set(s.center[0]+Math.sin(yaw)*(face+.02),s.elev,s.center[1]+Math.cos(yaw)*(face+.02))
+      for(const sign of [-1,1]) {
+        const leaf=box(g,width,2.08,.035,sign*width/2,1.04,0,0x9d8974)
+        animate(()=>s.open,f=>leaf.position.x=sign*(width/2+f*width*.98))
+        target(leaf,room,'lift','电梯')
+      }
+      box(g,.10,.16,.07,width+.08,1.15,0,0xd7c6ae)
     }
-    box(g,.10,.16,.07,.55,1.15,0,0xd7c6ae)
   }
   car.visible=!!stops.length
   const interior=group(car,[0,0])
-  for(let j=0;j<4;j++) {
+  if(round) {
+    // 轿厢内壁留出门洞，带一圈扶手与竖向灯带。
+    const wall=shell(interior,R-.06,2.1,1.05,Math.PI/4+.02,Math.PI*1.5-.04,0x79695a,.012)
+    wall.children.forEach(m=>m.material.emissive.setHex(0x392c21))
+    shell(interior,R-.1,.035,.87,Math.PI/4+.1,Math.PI*1.5-.2,0xceab78,.02)
+    for(const a of [Math.PI*.75,Math.PI,Math.PI*1.25]) {
+      const light=box(interior,.022,1.98,.01,Math.sin(a)*(R-.075),1.05,Math.cos(a)*(R-.075),0xffe5a9)
+      light.rotation.y=a
+      light.material.emissive.setHex(0xffdda2)
+    }
+  } else for(let j=0;j<4;j++) {
     const side=group(interior,[0,0],0,j*Math.PI/2)
     const wall=box(side,.96,2.1,.025,0,1.05,-.465,0x79695a)
     wall.material.emissive.setHex(0x392c21)
