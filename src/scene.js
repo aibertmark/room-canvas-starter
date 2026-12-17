@@ -1,3 +1,4 @@
+import {applianceModel} from './appliances.js'
 import { immerse } from './immersive.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {fits,cameraSet} from './design.js'
@@ -416,10 +417,10 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       const tagItem = obj => {
         if (!item.preview && obj.isMesh) obj.userData.rcItemId = item.id
       }
-      const styled = buildProceduralItem(item, palette, materials.wood,data._style)
+      const styled = applianceModel(item)||buildProceduralItem(item, palette, materials.wood,data._style)
       styled.traverse(tagItem)
       holder.add(styled)
-      if (!item.preview) itemHolders.set(item.id, { holder, item, roomId: data.id, bounds, elev, cabinet:styled.userData.cabinet })
+      if (!item.preview) itemHolders.set(item.id, { holder, styled, item, roomId: data.id, bounds, elev, cabinet:styled.userData.cabinet })
 
       if (item.asset && !item._parts?.length) {
         loadModel(item.asset).then(sceneObj => {
@@ -430,6 +431,8 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
             tagItem(o)
             registerMesh(o)
           })
+          const entry=itemHolders.get(item.id)
+          if(entry) entry.model=clone
           holder.add(clone)
           redraw()
         })
@@ -674,6 +677,13 @@ export function createScene(host, project, {
       const url = '/assets/' + encodeURIComponent(assetName)
       const promise = gltfLoader.loadAsync(url).then(gltf => {
         if (disposed) return null
+        gltf.scene.traverse(o=>{
+          delete o.userData.use
+          delete o.userData.rcItemId
+          delete o.userData.device
+          delete o.userData.fixture
+          o.userData.rcNode=gltf.parser.associations.get(o)?.nodes
+        })
         return gltf.scene
       }).catch(() => {
         if (!disposed) onError('三维模型未能载入，已使用占位盒显示。')
@@ -2105,7 +2115,7 @@ export function createScene(host, project, {
     return hostRoom.data.id
   }
 
-  function startExperience(id,scheme) {
+  function startExperience(id,scheme,commit) {
     if(closeTour||disposed) return
     heldWalk.clear()
     clearFloorHover()
@@ -2120,7 +2130,7 @@ export function createScene(host, project, {
     const finish=()=>{closeTour=null;resize();redraw()}
     try {
       closeTour=immerse({p:project,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToColor,itemHolders,toggleCabinet,animateCabinets,finish,
-        initial:{scheme,night:state.lighting==='night',kelvin:state.kelvin}})
+        initial:{scheme,commit,night:state.lighting==='night',kelvin:state.kelvin}})
     } catch(err) {finish();onNotice?.(err.message);console.error(err)}
   }
   return { startExperience, update, toggleCabinet, registerMaterial, updateItemTransform, captureCamera, jumpToCamera, setWalkKey, stepFloor, stepRoom, snapshot, dispose }

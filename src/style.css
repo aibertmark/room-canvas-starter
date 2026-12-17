@@ -401,3 +401,11 @@ dialog.rc-tour[open]{display:block;position:fixed;inset:0;margin:0;width:100vw;h
 .rc-tour .rt-controls input[type=file]{font-size:12px}
 .rc-tour .rt-controls input[type=range]{width:0}
 .rc-tour .rt-controls label[hidden]{display:none}
+
+.rc-tour .rt-units{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.rc-tour .rt-units:empty{display:none}
+.rt-units article{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:10px;border-radius:12px;background:#ffffff0b}
+.rt-units strong,.rt-units label,.rt-units small{width:100%;overflow-wrap:anywhere;font-size:12px}
+.rt-units button{padding:6px 9px;min-height:30px}
+.rt-units input[type=range]{min-width:55px}
+.study fieldset{border:1px solid #cedbd6;border-radius:10px;margin:10px 0;min-width:0}

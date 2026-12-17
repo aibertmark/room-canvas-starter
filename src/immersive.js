@@ -1,3 +1,5 @@
+import {deviceBank} from './appliances.js'
+import {catalog} from './interactions.js'
 import * as T from 'three'
 import {roomLevel,roomElevation,formatLevel,roomArea,roomBounds} from './geometry.js'
 import {clamp,distance,navigation,routeTo,stairPath,liftStops,presets,mood,segmentGap} from './walk.js'
@@ -70,9 +72,16 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
   const key='rc.walk.2.'+JSON.stringify([p.title,initial.scheme,p.rooms.map(r=>[r.id,r.name,roomLevel(r)])])
   let saved={}
   try {saved=JSON.parse(localStorage.getItem(key))||{}}catch{}
-  const settings=Object.create(null),doors=Object.assign(Object.create(null),saved.doors)
-  for(const r of p.rooms) settings[r.id]={...mood('回家'),k:initial.kelvin||3500,...saved.rooms?.[r.id]}
-  let night=saved.night??initial.night,show=saved.show??true,rotate=true
+  const version=JSON.stringify([p.experience,p.rooms.map(r=>[r.experience,r.openings?.map(o=>o.experience)]),p.walls?.map(w=>w.openings?.map(o=>o.experience)),p.items.map(i=>i.cabinetState)])
+  const restore=saved.version===version||(!saved.version&&!p.experience&&!p.rooms.some(r=>r.experience))
+  const settings=Object.create(null),doors=Object.assign(Object.create(null),restore?saved.doors:null)
+  for(const v of nav.doors) if(v.o.experience) {
+    doors[v.id]??=v.o.experience.open
+    doors[v.id+'slide']??=v.o.experience.sliding
+  }
+  for(const item of p.items) if(item.cabinetState) doors['cab:'+item.id]??=item.cabinetState.open
+  for(const r of p.rooms) settings[r.id]={...mood('回家'),k:initial.kelvin||3500,...r.experience,...(restore?saved.rooms?.[r.id]:{})}
+  let night=(restore?saved.night:null)??p.experience?.night??initial.night,show=(restore?saved.show:null)??p.experience?.show??true,rotate=p.experience?.rotate??true
   let room=p.rooms.find(r=>r.id===id)||p.rooms[0],pos,yaw=0,pitch=-.06
   let tour=null,trip=null,carAt=stops.find(s=>s.level===saved.car)||stops[0],sound=false,closed=false,xr
   const modal=document.createElement('dialog')
@@ -89,7 +98,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     <section class="rt-controls" hidden><div class="rt-head"><strong>空间控制</strong><button data-do="controls">关闭</button></div>
     <div class="rt-moods"></div><div class="rt-range"></div><div class="rt-objects"></div>
     <label class="rt-file">电视 · 选择本地视频<input type="file" accept="video/*"></label>
-    <div class="rt-transit"></div><div class="rt-options"></div><small>体验样件与设备状态仅保存在本机浏览器，不改变施工图。视频仅本次使用。</small></section>
+    <div class="rt-units"></div><div class="rt-transit"></div><div class="rt-options"></div><small>状态自动保存在本浏览器。写回项目后可通过 MCP 读取。视频仅本次使用。</small></section>
     <div class="rt-caption"></div><div class="rt-fade"></div>`
   const $=s=>modal.querySelector(s),panel=$('.rt-controls'),pick=$('select'),hint=$('.rt-use')
   const abort=new AbortController()
@@ -103,13 +112,15 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
   const message=text=>{ $('.rt-note').textContent=text;noticeUntil=performance.now()+3000 }
   function save() {
     try {
-      localStorage.setItem(key,JSON.stringify({rooms:settings,doors,night,show,car:carAt?.level}))
+      localStorage.setItem(key,JSON.stringify({version,units:bank.snapshot(),rooms:settings,doors,night,show,car:carAt?.level}))
     } catch {message('浏览器未允许保存，本次体验仍可继续')}
   }
   const setShow=()=>{nav.showSamples=show}
   const shaft=(a,b)=>!a?.shaft||a.shaft===b?.shaft
   const routes=s=>stops.filter(v=>v!==s&&shaft(s,v))
   const world=devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders})
+  const bank=deviceBank({p,itemHolders,saved:saved.units,act,texture:world.texture})
+  bank.update(0,0)
   setShow()
   for(const [key,e] of itemHolders) if(e.cabinet&&!!e.cabinet.target!==!!doors['cab:'+key]) toggleCabinet(key)
   function spawn(r,near) {return nav.spawn(r,near)}
@@ -121,7 +132,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
   pos=spawn(room,entrance(room))
   if(!pos) {
     room=p.rooms.find(r=>(pos=spawn(r)))
-    if(!room) {world.dispose();rig.removeFromParent();throw Error('没有可用的安全落脚点，请检查房间与家具间距')}
+    if(!room) {bank.dispose();world.dispose();rig.removeFromParent();throw Error('没有可用的安全落脚点，请检查房间与家具间距')}
   }
   for(const r of p.rooms) pick.add(new Option(formatLevel(roomLevel(r))+' · '+r.name,r.id))
   document.body.append(modal)
@@ -190,10 +201,24 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     pos=next
   }
 
-  function act(r,k) {
+  function act(r,k,trigger) {
     if(trip) return
     stopTour()
     const t=settings[r.id]
+    if(k.startsWith('unit:')) {
+      const v=bank.records.get(k.slice(5))
+      if(!v) return
+      const key=trigger|| (catalog[v.type].openable?'open':'power')
+      try {
+        bank.patch(v,{[key]:!v.state[key]})
+        const sound=v.config.sound||'auto'
+        const tone={click:630,motor:120,water:330,chime:950,auto:key==='open'?180:510}
+        if(sound!=='silent') audio.tone(tone[sound],key==='open'?.32:.17)
+        message(v.item.name+' · '+(key==='open'?(v.state.open?'已打开':'已关闭'):(v.state.power?'已启动':'已停机')))
+        save();controls()
+      } catch(error) {message(error.message)}
+      return
+    }
     if(k==='lift') return callLift()
     if(k==='tv'&&world.video.src) {
       if(t.tv) world.video.pause()
@@ -258,6 +283,48 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
       const up=f.from===level()
       btn(transit,(up?'步行上楼 · ':'步行下楼 · ')+formatLevel(up?f.to:f.from),()=>stairs(f,up))
     }
+    const units=$('.rt-units')
+    units.replaceChildren()
+    for(const v of bank.records.values()) {
+      if(v.room!==room) continue
+      const row=document.createElement('article')
+      row.dataset.device=v.item.id
+      const title=document.createElement('strong')
+      title.textContent=v.item.name+' · '+v.item.id
+      row.append(title)
+      for(const key of ['power','open']) {
+        if(key==='open'&&!catalog[v.type].openable&&!v.bound?.some(b=>b.trigger==='open')) continue
+        btn(row,key==='power'?'电源':'开合',()=>act(room,'unit:'+v.item.id,key),v.state[key])
+      }
+      const range=document.createElement('input'),output=document.createElement('output')
+      range.type='range';range.min=0;range.max=100;range.value=v.state.level
+      range.setAttribute('aria-label',v.item.name+' 强度')
+      output.textContent=range.value+'%'
+      range.oninput=()=>{v.state.level=+range.value;output.textContent=range.value+'%'}
+      range.onchange=save
+      row.append(range,output)
+      if(v.type==='tv') {
+        const label=document.createElement('label'),input=document.createElement('input')
+        input.type='file';input.accept='video/*'
+        input.onchange=async()=>{
+          if(!input.files[0]) return
+          try {await bank.play(v,input.files[0]);save();controls()}
+          catch {message('视频无法播放，请更换格式')}
+        }
+        label.append('本机视频',input);row.append(label)
+      }
+      if(v.item.asset&&(!v.bound?.length||v.missing.length)) {
+        const note=document.createElement('small')
+        note.textContent=v.entry.model?'部分动作没有可用节点，请在家具面板绑定。':'等待模型载入'
+        row.append(note)
+      }
+      units.append(row)
+    }
+    if(initial.commit) btn(options,'写回项目与 MCP',async()=>{
+      if(trip||!confirm('将设备和环境状态随当前项目的全部修改一起保存？')) return
+      const ok=await initial.commit({units:bank.snapshot(),settings,doors,nav,night,show,rotate})
+      message(ok?'已写入本机项目':'未写入，请检查项目保存提示')
+    })
     const s=stopHere()
     if(s&&routes(s).length) {
       btn(transit,s.open?'关闭电梯门':'呼叫电梯',callLift)
@@ -269,6 +336,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
       save();controls()
     },show)
     btn(options,'恢复初始',()=>{
+      bank.reset()
       for(const r of p.rooms) Object.assign(settings[r.id],mood('回家'),{k:initial.kelvin||3500})
       for(const v of nav.doors) {v.sliding=v.o.swing==='none'||v.o.width>=1.55;v.pose(0)}
       for(const k of Object.keys(doors)) delete doors[k]
@@ -278,6 +346,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
   }
   for(const name of Object.keys(presets)) btn($('.rt-moods'),name,()=>{
     if(trip) return
+    bank.scene(name)
     night=['睡眠','观影','回家'].includes(name)
     for(const r of p.rooms) Object.assign(settings[r.id],mood(name))
     if(name==='离家') for(const v of nav.doors) if(v.level!==level()||segmentGap(pos,v.left,v.right)>.24) doors[v.id]=false
@@ -384,6 +453,10 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
       const at=v.obj.getWorldPosition(new T.Vector3())
       add([at.x,at.z],v.label,v.action)
     }
+    for(const v of bank.records.values()) if(v.room===room) {
+      const q=v.holder.getWorldPosition(new T.Vector3())
+      add([q.x,q.z],v.item.name,()=>act(room,'unit:'+v.item.id))
+    }
     for(const [id,e] of itemHolders) if(e.roomId===room.id&&e.cabinet) {
       const v=e.holder.getWorldPosition(new T.Vector3())
       add([v.x,v.z],e.item.name,()=>act(room,'cab:'+id))
@@ -410,7 +483,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
       if(chain.some(v=>!v.visible)) continue
       const fixture=h.object.userData.fixture
       if(fixture) return act(p.rooms.find(r=>r.id===fixture.room),fixture.kind)
-      const obj=chain.find(v=>v.userData.use||v.userData.rcItemId)
+      const obj=chain.find(v=>typeof v.userData.use==='function')||chain.find(v=>v.userData.rcItemId)
       if(obj?.userData.use) return obj.userData.use()
       if(obj?.userData.rcItemId&&itemHolders.get(obj.userData.rcItemId)?.cabinet) return act(room,'cab:'+obj.userData.rcItemId)
       if(h.object.isMesh&&!h.object.material.transparent) break
@@ -574,13 +647,15 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     rig.position.set(pos[0],base+eye(room),pos[1])
     rig.rotation.y=yaw
     if(!xr) {camera.position.set(0,0,0);camera.rotation.set(pitch,0,0)}
-    world.update(dt,now,room,show)
+    bank.update(dt,now)
+    world.update(dt,now,room,show,[...bank.records.values()].some(v=>v.type==='tv'&&v.state.power))
     const carClosed=!!trip?.inCar
     for(const v of rooms) v.root.visible=!carClosed
     world.enclose(carClosed)
     animateCabinets(now)
     const t=settings[room.id]
-    audio.air(t.ac)
+    const machines=[...bank.records.values()].filter(v=>v.room===room)
+    audio.air((t.ac&&!machines.some(v=>v.type==='ac')&&show)||machines.some(v=>v.state.power&&v.config.sound!=='silent'&&['ac','fan','purifier','washer','dryer','dishwasher','water','coffee','shower','faucet'].includes(v.type)))
     const daylight=night?0:(t.curtain?1:.16)*(t.sheer?1:.68)*(t.window?1:.92)
     const col=kelvinToColor(t.k)
     sky.intensity=.24+1.47*daylight
@@ -620,11 +695,12 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     renderer.shadowMap.autoUpdate=initialShadows;renderer.shadowMap.needsUpdate=true
     if(xr) xr.end().catch(()=>{})
     renderer.xr.enabled=false
-    audio.close();world.dispose();rig.removeFromParent()
+    audio.close();bank.dispose();world.dispose();rig.removeFromParent()
     parent.append(canvas);modal.close();modal.remove()
     finish()
   }
   change(room);faceRoom();resize()
   renderer.setAnimationLoop(frame)
+  if(p.experience?.autoTour) actions.auto()
   return close
 }

@@ -1,3 +1,4 @@
+import { interactionTools } from './interaction.mjs'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -628,6 +629,8 @@ export function createTools(store) {
         if (!preset) requireAll(args, ['name', 'size'], '未使用 preset 时')
         p.items ??= []
         const item = itemArgs({ id: idFor(p.items, args.id, 'item'), name: preset?.name, room: room.id, position: [round(b.width / 2), 0, round(b.depth / 2)], rotation: [0, 0, 0], scale: [1, 1, 1], size: preset && [...preset.size], source: 'procedural' }, args)
+        if(preset?.key.startsWith('device_')) item.interaction={type:preset.key.slice(7)}
+        if(preset?.key==='device_ac'&& !args.position) item.position[1]=Math.max(0,room.height-item.size[1]-.12)
         p.items.push(item)
         return { item: describeItem(item), ...(room.customFurnished || room.kind === 'empty' ? {} : { hint: '该房间仍显示默认软装，如需逐件控制请执行 unpack_defaults。' }) }
       }) },
@@ -637,6 +640,7 @@ export function createTools(store) {
           requireAll(args, ['position'], '换房间时')
           item.room = findRoom(p, args.toRoom).id
         }
+        if(item.interaction?.bindings&&((args.asset&&args.asset!==item.asset)||args.clear?.includes('asset'))) delete item.interaction.bindings
         itemArgs(item, args)
         return { item: describeItem(item), ...(item.shop && item.shop.signature !== signature(item) ? { hint: '柜体尺寸已变，孔位与封边记录失效，请 clear_shop 后重配。' } : {}) }
       }) },
@@ -959,6 +963,7 @@ export function createTools(store) {
     }
   })
 
+  interactionTools(store,{define,edit,common,readOnlyHint,itemOf})
   return tools
 }
 

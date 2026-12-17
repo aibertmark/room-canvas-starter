@@ -1,3 +1,4 @@
+import { deviceInfo } from '../src/interactions.js'
 import { furnishings, estimate, resolveWalls, sharedEdges } from '../src/design.js'
 import { formatLevel, openingSill, partitionLength, roomArea, roomBounds, roomContour, roomElevation, roomLevel, roomWalls } from '../src/geometry.js'
 import { housingReport } from '../src/review.js'
@@ -88,7 +89,7 @@ export function summarize({ design, project, scheme, source, revision }, { level
 }
 
 export function describeItem(item) {
-  return { id: item.id, name: item.name, position: item.position, rotationDeg: degrees(item.rotation?.[1]), size: item.size, scale: item.scale || [1, 1, 1],
+  return { interaction:deviceInfo(item), id: item.id, name: item.name, position: item.position, rotationDeg: degrees(item.rotation?.[1]), size: item.size, scale: item.scale || [1, 1, 1],
     ...(item.preview ? { default: true } : {}), ...Object.fromEntries(['asset', 'cabinet', 'unitPrice', 'spec'].filter(k => item[k] !== undefined).map(k => [k, item[k]])),
     ...(item.shop ? { shop: { holes: item.shop.holes.length, source: item.shop.source } } : {}) }
 }
@@ -102,7 +103,7 @@ export function describeRoom(project, key) {
   const own = list => list.filter(i => i.room === room.id).map(i => i.text)
   const b = roomBounds(room)
   return {
-    id: room.id, name: room.name, kind: room.kind, level: roomLevel(room), elevation: roomElevation(room), height: room.height,
+    experience:room.experience, id: room.id, name: room.name, kind: room.kind, level: roomLevel(room), elevation: roomElevation(room), height: room.height,
     area: round(roomArea(room), 3), shape: raw.contour ? 'contour' : 'rect', bounds: { x: b.x, z: b.z, width: round(b.width), depth: round(b.depth) }, contour: roomContour(room),
     locked: Boolean(room.geometryLocked), measurementSource: room.measurementSource || null,
     walls: roomWalls(room).map(w => ({
