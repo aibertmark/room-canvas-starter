@@ -1,3 +1,5 @@
+import {interactionPanel,writeExperience} from './interaction-panel.js'
+import {catalog,identify} from './interactions.js'
 import {styleThemes,styleMaterials} from './visual.js'
 import {batchDialog,geometryDialog,repairDialog,servicesDialog} from './studio-panel.js'
 import {auditProject} from './studio.js'
@@ -514,6 +516,9 @@ function start({ project: initial, source, readOnly, revision }) {
       const res = await fetch('/api/project')
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || '读取外部更新失败。')
+      const tour=document.querySelector('dialog.rc-tour[open]')
+      const resume=tour?.querySelector('.rt-top select')?.value
+      const controlsOpen=tour&&!tour.querySelector('.rt-controls').hidden
       const undo = captureSnapshot(), previous = historyStack.undo
       const inside = mode !== 'plan' && room
       const cam = inside && scene?.captureCamera()
@@ -525,6 +530,10 @@ function start({ project: initial, source, readOnly, revision }) {
       document.body.dataset.source = data.source
       rebuildSceneNow()
       if (cam && room === inside) scene?.jumpToCamera(cam)
+      if(resume&&getRoom(resume)) {
+        scene?.startExperience(resume,scheme,readOnly?null:commitExperience)
+        if(controlsOpen) document.querySelector('dialog.rc-tour [data-do=controls]')?.click()
+      }
       notify('已同步外部更新，可用撤销查看更新前的版本。')
     } catch (err) {
       notify(err.message || '读取外部更新失败。', true)
@@ -1979,6 +1988,8 @@ function start({ project: initial, source, readOnly, revision }) {
         source: assetFile ? 'local' : 'procedural'
       }
       if (assetFile) item.asset = assetFile
+      if(preset.key?.startsWith('device_')) item.interaction={type:preset.key.slice(7)}
+      if(preset.key==='device_ac') item.position[1]=Math.max(0,targetRoom.height-item.size[1]-.12)
       project.items.push(item)
       if (room !== targetRoom.id) room = targetRoom.id
       notify(`已在「${targetRoom.name}」添加「${item.name}」，可拖动滑块调位置/旋转并保存。`)
@@ -1998,10 +2009,12 @@ function start({ project: initial, source, readOnly, revision }) {
     },'muted full'))
     panel.append(el('h3', '一键添加意式轻奢家具'))
     const pGrid = el('div', '', 'preset-grid')
-    for (const p of furniturePresets) {
-      pGrid.append(button('+ ' + p.name, () => addItemToRoom(p)))
+    const appliances=el('div','','preset-grid')
+    for(const p of furniturePresets) {
+      const grid=p.key.startsWith('device_')?appliances:pGrid
+      grid.append(button('+ '+p.name,()=>addItemToRoom(p)))
     }
-    panel.append(pGrid)
+    panel.append(pGrid,el('h3','交互家电与卫浴'),appliances)
 
     const glbInput = el('input')
     glbInput.type = 'file'
@@ -2199,6 +2212,7 @@ function start({ project: initial, source, readOnly, revision }) {
       mkSlider('整体等比缩放', scl, 0.3, 2.5, 0.05, '×', v => { item.scale = [v, v, v]; updateDimNote() })
       mkSlider('水平朝向旋转', rotDeg, 0, 360, 5, '°', v => { item.rotation = [0, Number(((v * Math.PI) / 180).toFixed(4)), 0] })
       card.append(head, dimNote, nums, wdhRow, sliders)
+      if(!item.cabinet) card.append(button('设备交互 · '+catalog[identify(item)].label,()=>interactionPanel(project,item,applyAndSave),'muted full'))
       panel.append(card)
     }
 
@@ -3330,13 +3344,32 @@ function start({ project: initial, source, readOnly, revision }) {
   $('#walk-floor-down').onclick = e => { scene?.stepFloor(-1); e.currentTarget.blur() }
   $('#walk-room-prev').onclick = e => { scene?.stepRoom(-1); e.currentTarget.blur() }
   $('#walk-room-next').onclick = e => { scene?.stepRoom(1); e.currentTarget.blur() }
+  async function commitExperience(snapshot) {
+    if(readOnly||saving) return false
+    const next=structuredClone(project)
+    try {writeExperience(next,snapshot)} catch(error) {notify(error.message,true);return false}
+    next.rooms.forEach(r=>{r.finishes=plans[scheme][r.id]||r.finishes})
+    const ok=await persistProject(next)
+    if(ok) {
+      historyStack.undo.push(historyStack.lastJson)
+      if(historyStack.undo.length>40) historyStack.undo.shift()
+      historyStack.redo.length=0
+      project=next
+      historyStack.lastJson=captureSnapshot()
+      syncHistoryUI()
+      document.querySelector('dialog.rc-tour')?.addEventListener('close',()=>{
+        if(project===next) rebuildSceneNow()
+      },{once:true})
+    }
+    return ok
+  }
   $('#experience').onclick=()=>{
     if(!project.rooms.length) return notify('请先绘制房间')
     const id=room||project.rooms.find(r=>roomLevel(r)===level)?.id||project.rooms[0].id
     switchMode('real')
     tool=''
     enter(id)
-    scene?.startExperience(id,scheme)
+    scene?.startExperience(id,scheme,readOnly?null:commitExperience)
   }
   $('#walk-enter-toggle').onclick = e => {
     e.currentTarget.blur()

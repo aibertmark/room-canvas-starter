@@ -124,3 +124,26 @@ private/
 - 房间 `services.air` 与 `services.drain` 的长度为毫米，坐标 x、z 相对房间包围框。vx、vz 是风口中心。排水管起、终管顶和地漏标高相对完成面，沉箱深度向下取正，slope 为百分数。每间支持一组设备和一段排水，检查竖向空间与落差，不推断完整管网或水力能力。
 - 房间 `stylePreset` 记录软装风格。项目 `lighting` 记录全局灯光选择。外部 GLB 保留自身造型。
 - 偏心轮孔可带 `bore`，含进刀边 edge（左、右、上、下）、横孔直径 d、深度 depth 和横孔轴距 A 面 z。进刀边以扣除封边的基材为准，单位毫米。模板值仅供填写演示，加工前须复核厂家图及刀具。
+
+### v2 设备与体验状态
+
+家具可带 `interaction`。省略 type 会按名称、模型文件名和规格识别。显式 type 优先，none 可停用。sound 可选 auto、silent、click、chime、motor、water。power 和 open 是布尔值，level 为 0 至 100 的整数。scenes 以回家、会客、观影、睡眠、离家为键，仅覆盖指定的电源、开合和强度。已有定制柜沿用柜体参数，使用单独的 cabinetState.open。
+
+```json
+{
+  "type": "fridge",
+  "sound": "click",
+  "power": true,
+  "open": false,
+  "level": 80,
+  "bindings": [
+    {"node": 0, "action": "rotate", "trigger": "open", "axis": "y", "amount": -95, "pivot": [0, 0, 0]},
+    {"node": 1, "action": "button", "trigger": "power", "axis": "y", "amount": 1}
+  ],
+  "scenes": {"离家": {"power": true, "open": false}}
+}
+```
+
+每件最多 24 个绑定。node 表示默认场景内原始 glTF 节点编号，-1 为整体。pivot 是局部坐标，默认原点。axis 取 x、y 或 z。rotate 的 amount 为角度，spin 为满强度时每秒角度，slide 为模型局部米数，light 为发光强度，color 为六位十六进制颜色。screen 使用电视电源，button 将点击映射到 trigger。省略 bindings 时尝试按零件名称推荐，空数组关闭推荐。替换资产后需重新检查节点。
+
+项目、房间和门可带 experience。项目使用 night、show、rotate、autoTour。房间使用 main、down、cove、k、curtain、sheer、window 和样件开关，门使用 open、sliding。stamp 由应用生成以区分新写入和本机旧缓存。视频、临时 URL、媒体权限和运行时对象均不写入项目。

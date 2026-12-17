@@ -180,7 +180,7 @@ export function cabinetDialog(project,change,download) {
       })
       apply.disabled=!!n.errors.length
       tools.append(apply)
-      if (original.cabinet) tools.append(action('移除柜体设置',()=>{if (original.shop && !confirm('同时移除该家具的孔位和封边记录？')) return; change(()=>{delete original.shop;delete original.cabinet}); load()}))
+      if (original.cabinet) tools.append(action('移除柜体设置',()=>{if (original.shop && !confirm('同时移除该家具的孔位和封边记录？')) return; change(()=>{delete original.shop;delete original.cabinet;delete original.cabinetState}); load()}))
       view.append(tools,node('p',original.cabinet?'已应用。':'试算中，修改后请点应用。'))
       view.append(node('strong','开启 '+slider.value+'% · '+(check.issues.join(' / ') || '当前范围未发现碰撞')))
       const area=roomContour(room), box=footprint(room,item)

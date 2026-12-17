@@ -1,3 +1,4 @@
+import {identify} from './interactions.js'
 import * as T from 'three'
 import {roomBounds,roomLevel,roomElevation,roomWalls,openingSill} from './geometry.js'
 import {along,doorSegment,distance,clamp} from './walk.js'
@@ -125,8 +126,9 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       animate(()=>t.main||t.down||t.cove,f=>rocker.rotation.x=(f-.5)*.34)
     }
     const items=p.items.filter(it=>it.room===r.id)
-    const tv=items.find(i=>/电视|tv/i.test(i.name))
-    const screen=tv?group(root,[b.x+tv.position[0],b.z+tv.position[2]],e+tv.position[1],tv.rotation?.[1]||0):anchor(1.32,1.42)
+    const placed=type=>items.some(i=>!i.preview&&identify(i)===type)
+    const tv=items.find(i=>i.preview&&identify(i)==='tv')
+    const screen=placed('tv')?null:tv?group(root,[b.x+tv.position[0],b.z+tv.position[2]],e+tv.position[1],tv.rotation?.[1]||0):anchor(1.32,1.42)
     if(screen) {
       const [w,h,d]=tv?.size||[2,0,.04]
       if(tv?.scale) screen.scale.set(...tv.scale)
@@ -140,21 +142,8 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       motions.push(()=>{panel.material=t.tv?on:off;on.map=video.readyState>=2?film:texture})
       screen.userData.cleanup=()=>{off.dispose();on.dispose()}
     }
-    // Use the placed item's transform, temporarily substituting articulated geometry.
-    function appliance(pattern,dims,offset=0) {
-      const matches=items.filter(i=>!i.cabinet&&i.size&&pattern.test(i.name)&&itemHolders.has(i.id))
-      return matches.map(i=>{
-        const holder=itemHolders.get(i.id).holder
-        hidden.push(holder)
-        holder.visible=false
-        const g=group(root,[b.x+i.position[0],b.z+i.position[2]],e+i.position[1],i.rotation?.[1]||0)
-        g.scale.fromArray(i.size.map((v,j)=>v*(i.scale?.[j]||1)/dims[j]))
-        g.position.y+=offset*g.scale.y
-        return g
-      })
-    }
-    const units=appliance(/空调|air conditioner/i,[.88,.27,.2],.135)
-    if(!units.length) {
+    const units=[]
+    if(!placed('ac')) {
       const ac=anchor(.88,Math.min(r.height-.22,2.28))
       if(ac) {samples.push(ac);units.push(ac)}
     }
@@ -169,8 +158,9 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       // 整面水吧酒柜保留原造型，不替换为小型迷你吧
       if(key==='bar'&&items.some(i=>i._model&&/水吧|酒柜|吧台/.test(i.name))) continue
       const bar=key==='bar',w=bar?.66:.58,h=bar?.93:1.65,d=.43
-      const units=appliance(bar?/迷你吧|水吧|mini.?bar/i:/冰箱|fridge|refrigerator/i,[w,h,d])
-      if(!units.length) {
+      if(placed(key)) continue
+      const units=[]
+      {
         const g=anchor(w,0,d)
         if(!g) continue
         samples.push(g);units.push(g)
@@ -241,10 +231,10 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
   }
   const enclose=on=>{interior.visible=on}
   enclose(false)
-  function update(dt,now,room,show) {
+  function update(dt,now,room,show,screenOn) {
     for(const m of samples) m.visible=show
     for(const apply of motions) apply(dt)
-    if(settings[room.id].tv&&video.readyState<2) {
+    if(screenOn||(settings[room.id].tv&&video.readyState<2)) {
       const g=ctx.createLinearGradient(0,0,0,360)
       g.addColorStop(0,'#224866');g.addColorStop(1,'#ffc994')
       ctx.fillStyle=g;ctx.fillRect(0,0,640,360)
@@ -273,5 +263,5 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
     root.traverse(o=>{o.userData.cleanup?.();o.geometry?.dispose();o.material?.dispose()})
     texture.dispose();film.dispose()
   }
-  return {root,car,targets,update,play,video,dispose,enclose}
+  return {root,car,targets,update,play,video,dispose,enclose,texture}
 }

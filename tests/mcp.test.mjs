@@ -16,7 +16,7 @@ import { createViewer, savePrivateProject } from '../server.mjs'
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const toolNames = ['rc_get_summary', 'rc_get_room_detail', 'rc_edit_room', 'rc_edit_opening', 'rc_edit_wall', 'rc_batch_geometry',
   'rc_set_style_and_lighting', 'rc_edit_furniture', 'rc_plan_mep', 'rc_run_audit', 'rc_check_circulation', 'rc_export_cad',
-  'rc_blender_and_render', 'rc_manage_snapshots']
+  'rc_blender_and_render', 'rc_manage_snapshots','rc_get_interactions','rc_configure_device','rc_control_devices','rc_set_experience']
 
 // Every test works on a copy of the fictional samples in a temporary directory.
 async function workspace(t, sample = 'tour.json') {
@@ -59,7 +59,7 @@ const file = root => join(root, 'private', 'project.json')
 const disk = async root => JSON.parse(await readFile(file(root), 'utf8'))
 const roomOf = (p, id) => p.rooms.find(r => r.id === id)
 
-test('stdio 进程完成握手，列出 14 个工具与只读资源，输出不混入日志', async t => {
+test('stdio 进程完成握手，列出 18 个工具与只读资源，输出不混入日志', async t => {
   const root = await workspace(t)
   const transport = new StdioClientTransport({ command: process.execPath, args: [join(repo, 'mcp', 'server.mjs'), '--tour', '--root', root], stderr: 'ignore' })
   const client = new Client({ name: 'stdio-test', version: '1.0.0' })
@@ -524,4 +524,52 @@ test('MCP 写入经 SSE 通知查看器，过期页面的保存返回 409 且不
   await once(sample, 'listening')
   t.after(() => { sample.closeAllConnections(); sample.close() })
   assert.equal((await fetch('http://127.0.0.1:' + sample.address().port + '/api/events')).status, 204)
+})
+
+test('交互设备 MCP 逐件操作、场景例外、批次原子性及 A/B 隔离',async t=>{
+  const root=await workspace(t)
+  const {client,call,fails}=await connect(t,{root})
+  for(const id of ['tv1','tv2','oven1']) await call('rc_edit_furniture',{action:'add',room:'sleep',id,preset:id==='oven1'?'device_oven':'device_tv'})
+  const before=await readFile(file(root),'utf8')
+  await call('rc_control_devices',{commands:[{item:'tv1',power:true}],dryRun:true})
+  await fails('rc_control_devices',{commands:[{item:'tv1',power:true},{item:'oven1',power:true,open:true}]},/关门/)
+  await fails('rc_control_devices',{commands:[{item:'tv1',power:true},{item:'tv1',power:false}]},/重复/)
+  assert.equal(await readFile(file(root),'utf8'),before)
+  await call('rc_configure_device',{action:'configure',item:'tv2',scenes:[{scene:'观影',power:false}],sound:'silent'})
+  await call('rc_set_experience',{action:'scene',scene:'观影'})
+  const info=async(item,scheme='A')=>call('rc_get_interactions',{item,scheme})
+  assert.equal((await info('tv1')).state.power,true)
+  assert.equal((await info('tv2')).state.power,false)
+  await call('rc_control_devices',{scheme:'B',commands:[{item:'tv1',power:false},{item:'oven1',level:30},{item:'cabinet01',open:true}]})
+  assert.equal((await info('tv1')).state.power,true)
+  assert.equal((await info('tv1','B')).state.power,false)
+  assert.equal((await info('cabinet01','B')).cabinetState.open,true)
+  await call('rc_set_experience',{action:'room',room:'lounge',k:2700,window:true,curtain:false})
+  await call('rc_set_experience',{action:'door',room:'lounge',opening:'entry',open:true,sliding:true})
+  await call('rc_set_experience',{action:'options',night:true,show:false,autoTour:true})
+  const data=JSON.parse((await client.readResource({uri:'roomcanvas://interactions'})).contents[0].text)
+  assert.equal(data.experience.autoTour,true)
+  assert.equal(data.rooms[0].environment.k,2700)
+  assert.equal(data.rooms[0].doors[0].sliding,true)
+  assert.ok(data.templates.length>=16)
+  await call('rc_configure_device',{action:'reset',item:'tv2'})
+  assert.equal((await info('tv2')).matched,'auto')
+})
+
+test('交互 MCP 检查模型节点与只读边界',async t=>{
+  const root=await workspace(t)
+  await mkdir(join(root,'private/assets'))
+  await writeFile(join(root,'private/assets/unit.gltf'),JSON.stringify({asset:{version:'2.0'},nodes:[{name:'lid'},{name:'button'}],scenes:[{nodes:[0,1]}]}))
+  const {call,fails}=await connect(t,{root})
+  await call('rc_edit_furniture',{action:'add',room:'sleep',preset:'device_fridge',asset:'unit.gltf',id:'unit'})
+  const info=await call('rc_get_interactions',{item:'unit'})
+  assert.equal(info.nodeCount,2)
+  const result=await call('rc_configure_device',{action:'auto_bind',item:'unit'})
+  assert.equal(result.device.config.bindings.length,2)
+  await fails('rc_configure_device',{action:'configure',item:'unit',bindings:[{node:99,action:'slide',trigger:'open',axis:'x',amount:.46}]},/节点/)
+  await fails('rc_configure_device',{action:'configure',item:'unit',bindings:[{node:0,action:'slide',trigger:'open',axis:'x',amount:12}]},/距离/)
+  const ro=await connect(t,{root,example:'tour'})
+  const trial=await ro.call('rc_control_devices',{commands:[{item:'cabinet01',open:true}]})
+  assert.equal(trial.saved,false)
+  assert.equal(trial.readOnly,true)
 })

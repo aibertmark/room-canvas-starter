@@ -1,3 +1,4 @@
+import {actions,checkConfig,deviceTypes,moods,roomKeys,sounds,stateKeys} from './interactions.js'
 import { linkKeys,linkFields,activities,stairFields,fireFields,machiningFields } from './detail.js'
 import { checks } from './review.js'
 import { routeInside, resolveWalls } from './design.js'
@@ -111,6 +112,47 @@ function contains(room, contour, [x, y, z]) {
   return y >= elev - EPS && y <= elev + room.height + EPS && pointInPolygon(x, z, contour, EPS)
 }
 
+function experience(v,path,allowed) {
+  if(v===undefined) return
+  fields(v,path,[],[...allowed,'stamp'])
+  for(const [k,n] of Object.entries(v)) {
+    if(k==='stamp') text(n,path+'.stamp',80)
+    else if(k==='k') integer(n,path+'.k',2000,6500)
+    else if(['level','main','cove','down'].includes(k)) integer(n,path+'.'+k,0,100)
+    else if(typeof n!=='boolean') fail(path+'.'+k,'须为布尔值')
+  }
+}
+function interaction(item,path) {
+  const c=item.interaction
+  if(c===undefined) return
+  fields(c,path,[],['type','sound','bindings','scenes','stamp',...stateKeys])
+  if(c.type!==undefined) choice(c.type,path+'.type',deviceTypes)
+  if(c.sound!==undefined) choice(c.sound,path+'.sound',sounds)
+  const {type,sound,bindings,scenes,...state}=c
+  experience(state,path,stateKeys)
+  if(scenes!==undefined) {
+    fields(scenes,path+'.scenes',[],moods)
+    for(const [name,patch] of Object.entries(scenes)) {
+      fields(patch,path+'.scenes.'+name,[],stateKeys)
+      experience(patch,path+'.scenes.'+name,stateKeys)
+    }
+  }
+  if(bindings!==undefined) {
+    list(bindings,path+'.bindings',0,24)
+    for(const b of bindings) {
+      fields(b,path,['node','action','trigger','axis','amount'],['pivot','color'])
+      integer(b.node,path+'.node',-1,49999)
+      choice(b.action,path+'.action',actions)
+      choice(b.axis,path+'.axis',['x','y','z'])
+      choice(b.trigger,path+'.trigger',['power','open'])
+      range(b.amount,path+'.amount',-1440,1440,'')
+      if(b.pivot!==undefined) vec(b.pivot,path+'.pivot',3,-100,100)
+      if(b.color!==undefined&&(typeof b.color!=='string'||!/^#[0-9a-f]{6}$/i.test(b.color))) fail(path+'.color','须为六位十六进制色值')
+    }
+  }
+  checkConfig(item)
+}
+
 function validateOpenings(openings, room, walls, at) {
   list(openings, at, 0, 64)
   const seen = new Set()
@@ -118,7 +160,8 @@ function validateOpenings(openings, room, walls, at) {
   for (let i = 0; i < openings.length; i++) {
     const o = openings[i]
     const path = at + '[' + i + ']'
-    fields(o, path, ['id', 'kind', 'wall', 'offset', 'width', 'height'], ['sill', 'swing', 'glass'])
+    fields(o, path, ['id', 'kind', 'wall', 'offset', 'width', 'height'], ['sill', 'swing','glass','experience'])
+    experience(o.experience,path+'.experience',['open','sliding'])
     identifier(o.id, path + '.id')
     if (seen.has(o.id)) fail(path + '.id', '同一房间内开口 ID 重复')
     seen.add(o.id)
@@ -155,7 +198,8 @@ function validateCustomWallOpenings(openings, wallLen, wallHeight, at) {
   for (let i = 0; i < openings.length; i++) {
     const o = openings[i]
     const path = at + '[' + i + ']'
-    fields(o, path, ['id', 'kind', 'offset', 'width', 'height'], ['sill', 'swing', 'glass'])
+    fields(o, path, ['id', 'kind', 'offset', 'width', 'height'], ['sill', 'swing','glass','experience'])
+    experience(o.experience,path+'.experience',['open','sliding'])
     identifier(o.id, path + '.id')
     if (seen.has(o.id)) fail(path + '.id', '同一隔墙内开口 ID 重复')
     seen.add(o.id)
@@ -203,7 +247,8 @@ export function validateProject(value,{repair=false}={}) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['lighting','kelvin','links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['experience','lighting','kelvin','links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+  experience(value.experience,'experience',['night','show','autoTour','rotate'])
   if (value.lighting!==undefined) choice(value.lighting,'lighting',['day','night','warm2700','cool4000'])
   if (value.kelvin!==undefined) integer(value.kelvin,'kelvin',2000,6500)
   if (value.review !== undefined) {
@@ -248,7 +293,7 @@ export function validateProject(value,{repair=false}={}) {
     ? ['height', 'kind', 'finishes']
     : ['x', 'z', 'width', 'depth', 'height', 'kind', 'finishes']
   const roomOptional = v2
-    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource', 'housing','voids','services','stylePreset','ceiling']
+    ? ['x', 'z', 'width', 'depth', 'contour', 'openings', 'drawing', 'level', 'elevation', 'customFurnished', 'wallFinishes', 'openWalls', 'geometryLocked', 'measurementSource', 'housing','voids','services','stylePreset','ceiling','experience']
     : ['drawing']
 
   const rooms = group(value.rooms, 'rooms', 1, 128, roomRequired, roomOptional, (room, at, previous) => {
@@ -258,6 +303,7 @@ export function validateProject(value,{repair=false}={}) {
       if(room.ceiling.width!==undefined) range(room.ceiling.width,at+'.ceiling.width',.15,1.5)
       if(room.ceiling.drop!==undefined) range(room.ceiling.drop,at+'.ceiling.drop',.12,.8)
     }
+    experience(room.experience,at+'.experience',roomKeys)
     if(room.stylePreset!==undefined) choice(room.stylePreset,at+'.stylePreset',['theme_italian','theme_minimal','theme_wabi','theme_french'])
     if (room.geometryLocked !== undefined && typeof room.geometryLocked !== 'boolean') fail(at+'.geometryLocked', '须为布尔值')
     if (room.housing !== undefined) {
@@ -429,7 +475,9 @@ export function validateProject(value,{repair=false}={}) {
 
   if (v2 && Object.hasOwn(value, 'items')) {
     group(value.items, 'items', 0, 512, ['room', 'position'],
-      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId', 'shop', 'cabinet', 'unitPrice', 'spec'], (item, at) => {
+      ['asset', 'rotation', 'scale', 'size', 'source', 'sourceId', 'shop', 'cabinet', 'unitPrice', 'spec','interaction','cabinetState'], (item, at) => {
+        interaction(item,at+'.interaction')
+        experience(item.cabinetState,at+'.cabinetState',['open'])
         if (item.unitPrice !== undefined) range(item.unitPrice, at + '.unitPrice', 0, 1e9)
         if (item.shop!==undefined) {
           if (!item.cabinet) fail(at,'加工记录必须关联柜体')
