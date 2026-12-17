@@ -229,6 +229,17 @@ const models = [
     b.box('glass', w * .22, h * .72 - .46, .01, 0, .46, -d / 2 + .28, .001)
     b.box('metal', w * .7, .02, .03, 0, h - .1, -d / 2 + .15, .002)
   }],
+  // 台面花艺：洞石花瓶插白色花枝与绿叶，放在柜面或桌面上。
+  [/花艺|花瓶/, (b, w, h, d) => {
+    const r = Math.min(w, d) / 2, vase = h * .38
+    b.cyl('travertine', r * .55, vase * .75)
+    b.cyl('travertine', r * .42, vase * .25, 0, vase * .75)
+    for (const [x, z, k] of [[0, 0, 1], [-.35, .2, .82], [.35, -.15, .88], [.15, .35, .74], [-.2, -.3, .78]]) {
+      b.cyl('foliage', .006, (h - vase) * k, x * r, vase, z * r)
+      b.ball('linen', r * .5, r * .42, r * .5, x * r * 1.4, vase + (h - vase) * k - r * .1, z * r * 1.4)
+    }
+    for (const [x, z] of [[-.5, .1], [.5, .2], [0, -.5]]) b.ball('foliage', r * .55, r * .3, r * .45, x * r, vase + (h - vase) * .35, z * r)
+  }],
   // 后院户外餐区：洞石圆桌与鸡爪槭。
   [/圆石桌|户外圆桌/, (b, w, h, d) => {
     b.cyl('travertine', Math.min(w, d) * .2, h - .06)
