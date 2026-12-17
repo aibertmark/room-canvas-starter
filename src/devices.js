@@ -72,6 +72,9 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       if(next!==f) {f=next;apply(f*f*(3-2*f))}
     })
   }
+  // 场景里的静态门扇由下面可开合的门扇代替，退出时恢复。
+  const walkable=new Set(nav.doors.map(v=>v.o.id))
+  scene.traverse(m=>{if(m.isMesh&&walkable.has(m.userData.doorId)&&m.visible) {hidden.push(m);m.visible=false}})
   for(const v of nav.doors) {
     v.sliding=doors[v.id+'slide']??(v.o.swing==='none'||v.o.width>=1.55)
     const y=roomElevation(v.r),g=group(root,v.left,y)

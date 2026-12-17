@@ -2,8 +2,8 @@ import {identify} from './interactions.js'
 // 程序化家具家电模型。只描述基本体，不依赖渲染库，浏览器三维视图与 Blender 共用。
 // 局部坐标：原点在占地中心的地面，+X 向右，+Y 向上，+Z 为正面。尺寸为米。
 
-/** 地毯与错层踏步可以走上去，不参与碰撞与通行判断。 */
-export const isFlat = item => /错层踏步/.test(item.name || '') || (/地毯|\brug\b/i.test(item.name || '') && (item.size?.[1] ?? 1) <= .06)
+/** 地毯、草坪、汀步铺装与错层踏步可以走上去，不参与碰撞与通行判断。 */
+export const isFlat = item => /错层踏步/.test(item.name || '') || (/地毯|\brug\b|草坪|汀步|铺装/i.test(item.name || '') && (item.size?.[1] ?? 1) <= .06)
 
 function builder() {
   const parts = []
@@ -183,11 +183,51 @@ const models = [
       b.box('wood', w, .045, run + .03, 0, y - .045, z + run / 2 - .015, .004)
       b.box('glow', w - .16, .012, .008, 0, y - .058, z - .004, .001)
     }
+    // 两侧侧装玻璃栏板，顶部古铜扶手，均沿踏步坡度分段逼近斜线。
     for (const s of [-1, 1]) for (const i of times(n - 1, v => v)) {
-      const y = rise * (i + 1), z = -d / 2 + run * (i + .5)
-      if (i % 2 === 0) b.box('metal', .02, .86, .02, s * (w / 2 - .04), y, z, .003)
-      for (const k of times(8, v => v)) b.box('wood', .055, .05, run / 8 + .012, s * (w / 2 - .04), y - rise / 2 + rise * (k + .5) / 8 + .86, z - run / 2 + run * (k + .5) / 8, .004)
+      const y = rise * (i + 1), z = -d / 2 + run * (i + .5), x = s * (w / 2 + .015)
+      for (const k of times(8, v => v)) {
+        const line = y - rise / 2 + rise * (k + .5) / 8, zz = z - run / 2 + run * (k + .5) / 8
+        b.box('glass', .012, .98, run / 8 + .002, x, line - .12, zz, .001)
+        b.box('metal', .05, .045, run / 8 + .012, x, line + .86, zz, .004)
+      }
     }
+  }],
+  // 意式庭院：草坪、石材汀步、修剪绿篱、盆栽橄榄树、花池与壁泉。
+  [/草坪/, (b, w, h, d) => { b.box('moss', w, h, d, 0, 0, 0, .004) }],
+  [/汀步|铺装/, (b, w, h, d) => {
+    b.box('gravel', w, h * .5, d, 0, 0, 0, .002)
+    const nx = Math.max(1, Math.round(w / .62)), nz = Math.max(1, Math.round(d / .62))
+    for (const x of bays(nx, w)) for (const z of bays(nz, d)) b.box('travertine', w / nx - .03, h * .5, d / nz - .03, x, h * .5, z, .004)
+  }],
+  [/绿篱/, (b, w, h, d) => {
+    b.box('foliage', w, h * .92, d, 0, 0, 0, Math.min(.08, d / 3))
+    b.box('foliage', w - .06, h * .08, d - .06, 0, h * .92, 0, .02)
+  }],
+  [/橄榄树|景观树/, (b, w, h, d) => {
+    const pot = Math.min(w, d) * .34
+    b.cyl('travertine', pot, .62)
+    b.cyl('moss', pot * .9, .02, 0, .62)
+    for (const i of times(6, v => v)) b.cyl('wood', .06 - i * .005, h * .09, Math.sin(i * .7) * .05, .62 + i * h * .085, Math.cos(i * .5) * .03)
+    for (const [x, y, z, r] of [[0, .78, 0, .5], [-.22, .66, .12, .34], [.24, .7, -.1, .36], [.08, .9, .16, .3], [-.12, .9, -.18, .28]]) b.ball('foliage', w * r * 1.6, h * .2, d * r * 1.6, w * x, h * y, d * z)
+  }],
+  [/花池|花坛/, (b, w, h, d) => {
+    b.box('travertine', w, h, d, 0, 0, 0, .01)
+    b.box('moss', w - .08, .03, d - .08, 0, h, 0, .004)
+    const n = Math.max(3, Math.round(w / .22))
+    for (const i of times(n, v => v)) {
+      const x = -w / 2 + (i + .5) * w / n, z = (i % 2 ? .18 : -.16) * d
+      b.ball('foliage', .2, .22, .2, x, h + .02, z)
+      b.ball(i % 3 ? 'accent' : 'linen', .09, .09, .09, x + .03, h + .2, z)
+    }
+  }],
+  [/壁泉|水景/, (b, w, h, d) => {
+    b.box('travertine', w, h, .14, 0, 0, -d / 2 + .07, .004)
+    b.box('stone', w * .86, .46, d - .14, 0, 0, .07, .01)
+    b.box('glass', w * .8, .012, d - .2, 0, .44, .07, .002)
+    b.cyl('metal', .03, .16, 0, h * .72, -d / 2 + .2, 'z')
+    b.box('glass', w * .22, h * .72 - .46, .01, 0, .46, -d / 2 + .28, .001)
+    b.box('metal', w * .7, .02, .03, 0, h - .1, -d / 2 + .15, .002)
   }],
   [/庭院造景|采光井造景/, (b, w, h, d) => {
     b.box('gravel', w, .06, d, 0, 0, 0, .01)

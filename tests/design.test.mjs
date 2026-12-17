@@ -174,3 +174,15 @@ test('进阶样板在异形厨房推导共墙门，保留窗台和楼层', async
   assert.equal(kitchen.openings.find(o => o.kind === 'door').wall, 5)
   assert.equal(study.level, 2)
 })
+
+test('高于门洞顶的吊顶风口、吊柜不计入门扇与门前预留区',()=>{
+  const p=fixture()
+  const room=p.rooms[0]
+  room.customFurnished=true
+  room.openings=[{id:'entry',kind:'door',offset:1,width:1,height:2.1,wall:0,swing:'in'}]
+  const vent={id:'vent',room:room.id,name:'中央空调线性出风口',position:[1.5,2.4,.3],size:[1,.05,.14]}
+  p.items=[vent]
+  assert.equal(inspectDesign(p).length,0)
+  vent.position[1]=2.0
+  assert.ok(inspectDesign(p).some(v=>/门扇|门前/.test(v.text)),'低于门顶仍须报警')
+})

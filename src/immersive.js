@@ -156,9 +156,9 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     room=r;pick.value=r.id;base=roomElevation(r)
     controls()
   }
-  function go(r,at) {
+  function go(r,at,quiet=false) {
     const to=spawn(r,at||entrance(r))
-    if(!to) {message('目标房间没有安全落脚点');pick.value=room.id;return false}
+    if(!to) {if(!quiet) message('目标房间没有安全落脚点');pick.value=room.id;return false}
     pos=to;change(r);faceRoom()
     $('.rt-fade').animate([{opacity:1},{opacity:0}],{duration:430})
     return true
@@ -184,7 +184,8 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
       const next=tour.rooms.shift()
       if(!next) {stopTour();message('导览结束');return}
       const path=roomLevel(next)===level()?routeTo(nav,pos,next):null
-      if(!path) {if(go(next)) narrate();return}
+      // 造景天井等无法进入的房间在导览中直接跳过。
+      if(!path) {if(go(next,null,true)) narrate();return}
       tour.path=path
     }
     const to=tour.path[0],d=distance(pos,to)
@@ -643,6 +644,8 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
       if(tour) guide(dt)
       const next=nav.inRoom(pos,level())
       if(next&&next!==room) change(next)
+      // 走在错层踏步上时脚下标高连续变化。
+      base=nav.floor(pos,level())??base
     }
     rig.position.set(pos[0],base+eye(room),pos[1])
     rig.rotation.y=yaw

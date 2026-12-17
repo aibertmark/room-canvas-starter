@@ -601,6 +601,25 @@ def build_mesh_parts(named_parts, wood, palette, collection):
             link_obj(bpy.data.objects.new(mesh.name, mesh), collection)
 
 
+def door_leaves(o, u0, u1, y0, y1):
+    """关闭状态的门扇，规则与浏览器 scene.js 的 doorLeaves 一致。
+    返回 (材质键, u0, u1, y0, y1, 厚度, 相对墙中线偏移)。"""
+    if u1 - u0 < 0.2 or y1 - y0 < 0.5:
+        return []
+    if o.get("swing") == "none" or float(o["width"]) >= 1.55:
+        mid, stile, out = (u0 + u1) * 0.5, 0.03, []
+        for a, b, off in ((u0, mid + 0.03, -0.016), (mid - 0.03, u1, 0.016)):
+            out += [("glass", a + stile, b - stile, y0 + stile, y1 - stile, 0.012, off),
+                    ("frame", a, a + stile, y0, y1, 0.03, off),
+                    ("frame", b - stile, b, y0, y1, 0.03, off),
+                    ("frame", a + stile, b - stile, y0, y0 + stile, 0.03, off),
+                    ("frame", a + stile, b - stile, y1 - stile, y1, 0.03, off)]
+        return out
+    at = u0 + 0.09 if o.get("swing") == "right" else u1 - 0.09
+    return [("walnut", u0, u1, y0 + 0.008, y1, 0.04, 0.0),
+            ("brass", at - 0.07, at + 0.07, 0.98, 1.015, 0.12, 0.0)]
+
+
 def build_room_geometry(room, mats, palette, col_arch, col_openings):
     contour = room_contour(room)
     bounds = room_bounds(room)
@@ -711,11 +730,10 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
                 put_segment(f"RC_DoorL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill, top, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_DoorR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill, top, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_DoorTop_{rid}_{o['id']}", palette["frame"], off + bar, end - bar, top - bar, top, frame_t, t * 0.5, col_openings)
-                if ow >= 1.8:
-                    # 宽幅极窄黑金框玻璃推拉门
-                    mid = (off + end) * 0.5
-                    put_segment(f"RC_SlideMid_{rid}_{o['id']}", palette["frame"], mid - bar * 0.6, mid + bar * 0.6, sill, top - bar, frame_t * 0.9, t * 0.5, col_openings)
-                    put_segment(f"RC_SlideGlass_{rid}_{o['id']}", palette["glass"], off + bar, end - bar, sill + 0.02, top - bar, 0.012, t * 0.5, col_openings)
+                # 门扇：木门扇加拉手，宽门或推拉门为两扇错位玻璃推拉门。共墙门只画记录一侧。
+                if not o.get("mirror"):
+                    for li, (key, a, b, y0, y1, th, shift) in enumerate(door_leaves(o, off + bar, end - bar, sill, top - bar)):
+                        put_segment(f"RC_DoorLeaf_{rid}_{o['id']}_{li}", palette[key], a, b, y0, y1, th, t * 0.5 + shift, col_openings)
                 opening_count += int(not o.get("mirror"))
             else:
                 opening_count += int(not o.get("mirror"))
@@ -1517,12 +1535,13 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
         eff_t = 0.025 if is_glass else wt
         wmat = palette["glass"] if is_glass else (mats.get(wmat_id) or palette["trim"])
 
-        def cw_box(tag, u0, u1, z0, z1, th, mat_use, target_col=col_lv):
+        def cw_box(tag, u0, u1, z0, z1, th, mat_use, target_col=col_lv, shift=0.0):
             sw, sh = u1 - u0, z1 - z0
             if sw <= 1e-4 or sh <= 1e-4:
                 return
             um = (u0 + u1) * 0.5
-            create_box(f"RC_CustomWall_{cw['id']}_{tag}", ax + ux * um, -(az + uz * um), welev + z0 + sh * 0.5, sw, th, sh, angle_z, mat_use, target_col)
+            px, pz = ax + ux * um - uz * shift, az + uz * um + ux * shift
+            create_box(f"RC_CustomWall_{cw['id']}_{tag}", px, -pz, welev + z0 + sh * 0.5, sw, th, sh, angle_z, mat_use, target_col)
 
         cw_ops = sorted(cw.get("openings", []), key=lambda x: float(x.get("offset", 0.0)))
         cursor = 0.0
@@ -1553,8 +1572,13 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
                 cw_box(f"df_l{oi}", s, s + bar, sill, top, ft, palette["frame"], col_openings)
                 cw_box(f"df_r{oi}", e - bar, e, sill, top, ft, palette["frame"], col_openings)
                 cw_box(f"df_t{oi}", s + bar, e - bar, top - bar, top, ft, palette["frame"], col_openings)
+                for li, (key, a, b, y0, y1, th, shift) in enumerate(door_leaves(op, s + bar, e - bar, sill, top - bar)):
+                    cw_box(f"leaf{oi}_{li}", a, b, y0, y1, th, palette[key], col_openings, shift)
             total_openings += 1
             cursor = e
+        # 1.3 m 以内的玻璃墙按护栏处理，顶部加古铜扶手，与浏览器一致。
+        if is_glass and wh <= 1.3:
+            cw_box("handrail", 0.0, length, wh, wh + 0.045, max(0.05, wt + 0.02), palette["brass"], col_openings)
         if cursor < length - 1e-4:
             cw_box("tail", cursor, length, 0.0, wh, eff_t, wmat)
             if not is_glass:

@@ -138,7 +138,7 @@ export function inspectDesign(project, clearance=.8) {
   const core=stairCore(project)
   const swings = model.rooms.flatMap(r => {
     const walls = roomWalls(r)
-    return r.openings.filter(o=>walls[o.wall]).map(o=>({ level:roomLevel(r), poly:doorSweep(walls[o.wall],o) }))
+    return r.openings.filter(o=>walls[o.wall]).map(o=>({ level:roomLevel(r), top:openingSill(o)+o.height, poly:doorSweep(walls[o.wall],o) }))
   }).filter(x=>x.poly.length)
   for (const room of model.rooms) {
     const warn = text => issues.push({ room:room.id,text })
@@ -154,7 +154,8 @@ export function inspectDesign(project, clearance=.8) {
     const {x0,z0,x1,z1}=core?.rect || {}
     for (const [i,it] of items.entries()) {
       if (steps && polygonsOverlap(boxes[i],[[x0,z0],[x1,z0],[x1,z1],[x0,z1]])) warn(it.name+' 与楼梯占地重叠')
-      if (swings.some(x=>x.level===roomLevel(room) && polygonsOverlap(boxes[i],x.poly))) warn(it.name+' 与门扇开启范围冲突')
+      // 吊顶风口、吊柜等高于门洞顶的物件不影响开门和通行。
+      if (swings.some(x=>x.level===roomLevel(room) && it.position[1]<x.top && polygonsOverlap(boxes[i],x.poly))) warn(it.name+' 与门扇开启范围冲突')
       if (!fits(room,it)) warn(it.name+' 超出房间边界')
       for (let j=0;j<i;j++) {
         const top = item => item.position[1]+(item.size?.[1]??.8)*(item.scale?.[1]??1)
@@ -163,7 +164,7 @@ export function inspectDesign(project, clearance=.8) {
       }
       for (const o of room.openings) {
         const w=walls[o.wall]
-        if (!w || o.kind==='window') continue
+        if (!w || o.kind==='window' || it.position[1]>=openingSill(o)+o.height) continue
         const at=(u,v)=>w.a.map((x,k)=>x+(o.offset+u)*w.dir[k]+w.inward[k]*v)
         const zone=[at(0,0),at(o.width,0),at(o.width,clearance),at(0,clearance)]
         if (polygonsOverlap(boxes[i],zone)) warn(it.name+' 侵入门前预留区')

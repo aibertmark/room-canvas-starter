@@ -209,6 +209,28 @@ function buildProceduralItem(item, palette, wood, style) {
   return grp
 }
 
+// 门扇：普通门为木门扇加双面拉手；推拉或 1.55 m 以上的宽门为两扇错位玻璃推拉门。
+// 返回墙段坐标 u、高度 y、厚度及相对墙中线的偏移，由调用方按各自墙体放置。
+function doorLeaves(palette, o, u0, u1, y0, y1) {
+  if (u1 - u0 < .2 || y1 - y0 < .5) return []
+  if (o.swing === 'none' || o.width >= 1.55) {
+    const mid = (u0 + u1) / 2, stile = .03
+    return [[u0, mid + .03, -.016], [mid - .03, u1, .016]].flatMap(([a, b, off]) => [
+      { mat: palette.glass, u0: a + stile, u1: b - stile, y0: y0 + stile, y1: y1 - stile, th: .012, off, glass: true },
+      { mat: palette.frame, u0: a, u1: a + stile, y0, y1, th: .03, off },
+      { mat: palette.frame, u0: b - stile, u1: b, y0, y1, th: .03, off },
+      { mat: palette.frame, u0: a + stile, u1: b - stile, y0, y1: y0 + stile, th: .03, off },
+      { mat: palette.frame, u0: a + stile, u1: b - stile, y0: y1 - stile, y1, th: .03, off }
+    ])
+  }
+  // 铰链在起点（in/out/left）时拉手靠终点，right 反之。
+  const at = o.swing === 'right' ? u0 + .09 : u1 - .09
+  return [
+    { mat: palette.door, u0, u1, y0: y0 + .008, y1, th: .04, off: 0 },
+    { mat: palette.handle, u0: at - .07, u1: at + .07, y0: .98, y1: 1.015, th: .12, off: 0 }
+  ]
+}
+
 function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh, redraw, itemHolders, layoutOpts = {}) {
   const contour = roomContour(data)
   const bounds = roomBounds(data)
@@ -379,6 +401,11 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
         wallBox(palette.frame, f0, f0 + bar, fy0, fy1, frameThick, t / 2)
         wallBox(palette.frame, f1 - bar, f1, fy0, fy1, frameThick, t / 2)
         wallBox(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, t / 2)
+        // 关闭状态的门扇；共墙门只在记录一侧绘制，沉浸体验换成可开合的门扇。
+        if (!o.mirror) for (const leaf of doorLeaves(palette, o, f0 + bar, f1 - bar, fy0, fy1 - bar)) {
+          const m = wallBox(leaf.mat, leaf.u0, leaf.u1, leaf.y0, leaf.y1, leaf.th, t / 2 + leaf.off, true, leaf.glass)
+          if (m) m.userData.doorId = o.id
+        }
       }
       cursor = end
     }
@@ -677,6 +704,8 @@ export function createScene(host, project, {
       color: 0xd4e6ee, roughness: 0.42, metalness: 0, transparent: true, opacity: 0.16, depthWrite: false
     }),
     frosted: new THREE.MeshStandardMaterial({ color: 0xe9eef0, roughness: 0.95, metalness: 0, transparent: true, opacity: 0.88 }),
+    door: plain(0x8d6448, { roughness: 0.5 }),
+    handle: plain(0xc29a56, { roughness: 0.3, metalness: 0.6 }),
     glassGrey: new THREE.MeshStandardMaterial({
       color: 0xcbd5dc, roughness: 0.25, transparent: true, opacity: 0.22, depthWrite: false
     }),
@@ -813,6 +842,10 @@ export function createScene(host, project, {
         addSeg(palette.frame, f0, f0 + bar, fy0, fy1, frameThick, true, false)
         addSeg(palette.frame, f1 - bar, f1, fy0, fy1, frameThick, true, false)
         addSeg(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, true, false)
+        for (const leaf of doorLeaves(palette, o, f0 + bar, f1 - bar, fy0, fy1 - bar)) {
+          const m = addSeg(leaf.mat, leaf.u0, leaf.u1, leaf.y0, leaf.y1, leaf.th, true, leaf.glass)
+          if (m) { m.position.z += leaf.off; m.userData.doorId = o.id }
+        }
       }
       cursor = end
     }
@@ -820,6 +853,8 @@ export function createScene(host, project, {
       addSeg(mat, cursor, len, 0, h, effThick, true, isGlass)
       addBase(cursor, len)
     }
+    // 1.3 m 以内的玻璃墙按护栏处理，顶部加一道古铜扶手。
+    if (isGlass && h <= 1.3) addSeg(palette.handle, 0, len, h, h + 0.045, Math.max(0.05, thick + 0.02), true, false)
     if (isGlass && !w.segment) {
       addSeg(palette.frame, 0, 0.036, 0, h, Math.max(0.04, thick), true, false)
       addSeg(palette.frame, len - 0.036, len, 0, h, Math.max(0.04, thick), true, false)

@@ -44,11 +44,11 @@ export function liftStops(p) {
 
 // Input is the resolved scene model, including mirrored openings and preview furniture.
 export function navigation(p) {
-  const lines=[],openings=[],boxes=[],zones=[],radius=.19
+  const lines=[],openings=[],boxes=[],zones=[],ramps=[],radius=.19
   function wall(r,w,ops,thick) {
-    const level=roomLevel(r)
+    const level=roomLevel(r),y0=roomElevation(r),y1=y0+(r.height??3)
     let cursor=0
-    const solid=end=>{if(end>cursor) lines.push({level,a:along(w,cursor),b:along(w,end),thick})}
+    const solid=end=>{if(end>cursor) lines.push({level,a:along(w,cursor),b:along(w,end),thick,y0,y1})}
     for(const o of [...ops].sort((a,b)=>a.offset-b.offset)) {
       const left=along(w,o.offset),right=along(w,o.offset+o.width)
       const center=along(w,o.offset+o.width/2)
@@ -82,8 +82,33 @@ export function navigation(p) {
     wall(w,{...w,length,dir,inward:[-dir[1],dir[0]]},w.openings||[],(w.thickness||.1)/2)
   }
   const doors=openings.filter(v=>v.o.kind==='door')
-  const adjacent=(a,b)=>a===b||!!(a&&b&&Math.abs(roomElevation(a)-roomElevation(b))<.12)
+  // 错层踏步当作坡道：沿模型 +Z 方向从所在房间地面升高 size[1]，高端向外延伸一段接上层楼面。
+  for(const it of p.items||[]) {
+    if(!/错层踏步/.test(it.name||'')) continue
+    const r=p.rooms.find(v=>v.id===it.room)
+    if(!r) continue
+    const b=roomBounds(r),[w,h,d]=(it.size||[1,1,1]).map((v,i)=>v*(it.scale?.[i]??1))
+    ramps.push({level:roomLevel(r),center:[b.x+it.position[0],b.z+it.position[2]],yaw:it.rotation?.[1]||0,
+      width:w,depth:d,low:roomElevation(r)+it.position[1],rise:h,reach:.35})
+  }
+  // 坡道局部坐标：u 横向，v 沿上坡方向，从低端 0 到高端 depth。
+  const onRamp=(q,l)=>{
+    for(const v of ramps) if(v.level===l) {
+      const dx=q[0]-v.center[0],dz=q[1]-v.center[1],c=Math.cos(v.yaw),s=Math.sin(v.yaw)
+      const u=dx*c-dz*s,t=dx*s+dz*c+v.depth/2
+      if(Math.abs(u)<=v.width/2&&t>=0&&t<=v.depth+v.reach) return {ramp:v,u,t}
+    }
+    return null
+  }
   const inRoom=(q,l)=>zones.find(v=>v.level===l&&pointInPolygon(...q,v.ring))?.r
+  /** 某点脚下的标高：在踏步上按位置插值，否则取所在房间地面。 */
+  function floor(q,l) {
+    const hit=onRamp(q,l)
+    if(hit) return hit.ramp.low+hit.ramp.rise*clamp(hit.t/hit.ramp.depth,0,1)
+    const r=inRoom(q,l)
+    return r?roomElevation(r):null
+  }
+  const adjacent=(a,b)=>a!=null&&b!=null&&Math.abs(a-b)<.12
   function clear(q,l,ignoreDoors=false,pad=radius) {
     const zone=zones.find(v=>v.level===l&&pointInPolygon(...q,v.ring))
     if(!zone) return false
@@ -91,7 +116,9 @@ export function navigation(p) {
     if(zone.holes.some(([a,,b])=>x>a[0]-pad&&x<b[0]+pad&&z>a[1]-pad&&z<b[1]+pad)) return false
     const well=p._stair?.rect
     if(well&&x>well.x0-pad&&x<well.x1+pad&&z>well.z0-pad&&z<well.z1+pad) return false
-    for(const v of lines) if(v.level===l&&segmentGap(q,v.a,v.b)<pad+v.thick) return false
+    // 墙只在与人体高度范围重叠时阻挡：踏步顶端脚下的矮墙（低于一级踏步高度）不挡，上层护栏照常挡。
+    const feet=floor(q,l)??roomElevation(zone.r)
+    for(const v of lines) if(v.level===l&&v.y1>feet+.2&&v.y0<feet+1.8&&segmentGap(q,v.a,v.b)<pad+v.thick) return false
     if(!ignoreDoors) for(const v of doors) {
       if(v.level===l&&segmentGap(q,...doorSegment(v,v.progress||0))<pad+.025) return false
     }
@@ -117,12 +144,12 @@ export function navigation(p) {
     for(let i=0;i<steps;i++) {
       for(const a of [[dx/steps,0],[0,dz/steps]]) {
         const next=[q[0]+a[0],q[1]+a[1]]
-        if(clear(next,l)&&adjacent(inRoom(next,l),inRoom(q,l))) q=next
+        if(clear(next,l)&&adjacent(floor(next,l),floor(q,l))) q=next
       }
     }
     return q
   }
-  const nav={zones,lines,boxes,openings,doors,inRoom,clear,spawn,move,showSamples:true}
+  const nav={zones,lines,boxes,openings,doors,ramps,inRoom,floor,clear,spawn,move,showSamples:true}
   return nav
 }
 export function doorSegment(v,f) {
@@ -148,7 +175,7 @@ export function routeTo(nav,start,r) {
       const q=[node.q[0]+dx*step,node.q[1]+dz*step],key=q.map(u=>Math.round(u/step)).join(',')
       if(seen.has(key)) continue
       seen.add(key)
-      if(nav.clear(q,level)&&Math.abs(roomElevation(nav.inRoom(q,level))-roomElevation(nav.inRoom(node.q,level)))<.12) queue.push({q,prev:node})
+      if(nav.clear(q,level)&&Math.abs(nav.floor(q,level)-nav.floor(node.q,level))<.12) queue.push({q,prev:node})
     }
   }
   return null

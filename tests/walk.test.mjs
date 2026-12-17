@@ -78,3 +78,27 @@ test('进阶样板的电梯连接和场景样件不会修改设计数据',()=>{
   assert.equal(mood('离家').main,0)
   assert.equal(mood('睡眠').curtain,false)
 })
+
+test('错层踏步可连续上下，挡墙、玻璃护栏和侧板不可翻越',()=>{
+  const room=(id,z,depth,elevation,height,open)=>({id,name:id,x:0,z,width:6,depth,height,level:-1,elevation,kind:'living',openings:[],openWalls:[open]})
+  const lower=room('lower',-5,5,-4.7,4.5,2),upper=room('upper',0,6,-3.2,3,0)
+  const glass=(id,a,b,elevation,height)=>({id,a,b,level:-1,elevation,height,thickness:.03,material:'glass'})
+  const p=visualModel({rooms:[lower,upper],routes:[],
+    items:[{id:'steps',room:'lower',name:'错层踏步',position:[1.4,0,3.74],size:[1.6,1.5,2.3]}],
+    walls:[{id:'edge',a:[0,0],b:[6,0],level:-1,elevation:-4.7,height:1.5,thickness:.12},
+      glass('rail_e',[2.2,0],[6,0],-3.2,1.1),glass('rail_w',[0,0],[.6,0],-3.2,1.1),
+      glass('side_e',[2.2,-2.4],[2.2,0],-4.7,2.6),glass('side_w',[.6,-2.4],[.6,0],-4.7,2.6)]})
+  const nav=navigation(p)
+  assert.equal(nav.floor([1.4,-3],-1),-4.7)
+  const mid=nav.floor([1.4,-1.26],-1)
+  assert.ok(mid>-4.2&&mid<-3.7,'踏步中段标高介于两层之间')
+  const top=nav.move([1.4,-3],-1,0,4)
+  assert.ok(top[1]>.5,'沿踏步走到上层')
+  assert.equal(nav.inRoom(top,-1).id,'upper')
+  assert.equal(nav.floor(top,-1),-3.2)
+  const down=nav.move(top,-1,0,-4)
+  assert.ok(down[1]<-2.6&&Math.abs(nav.floor(down,-1)+4.7)<1e-9,'沿踏步走回下层')
+  assert.ok(nav.move([4,-1],-1,0,3)[1]<0,'下层被挡墙挡住')
+  assert.ok(nav.move([4,1],-1,0,-3)[1]>0,'上层被玻璃护栏挡住')
+  assert.ok(nav.move([1.4,-1.26],-1,2,0)[0]<2.2,'踏步侧面被玻璃侧板挡住')
+})
