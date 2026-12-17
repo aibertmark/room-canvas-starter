@@ -1,5 +1,6 @@
 import {sceneModel} from './design.js'
 import {ceilingParts} from './ceiling.js'
+import {facadeBoxes,roofParts} from './facade.js'
 import {itemModel} from './models.js'
 import {stairCore,stairParts,containsWell} from './stair.js'
 import {nodeSchedule} from './review.js'
@@ -92,6 +93,9 @@ export function visualModel(p) {
     for(const r of model.rooms) if(leaving.has(roomLevel(r)) && containsWell(r,core.rect)) r._ceilingHoles=[{x:x0,z:z0,width:x1-x0,depth:z1-z0}]
   }
   for(const r of model.rooms) if(r.ceiling) r._ceiling=ceilingParts(r,(p.wallThicknessMm||180)/2000)
+  // 外立面盒体与坡屋顶三角面按房间挂载，楼层显隐与剖切随房间。
+  const skin=facadeBoxes(model),roofs=roofParts(model)
+  for(const r of model.rooms) {if(skin[r.id]?.length) r._facade=skin[r.id];if(roofs[r.id]) r._roof=roofs[r.id]}
   model.items=model.items.map(it=>it.cabinet?{...it,_parts:cabinetParts(it)}:{...it,_model:itemModel(it)})
   return model
 }

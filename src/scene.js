@@ -1,5 +1,7 @@
 import {applianceModel,builtInMotion,builtInEffects} from './appliances.js'
 import { immerse } from './immersive.js'
+import { archParts, facadeDefaults } from './facade.js'
+export { archParts }
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {fits,cameraSet} from './design.js'
 import {visualModel,cabinetView} from './visual.js'
@@ -211,18 +213,6 @@ function buildProceduralItem(item, palette, wood, style) {
 
 // 门扇：普通门为木门扇加双面拉手；推拉或 1.55 m 以上的宽门为两扇错位玻璃推拉门。
 // 返回墙段坐标 u、高度 y、厚度及相对墙中线的偏移，由调用方按各自墙体放置。
-// 半圆拱顶门窗：返回拱脚标高、拱上补墙条和沿弧门框条。半径为洞宽一半，竖条逼近圆弧。
-export function archParts(u0, u1, top, bar, n = 18) {
-  const r = (u1 - u0) / 2, c = (u0 + u1) / 2, spring = top - r
-  const arc = x => spring + Math.sqrt(Math.max(0, r * r - (x - c) ** 2))
-  const fill = [], frame = []
-  for (let i = 0; i < n; i++) {
-    const a = u0 + (u1 - u0) * i / n, b = u0 + (u1 - u0) * (i + 1) / n, y = arc((a + b) / 2)
-    fill.push([a, b, Math.min(arc(a), arc(b)), top])
-    frame.push([a, b, y - bar, y])
-  }
-  return { spring, fill, frame }
-}
 // 铁艺对开门：每扇两侧立梃、上中下横档，中间竖向栅条。
 function ironLeaves(mat, u0, u1, y0, y1) {
   const out = [], mid = (u0 + u1) / 2, bar = (a, b, c, d, th = .03) => out.push({ mat, u0: a, u1: b, y0: c, y1: d, th, off: 0 })
@@ -384,6 +374,14 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     }
 
     const wallOpenings = openingsByWall.get(wall.index) || []
+    if (isTerrace && wallOpenings.length === 0 && palette.facade?.rail === 'iron') {
+      // 露台铁艺栏杆：底座、竖向栅条与扶手。
+      const railH = Math.min(h, 1.1)
+      wallBox(palette.frame, 0, wall.length, 0, 0.06, t, t / 2, false)
+      for (let u = 0.06; u < wall.length - 0.03; u += 0.12) wallBox(palette.frame, u - 0.01, u + 0.01, 0.06, railH - 0.04, 0.02, t / 2, false)
+      wallBox(palette.frame, 0, wall.length, railH - 0.04, railH, 0.05, t / 2, false)
+      continue
+    }
     if (isTerrace && wallOpenings.length === 0) {
       // 露天露台：1.15m 极窄黑金框钢化玻璃护栏
       const railH = Math.min(h, 1.15)
@@ -443,6 +441,25 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       wallBox(wMat, cursor, wall.length, 0, h, t, t / 2)
       baseboard(cursor, wall.length)
     }
+  }
+
+  // 外立面：涂料面层、勒脚、门窗套与椽头，贴在外墙外皮，随墙体剖切。
+  if (palette.facade) for (const b of data._facade || []) {
+    const w = walls[b.wall], [ux, uz] = w.dir, [nx, nz] = w.inward, um = (b.u0 + b.u1) / 2, segH = b.y1 - b.y0
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.u1 - b.u0, 1, b.th), palette.facade[b.material])
+    mesh.position.set(w.a[0] - bounds.x + ux * um - nx * b.off, b.y0 + segH / 2, w.a[1] - bounds.z + uz * um - nz * b.off)
+    mesh.rotation.y = -Math.atan2(uz, ux)
+    mesh.scale.y = segH
+    wallsGroup.add(mesh)
+    sectionParts.push({ mesh, y0: b.y0, y1: b.y1, front: b.front })
+  }
+  // 坡屋顶与山墙随吊顶一起显示，剖切俯视时隐藏。
+  if (palette.facade) for (const { material, positions } of data._roof || []) {
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    geo.translate(-bounds.x, -elev, -bounds.z)
+    geo.computeVertexNormals()
+    ceilingKit.add(new THREE.Mesh(geo, palette.facade[material]))
   }
 
   const furniture = new THREE.Group()
@@ -532,7 +549,8 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     const cutMain = forceFull ? h : lerp(sillCut, h, smoothstep(progress, 0.6, 0.94))
     const cutFront = forceFull ? h : lerp(sillCut, h, smoothstep(progress, 0.94, 1))
     for (const part of sectionParts) {
-      const cut = part.front ? cutFront : cutMain
+      // 剖到层顶即视为完整显示，外立面可高出房间（如坡屋顶下补齐的外墙）。
+      const cut = (c => c >= h - 1e-4 ? Infinity : c)(part.front ? cutFront : cutMain)
       if (part.y0 >= cut - 1e-4) {
         part.mesh.visible = false
       } else {
@@ -735,6 +753,11 @@ export function createScene(host, project, {
     }),
     frosted: new THREE.MeshStandardMaterial({ color: 0xe9eef0, roughness: 0.95, metalness: 0, transparent: true, opacity: 0.88 }),
     door: plain(0x8d6448, { roughness: 0.5 }),
+    facade: (f => f && {
+      stucco: plain(f.wall, { roughness: 0.93, side: THREE.DoubleSide }), stone: plain(f.stone, { roughness: 0.9 }),
+      trim: plain(f.trim, { roughness: 0.78 }), tile: plain(f.tile, { roughness: 0.62, side: THREE.DoubleSide }),
+      rafter: plain(f.rafter, { roughness: 0.6, side: THREE.DoubleSide }), rail: f.rail
+    })(project.facade && { ...facadeDefaults, ...project.facade }),
     handle: plain(0xc29a56, { roughness: 0.3, metalness: 0.6 }),
     glassGrey: new THREE.MeshStandardMaterial({
       color: 0xcbd5dc, roughness: 0.25, transparent: true, opacity: 0.22, depthWrite: false

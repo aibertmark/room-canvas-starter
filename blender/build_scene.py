@@ -647,6 +647,51 @@ def door_leaves(o, u0, u1, y0, y1):
             ("brass", at - 0.07, at + 0.07, 0.98, 1.015, 0.12, 0.0)]
 
 
+FACADE_DEFAULTS = {"wall": "#d8b98f", "stone": "#b9a283", "trim": "#e8dcc6", "tile": "#b4643a", "rafter": "#5b3d29", "rail": "glass"}
+
+
+def facade_materials(project):
+    """外立面材质，颜色取自 project.facade，与浏览器 facadeDefaults 一致。"""
+    if not project.get("facade"):
+        return None
+    cfg = {**FACADE_DEFAULTS, **project["facade"]}
+
+    def mat(name, color, roughness):
+        m = bpy.data.materials.new(name=name)
+        if bpy.app.version < (5, 0, 0) and hasattr(m, "use_nodes"):
+            m.use_nodes = True
+        bsdf = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        set_bsdf_input(bsdf, "Base Color", hex_to_rgba(color))
+        set_bsdf_input(bsdf, "Roughness", roughness)
+        return m
+
+    return {"stucco": mat("RC_FacadeStucco", cfg["wall"], 0.93), "stone": mat("RC_FacadeStone", cfg["stone"], 0.9),
+            "trim": mat("RC_FacadeTrim", cfg["trim"], 0.78), "tile": mat("RC_RoofTile", cfg["tile"], 0.62),
+            "rafter": mat("RC_Rafter", cfg["rafter"], 0.6), "rail": cfg["rail"]}
+
+
+def build_facade(room, fmats, collection):
+    """按 JS facadeBoxes 的盒体与 roofParts 的三角面生成外立面与坡屋顶。"""
+    if not fmats:
+        return
+    walls = room_walls(room)
+    elev = float(room.get("elevation", 0.0))
+    for i, b in enumerate(room.get("_facade") or []):
+        w = walls[b["wall"]]
+        (ax, az), (ux, uz), (nx, nz) = w["a"], w["dir"], w["inward"]
+        um = (b["u0"] + b["u1"]) * 0.5
+        wx, wz = ax + ux * um - nx * b["off"], az + uz * um - nz * b["off"]
+        create_box(f"RC_Facade_{room['id']}_{i}", wx, -wz, elev + (b["y0"] + b["y1"]) * 0.5, b["u1"] - b["u0"], b["th"], b["y1"] - b["y0"],
+                   math.atan2(-uz, ux), fmats[b["material"]], collection)
+    for part in room.get("_roof") or []:
+        values = part["positions"]
+        verts = [rc_to_bl(*values[i:i + 3]) for i in range(0, len(values), 3)]
+        mesh = bpy.data.meshes.new(f"RC_Roof_{room['id']}_{part['material']}")
+        mesh.from_pydata(verts, [], [(i, i + 1, i + 2) for i in range(0, len(verts), 3)])
+        mesh.materials.append(fmats[part["material"]])
+        link_obj(bpy.data.objects.new(mesh.name, mesh), collection)
+
+
 def build_room_geometry(room, mats, palette, col_arch, col_openings):
     contour = room_contour(room)
     bounds = room_bounds(room)
@@ -712,6 +757,17 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
         wf_id = (room.get("wallFinishes") or {}).get(str(widx))
         seg_wall_mat = mats.get(wf_id) if wf_id else wall_mat
         wall_openings = openings_by_wall.get(widx, [])
+        if is_terrace and not wall_openings and room.get("_rail") == "iron":
+            # 露台铁艺栏杆：底座、竖向栅条与扶手。
+            rail_h = min(h, 1.1)
+            put_segment(f"RC_RailBase_{rid}_{widx}", palette["frame"], 0.0, length, 0.0, 0.06, t, t * 0.5, col_openings)
+            u, k = 0.06, 0
+            while u < length - 0.03:
+                put_segment(f"RC_RailBar_{rid}_{widx}_{k}", palette["frame"], u - 0.01, u + 0.01, 0.06, rail_h - 0.04, 0.02, t * 0.5, col_openings)
+                u, k = u + 0.12, k + 1
+            put_segment(f"RC_RailTop_{rid}_{widx}", palette["frame"], 0.0, length, rail_h - 0.04, rail_h, 0.05, t * 0.5, col_openings)
+            wall_count += 1
+            continue
         if is_terrace and not wall_openings:
             rail_h = min(h, 1.15)
             put_segment(f"RC_RailBase_{rid}_{widx}", palette["frame"], 0.0, length, 0.0, 0.06, t, t * 0.5, col_openings)
@@ -1544,11 +1600,16 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
     col_cameras = ensure_collection("RC_Cameras")
 
     mats, palette = build_materials(project, assets_dir)
+    fmats = facade_materials(project)
+    col_facade = ensure_collection("RC_Facade", col_arch)
     total_walls = 0
     total_openings = 0
     for room in project.get("rooms", []):
         room["_wallThicknessMm"] = project.get("wallThicknessMm", 180)
+        if fmats:
+            room["_rail"] = fmats["rail"]
         wc, oc = build_room_geometry(room, mats, palette, col_arch, col_openings)
+        build_facade(room, fmats, col_facade)
         total_walls += wc
         total_openings += oc
 

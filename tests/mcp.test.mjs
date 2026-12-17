@@ -309,6 +309,13 @@ test('材质、连续色温、单价与 A/B 方案互不串写', async t => {
   await call('rc_set_style_and_lighting', { action: 'set_lighting', lighting: 'night', kelvin: 2875 })
   let project = await disk(root)
   assert.deepEqual([project.lighting, project.kelvin, project.comparison], ['night', 2875, undefined])
+  // 外立面：开启后写入颜色与屋顶参数并返回坡屋顶分区，关闭后移除。
+  const facade = await call('rc_set_style_and_lighting', { action: 'set_facade', facade: 'on', facadeWall: '#dcc4a2', rail: 'iron', pitch: 30 })
+  assert.equal(facade.facade.wall, '#dcc4a2')
+  assert.ok(facade.roofs.length >= 1 && facade.roofs.every(r => r.ridge > r.eave))
+  assert.deepEqual((await disk(root)).facade, { wall: '#dcc4a2', rail: 'iron', pitch: 30 })
+  await call('rc_set_style_and_lighting', { action: 'set_facade', facade: 'off' })
+  assert.equal((await disk(root)).facade, undefined)
 
   await call('rc_set_style_and_lighting', { action: 'apply_style', stylePreset: 'theme_french', scheme: 'B' })
   project = await disk(root)

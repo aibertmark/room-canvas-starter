@@ -265,10 +265,20 @@ export function validateProject(value,{repair=false}={}) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['experience','lighting','kelvin','links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['facade','experience','lighting','kelvin','links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
   experience(value.experience,'experience',['night','show','autoTour','rotate'])
   if (value.lighting!==undefined) choice(value.lighting,'lighting',['day','night','warm2700','cool4000'])
   if (value.kelvin!==undefined) integer(value.kelvin,'kelvin',2000,6500)
+  if (value.facade!==undefined) {
+    const f=value.facade
+    fields(f,'facade',[],['wall','stone','trim','tile','rafter','roof','rail','plinth','pitch','overhang'])
+    for (const k of ['wall','stone','trim','tile','rafter']) if (f[k]!==undefined&&(typeof f[k]!=='string'||!/^#[0-9a-f]{6}$/i.test(f[k]))) fail('facade.'+k,'须为六位十六进制色值')
+    if (f.roof!==undefined) choice(f.roof,'facade.roof',['gable','none'])
+    if (f.rail!==undefined) choice(f.rail,'facade.rail',['glass','iron'])
+    if (f.plinth!==undefined) range(f.plinth,'facade.plinth',0,1.5)
+    if (f.pitch!==undefined) range(f.pitch,'facade.pitch',10,45,'°')
+    if (f.overhang!==undefined) range(f.overhang,'facade.overhang',0,1.2)
+  }
   if (value.review !== undefined) {
     fields(value.review, 'review', ['width','height','sill'], [])
     integer(value.review.width, 'review.width', 100, 5000)

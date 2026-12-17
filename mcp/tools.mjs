@@ -15,6 +15,7 @@ import { planMepWithAI } from '../src/mep-ai.js'
 import { buildBreakerSchedule } from '../src/mep.js'
 import { cabinetDefaults, cabinetReview, checks, circulation, defaults as reviewDefaults, nodeSchedule } from '../src/review.js'
 import { ceilingDefaults } from '../src/ceiling.js'
+import { facadeDefaults, roofClusters } from '../src/facade.js'
 import { placeStair, removeStair, stairCore, stairOptions, suggestStair } from '../src/stair.js'
 import { alignShared, arrange, auditProject, moveRoom, serviceReport } from '../src/studio.js'
 import { styleMaterials, styleThemes } from '../src/visual.js'
@@ -27,6 +28,7 @@ const int = (min, max, text) => z.number().int().min(min).max(max).describe(text
 const text = (max, note) => z.string().min(1).max(max).describe(note)
 const choice = (values, note) => z.enum(values).describe(note)
 const flag = note => z.boolean().describe(note)
+const hexColor = note => z.string().regex(/^#[0-9a-fA-F]{6}$/).describe(note + '，#rrggbb')
 const coord = note => number(-1000, 1000, note)
 const point = note => z.array(z.number()).length(2).describe(note + '，[x, z]，全局坐标，米')
 const triple = note => z.array(z.number()).length(3).describe(note)
@@ -530,6 +532,11 @@ export function createTools(store) {
       tileMeters: number(.05, 20, '纹理重复周期，米').optional(), grainAngle: number(-360, 360, '纹理方向，度').optional(),
       ceiling: choice(['floating', 'flat'], '悬浮边吊（藏光，见光不见灯）或平顶').optional(), edgeWidth: number(.15, 1.5, '边吊宽，米，默认 ' + ceilingDefaults.width).optional(), drop: number(.12, .8, '下挂高度，米，默认 ' + ceilingDefaults.drop).optional(),
       lighting: choice(['day', 'night'], '昼夜').optional(), kelvin: int(2000, 6500, '色温 K').optional(), to: choice(['A', 'B'], '目标方案').optional(),
+      facade: choice(['on', 'off'], '外立面开关：on 生成外墙面层、勒脚、门窗套与坡屋顶，off 移除').optional(),
+      facadeWall: hexColor('外墙涂料色').optional(), facadeStone: hexColor('毛石勒脚色').optional(), facadeTrim: hexColor('门窗套色').optional(),
+      facadeTile: hexColor('陶土瓦色').optional(), facadeRafter: hexColor('木椽与檐下望板色').optional(),
+      roof: choice(['gable', 'none'], '坡屋顶：gable 双坡（屋脊沿长边），none 不加').optional(), rail: choice(['glass', 'iron'], '露台栏杆：玻璃或铁艺').optional(),
+      plinth: number(0, 1.5, '一层勒脚高，米，0 为不做').optional(), pitch: number(10, 45, '屋面坡度，度').optional(), overhang: number(0, 1.2, '出檐，米').optional(),
       target: choice(['material', 'item', 'wall'], '计价对象类型').optional(), id: text(48, '计价对象 ID').optional(), unitPrice: number(0, 1e9, '人民币单价').optional(), spec: text(100, '品牌、型号或规格').optional(),
       clear: clear(['pattern', 'texture', 'roughness', 'metalness', 'bumpScale', 'tileMeters', 'grainAngle', 'unitPrice', 'spec']).optional(), ...common
     },
@@ -578,6 +585,14 @@ export function createTools(store) {
           else r.ceiling = { ...ceilingDefaults, ...r.ceiling, ...(args.edgeWidth ? { width: args.edgeWidth } : {}), ...(args.drop ? { drop: args.drop } : {}) }
         }
         return { rooms: rooms.map(r => r.id), clearHeights: Object.fromEntries(rooms.map(r => [r.id, round(r.height - (r.ceiling?.drop || 0), 2)])) }
+      }) },
+      set_facade: { about: '设置外立面：外墙涂料、一层毛石勒脚、门窗套与窗台、双坡陶土瓦屋顶与露台栏杆。只覆盖地上楼层室内房间朝外的墙，随门窗自动开洞。', need: ['facade'], may: ['facadeWall', 'facadeStone', 'facadeTrim', 'facadeTile', 'facadeRafter', 'roof', 'rail', 'plinth', 'pitch', 'overhang'], run: args => edit(args, p => {
+        if (args.facade === 'off') { delete p.facade; return { facade: null } }
+        const map = { facadeWall: 'wall', facadeStone: 'stone', facadeTrim: 'trim', facadeTile: 'tile', facadeRafter: 'rafter', roof: 'roof', rail: 'rail', plinth: 'plinth', pitch: 'pitch', overhang: 'overhang' }
+        p.facade = { ...p.facade }
+        for (const [k, v] of Object.entries(map)) if (args[k] !== undefined) p.facade[v] = args[k]
+        const roofs = roofClusters(p)
+        return { facade: { ...facadeDefaults, ...p.facade }, roofs: roofs.map(r => ({ level: r.level, rooms: r.rooms, eave: round(r.top, 2), ridge: round(r.top + (r.alongZ ? r.x1 - r.x0 : r.z1 - r.z0) / 2 * Math.tan(r.pitch), 2), ridgeAlong: r.alongZ ? '南北' : '东西' })) }
       }) },
       set_price: { about: '录入材质、独立家具或独立墙的单价与规格。', need: ['target', 'id'], may: ['unitPrice', 'spec', 'clear'], run: args => edit(args, p => {
         const key = ({ material: 'materials', item: 'items', wall: 'walls' })[args.target]
