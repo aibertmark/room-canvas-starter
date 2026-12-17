@@ -655,7 +655,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     animateCabinets(now)
     const t=settings[room.id]
     const machines=[...bank.records.values()].filter(v=>v.room===room)
-    audio.air((t.ac&&!machines.some(v=>v.type==='ac')&&show)||machines.some(v=>v.state.power&&v.config.sound!=='silent'&&['ac','fan','purifier','washer','dryer','dishwasher','water','coffee','shower','faucet'].includes(v.type)))
+    audio.air((t.ac&&!machines.some(v=>v.type==='ac')&&show)||machines.some(v=>v.state.power&&v.config.sound!=='silent'&&['ac','fan','purifier','washer','dryer','dishwasher','water','coffee','shower','faucet','hob','hood'].includes(v.type)))
     const daylight=night?0:(t.curtain?1:.16)*(t.sheer?1:.68)*(t.window?1:.92)
     const col=kelvinToColor(t.k)
     sky.intensity=.24+1.47*daylight

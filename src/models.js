@@ -238,6 +238,11 @@ const models = [
     b.box('glow', sw - .2, .014, .03, 0, .1, 0, .002)
     b.box('marble', sw - .08, .025, d - .05, 0, .44, .02, .004)
   }],
+  [/出风口|回风口/, (b, w, h, d) => {
+    // 线性风口：嵌在吊顶边带底面，原点在风口底面。
+    b.box('plaster', w, h, d, 0, 0, 0, .002)
+    for (const z of [-d * .2, d * .2]) b.box('dark', w - .06, .006, d * .22, 0, -.001, z, .001)
+  }],
   [/灶台/, (b, w, h, d) => {
     base(b, w, h, d, Math.max(2, Math.round(w / .6)))
     b.box('dark', .78, .012, .46, 0, h, .01, .004)
@@ -256,13 +261,24 @@ const models = [
     b.box('dark', hood - .1, .006, d - .1, 0, -.006, 0, .001)
     b.box('dark', hood - .02, h - .09, d - .06, 0, .085, -.03, .004)
   }],
-  [/水槽/, (b, w, h, d) => {
+  [/水槽/, (b, w, h, d, label) => {
     base(b, w, h, d, Math.max(2, Math.round(w / .55)))
-    b.box('steel', .6, .59, .01, w / 2 - .32, .14, d / 2 + .001, .003)
-    b.box('metal', .46, .016, .03, w / 2 - .32, .67, d / 2 + .018, .004)
+    // 名称含洗碗机时，柜内自带一台洗碗机门板；单独摆放的嵌入式洗碗机不重复绘制。
+    if (/洗碗机/.test(label)) {
+      b.box('steel', .6, .59, .01, w / 2 - .32, .14, d / 2 + .001, .003)
+      b.box('metal', .46, .016, .03, w / 2 - .32, .67, d / 2 + .018, .004)
+    }
     b.box('steel', .74, .012, .42, -w * .14, h - .004, .02, .02)
     b.box('dark', .68, .012, .36, -w * .14, h - .001, .02, .02)
     tap(b, -w * .14, h, -d / 2 + .09, .36)
+  }],
+  [/洗碗机/, (b, w, h, d) => {
+    // 全嵌入式：木饰面门板与橱柜一致，台面连续，门板向下翻开。
+    b.box('dark', w - .04, .09, d - .08, 0, 0, -.02)
+    b.box('steel', w - .02, h - .17, d - .08, 0, .09, -.04, .004)
+    b.box('wood', w - .006, h - .17, .02, 0, .1, d / 2 - .01, .002)
+    b.box('metal', w * .6, .016, .03, 0, h - .23, d / 2 + .01, .004)
+    b.box('marble', w, .04, d + .012, 0, h - .04, .006, .004)
   }],
   [/蒸烤/, (b, w, h, d) => {
     b.box('wood', w, h, d - .04, 0, 0, -.02, .002)
@@ -486,7 +502,13 @@ const models = [
 // Static equivalents for the offline builder. Animated front assemblies live in appliances.js.
 function applianceParts(b,type,w,h,d) {
   const z=d/2
-  if(type==='tv') {
+  if(type==='hob') {
+    b.box('dark',w,h,d,0,0,0,.004)
+    for(const x of [-w*.25,w*.25]) {b.cyl('steel',Math.min(.1,w*.13),.012,x,h,0);b.cyl('dark',Math.min(.06,w*.08),.02,x,h+.002,0)}
+  } else if(type==='hood') {
+    b.box('steel',w,h,d,0,0,0,.006)
+    b.box('dark',w-.1,.006,d-.1,0,-.006,0,.001)
+  } else if(type==='tv') {
     b.box('dark',w,h,d)
     b.box('screen',w*.98,h*.96,.004,0,h*.02,z+.003)
   } else if(type==='fan') {
@@ -523,6 +545,7 @@ export function itemModel(item) {
   const type=identify(item)
   if(!hit || (type==='washer'&&!/家政柜|洗烘/.test(label)) || (type==='fridge'&&!/嵌入|双门/.test(label))) {
     if(['none','cabinet','custom','lamp'].includes(type)) return null
+    if(type==='ac'&&/出风口|回风口/.test(label)) return null
     applianceParts(b,type,w,h,d)
     return b.parts
   }

@@ -127,7 +127,7 @@ private/
 
 ### v2 设备与体验状态
 
-家具可带 `interaction`。省略 type 会按名称、模型文件名和规格识别。显式 type 优先，none 可停用。sound 可选 auto、silent、click、chime、motor、water。power 和 open 是布尔值，level 为 0 至 100 的整数。scenes 以回家、会客、观影、睡眠、离家为键，仅覆盖指定的电源、开合和强度。已有定制柜沿用柜体参数，使用单独的 cabinetState.open。
+家具可带 `interaction`。省略 type 会按名称、模型文件名和规格识别。显式 type 优先，none 可停用。sound 可选 auto、silent、click、chime、motor、water。power 和 open 是布尔值，level 为 0 至 100 的整数。scenes 以回家、会客、观影、睡眠、离家为键，仅覆盖指定的电源、开合和强度。已有定制柜沿用柜体参数，使用单独的 cabinetState.open。烟灶联动不写入额外字段：灶具 power 设为 true 时，同房间 type 为 hood 的设备 power 一并设为 true。
 
 ```json
 {

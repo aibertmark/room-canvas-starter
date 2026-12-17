@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises'
 import path from 'node:path'
 import {z} from 'zod'
-import {catalog,actions,sounds,deviceTypes,deviceInfo,checkConfig,moods,identify,stateFor,setState,sceneState,supported,stamp,nodeList,recommend} from '../src/interactions.js'
+import {catalog,actions,sounds,deviceTypes,deviceInfo,checkConfig,moods,identify,stateFor,setState,sceneState,supported,stamp,nodeList,recommend,linkedDevices} from '../src/interactions.js'
 import {mood} from '../src/walk.js'
 import {find,findRoom} from './describe.mjs'
 
@@ -103,7 +103,7 @@ export function interactionTools(store,{define,edit,common,readOnlyHint,itemOf})
   })
   define('rc_control_devices',{
     title:'逐件或成组控制虚拟设备',
-    description:'按家具 ID 设置 power、open 和 level。支持同类设备独立控制。定制柜仅支持 open。整批校验后同时保存，dryRun 可预演。仅控制虚拟项目。',
+    description:'按家具 ID 设置 power、open 和 level。支持同类设备独立控制。定制柜仅支持 open。灶具点火时同房间油烟机自动开启（烟灶联动），本批已显式指定的烟机除外。整批校验后同时保存，dryRun 可预演。仅控制虚拟项目。',
     shape:{commands:z.array(z.strictObject({item:name,...state})).min(1).max(512),...common},
     run:args=>edit(args,p=>{
       const seen=new Set()
@@ -114,7 +114,14 @@ export function interactionTools(store,{define,edit,common,readOnlyHint,itemOf})
         applyState(item,patch)
         return deviceInfo(item)
       })
-      return {devices}
+      const linked=[]
+      for(const {item:id,...patch} of args.commands) for(const hood of linkedDevices(p.items||[],itemOf(p,id),patch)) {
+        if(seen.has(hood.id)||stateFor(hood).power) continue
+        seen.add(hood.id)
+        applyState(hood,{power:true})
+        linked.push(deviceInfo(hood))
+      }
+      return {devices,...(linked.length?{linked,note:'烟灶联动：已同时开启同房间油烟机'}:{})}
     })
   })
   const env={main:percent,down:percent,cove:percent,k:z.number().int().min(2000).max(6500).optional(),curtain:toggle,sheer:toggle,window:toggle,tv:toggle,ac:toggle,fridge:toggle,bar:toggle}

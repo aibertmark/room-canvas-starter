@@ -2,14 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import * as T from 'three'
-import {appliancePresets,catalog,identify,checkConfig,sceneState,nodeList,recommend,stateFor,setState} from '../src/interactions.js'
-import {applianceModel,bindMotion,builtInMotion,deviceBank} from '../src/appliances.js'
+import {appliancePresets,catalog,identify,checkConfig,sceneState,nodeList,recommend,stateFor,setState,linkedDevices} from '../src/interactions.js'
+import {applianceModel,bindMotion,builtInEffects,builtInMotion,deviceBank} from '../src/appliances.js'
 import {validateProject} from '../src/validate.js'
 import {itemModel} from '../src/models.js'
 import {furniturePresets} from '../src/furnish.js'
 import {writeExperience} from '../src/interaction-panel.js'
 import {navigation,mood} from '../src/walk.js'
 import {visualModel} from '../src/visual.js'
+function procedural(item) {
+  const g=new T.Group()
+  for(const v of itemModel(item)) {const m=new T.Mesh(new T.BoxGeometry(...v.size));m.position.fromArray(v.center);m.userData.finish=v.material;g.add(m)}
+  builtInEffects(g,item,[])
+  return g
+}
 const project=()=>JSON.parse(readFileSync(new URL('../example/tour.json',import.meta.url)))
 test('设备识别、禁用与程序化模板',()=>{
   assert.equal(identify({name:'洗碗机 dishwasher'}),'dishwasher')
@@ -19,7 +25,8 @@ test('设备识别、禁用与程序化模板',()=>{
   for(const item of appliancePresets) {
     const type=identify(item)
     assert.equal(item.key,'device_'+type)
-    const model=applianceModel(item)
+    // 灶具、油烟机沿用程序化柜体模型，只叠加火焰与照明效果。
+    const model=applianceModel(item)||procedural(item)
     model.userData.device.update({power:true,level:100},1,.1,500)
     model.updateMatrixWorld(true)
     model.traverse(o=>assert.ok(o.matrixWorld.elements.every(Number.isFinite)))
@@ -104,4 +111,37 @@ test('体验快照写回只包含协议字段，旧项目保持兼容',()=>{
   assert.equal(p.rooms[0].experience.k,2600)
   p.rooms[0].experience.bad=1
   assert.throws(()=>validateProject(p))
+})
+
+test('灶具点火、油烟机照明、厨房龙头与中央空调出风口统一按名称识别',()=>{
+  assert.equal(identify({name:'灶台地柜'}),'hob')
+  assert.equal(identify({name:'嵌入式燃气灶'}),'hob')
+  assert.equal(identify({name:'吊柜油烟机'}),'hood')
+  assert.equal(identify({name:'水槽台面柜'}),'faucet')
+  assert.equal(identify({name:'水槽台面柜（含洗碗机）'}),'dishwasher')
+  assert.equal(identify({name:'中央空调线性出风口'}),'ac')
+  const dish={name:'嵌入式洗碗机',size:[.6,.9,.6]};dish._model=itemModel(dish)
+  assert.equal(applianceModel(dish),null,'嵌入式洗碗机沿用木门板造型')
+  assert.equal(itemModel(dish).filter(v=>builtInMotion(dish,v)).length,2,'门板与拉手一起下翻')
+  assert.ok(!itemModel({name:'水槽台面柜',size:[1,.9,.6]}).some(v=>v.material==='steel'&&v.size[1]>.5),'单独水槽柜不再画洗碗机门板')
+  for(const [name,size,hidden] of [['灶台地柜',[1.5,.9,.6],'fire'],['吊柜油烟机',[1.5,.75,.36]],['中央空调线性出风口',[1.6,.03,.14],'air']]) {
+    const item={name,size}
+    assert.equal(applianceModel(item),null,name+' 保留原有造型')
+    const g=procedural(item)
+    assert.ok(g.userData.device,name)
+    const lit=()=>{let on=0;g.traverse(o=>{if(o.visible&&(o.isLight?o.intensity>0:o.material?.emissive?.getHex()>0||o.material?.opacity>0&&o.material?.isMeshBasicMaterial)) on++});return on}
+    g.userData.device.update({power:false,level:80},0,.1,0)
+    const off=lit()
+    g.userData.device.update({power:true,level:80},0,.1,900)
+    assert.ok(lit()>off,name+' 开启后有可见效果')
+  }
+})
+
+test('烟灶联动：点火时同房间烟机自动开启，熄火不关烟机，别的房间不受影响',()=>{
+  const hob={id:'h',room:'k',name:'灶台地柜'},hood={id:'o',room:'k',name:'吊柜油烟机'},other={id:'x',room:'b',name:'油烟机'}
+  const items=[hob,hood,other]
+  assert.deepEqual(linkedDevices(items,hob,{power:true}),[hood])
+  assert.deepEqual(linkedDevices(items,hob,{power:false}),[])
+  assert.deepEqual(linkedDevices(items,hob,{level:50}),[])
+  assert.deepEqual(linkedDevices(items,hood,{power:true}),[])
 })

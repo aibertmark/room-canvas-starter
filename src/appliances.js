@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {catalog,identify,supported,stateFor,setState,sceneState,recommend} from './interactions.js'
+import {catalog,identify,supported,stateFor,setState,sceneState,recommend,linkedDevices} from './interactions.js'
 
 const rad=Math.PI/180
 const charcoal=0x263138, ivory=0xe1e4de, steel=0x9fa9aa, brass=0xb69365
@@ -25,7 +25,8 @@ const disk=(g,c,r,d,x,y,z)=>{
 // Local +Z is the operating face. All parts are authored in metres before item scale.
 export function applianceModel(item) {
   const type=identify(item)
-  if(item._model&&/电视背景墙|影音投影墙|家政柜|洗烘|酒柜|水吧|蒸烤|嵌入式双门冰箱|淋浴房|洗手台|水槽台面/.test(item.name)) return null
+  if(item._model&&/电视背景墙|影音投影墙|家政柜|洗烘|酒柜|水吧|蒸烤|嵌入式双门冰箱|淋浴房|洗手台|水槽台面|洗碗机/.test(item.name)) return null
+  if(['hob','hood'].includes(type)||/出风口|回风口/.test(item.name)) return null
   if(!supported(item)||item.asset||['custom','lamp'].includes(type)||type==='tv'&&/电视柜/.test(item.name)) return null
   const [w,h,d]=item.size||catalog[type].size
   const g=group(),z=d/2,fx=catalog[type].effect,a=[]
@@ -154,6 +155,9 @@ export function builtInMotion(item,part) {
     const width=part.size[0]
     return {pivot:[x-width/2,0,d/2],axis:'y',angle:-1.5}
   }
+  if(type==='dishwasher'&&/洗碗机/.test(item.name)&&!/水槽/.test(item.name)&&z>d/2-.025&&y>.09&&y<item.size?.[1]-.06&&['wood','metal'].includes(part.material)) {
+    return {pivot:[0,.1,d/2],axis:'x',angle:1.45}
+  }
   if(type==='washer'&&part.shape==='cylinder'&&part.axis==='z'&&part.size[0]>.29) {
     return {pivot:[x-.2,y,d/2],axis:'y',angle:-1.6}
   }
@@ -183,6 +187,59 @@ export function builtInEffects(g,item,moving) {
       jet.visible=false
       animations.push(s=>{jet.visible=s.power;jet.scale.x=.4+s.level*.01})
     }
+  }
+  if(type==='hob') {
+    // 每个灶眼一圈蓝色火苗，顶端偏橙，强度随火力变化。
+    const burners=/灶台/.test(item.name)?[-.2,.2]:[-w*.25,w*.25],top=/灶台/.test(item.name)?h+.036:h+.026
+    const flame=new T.MeshBasicMaterial({color:0x4f8dff,transparent:true,opacity:.85,depthWrite:false})
+    const tip=new T.MeshBasicMaterial({color:0xff9a3c,transparent:true,opacity:.75,depthWrite:false})
+    const light=new T.PointLight(0x6f9bff,0,1.2,2)
+    light.position.set(0,top+.12,.01);g.add(light)
+    for(const x of burners) {
+      const fire=group(g,x,top,/灶台/.test(item.name)?.01:0)
+      for(let i=0;i<14;i++) {
+        const a=i/14*Math.PI*2,tongue=group(fire,Math.cos(a)*.055,0,Math.sin(a)*.055)
+        const blue=new T.Mesh(new T.ConeGeometry(.009,.04,6),flame);blue.position.y=.02;tongue.add(blue)
+        const end=new T.Mesh(new T.ConeGeometry(.005,.02,6),tip);end.position.y=.048;tongue.add(end)
+        tongue.userData.phase=i*1.7
+      }
+      fire.visible=false
+      animations.push((s,f,dt,now=0)=>{
+        fire.visible=s.power
+        if(!s.power) return
+        const k=.45+s.level*.0075
+        fire.children.forEach(t=>t.scale.set(1,k*(.85+.25*Math.sin(now*.02+t.userData.phase)),1))
+      })
+    }
+    animations.push((s,f,dt,now=0)=>{light.intensity=s.power?(.25+s.level*.006)*(1+.08*Math.sin(now*.03)):0})
+  }
+  if(type==='hood') {
+    // 烟机照明与运转：灯带点亮，吸风口下方有轻微气流。
+    // 柜底常亮灯带不受影响，另在吸风面板下加一块照明面。
+    const hood=/灶台|油烟机/.test(item.name)&&w>1.2?Math.min(.9,w*.45):w
+    const panel=new T.Mesh(new T.BoxGeometry(hood-.2,.004,Math.max(.06,d-.2)),new T.MeshStandardMaterial({color:0x2a2522,emissive:0,roughness:.4}))
+    panel.position.set(0,-.012,0);g.add(panel)
+    animations.push(s=>panel.material.emissive.setHex(s.power?0xfff1d6:0).multiplyScalar(s.level/60))
+    const lamp=new T.SpotLight(0xfff1d6,0,1.6,Math.PI/3,.6,1.5)
+    lamp.position.set(0,-.02,0);lamp.target.position.set(0,-1,0);g.add(lamp,lamp.target)
+    animations.push(s=>{lamp.intensity=s.power?s.level*.03:0})
+  }
+  if(type==='ac'&&/出风口/.test(item.name)) {
+    // 出风示意：风口下方几缕淡蓝气流向下飘散。
+    const air=group(g,0,0,0),mat=new T.MeshBasicMaterial({color:0xbfe3f5,transparent:true,opacity:0,depthWrite:false,side:T.DoubleSide})
+    const n=Math.max(3,Math.round(w/.35))
+    for(let i=0;i<n;i++) {
+      const sheet=new T.Mesh(new T.PlaneGeometry(.2,.55),mat)
+      sheet.position.set(-w/2+(i+.5)*w/n,-.3,d*.15);sheet.rotation.x=-.35
+      sheet.userData.phase=i*.9;air.add(sheet)
+    }
+    air.visible=false
+    animations.push((s,f,dt,now=0)=>{
+      air.visible=s.power
+      if(!s.power) return
+      mat.opacity=.1+s.level*.0012
+      air.children.forEach(m=>{const t=((now*.0006+m.userData.phase)%1);m.position.y=-.12-t*.5;m.scale.y=.6+t*.8})
+    })
   }
   if(['oven','fridge','washer'].includes(type)) g.traverse(o=>{
     if(o.userData.finish==='screen'||o.userData.finish==='glow') {
@@ -306,6 +363,10 @@ export function deviceBank({p,itemHolders,saved,act,texture}) {
   }
   function patch(r,values) {
     Object.assign(r.state,setState(r.item,r.state,values))
+    for(const item of linkedDevices([...records.values()].map(v=>v.item),r.item,values)) {
+      const hood=records.get(item.id)
+      if(hood&&!hood.state.power) Object.assign(hood.state,setState(hood.item,hood.state,{power:true}))
+    }
     if(r.video) {
       if(r.state.power) r.video.play().catch(()=>{})
       else r.video.pause()

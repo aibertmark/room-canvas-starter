@@ -13,7 +13,9 @@ export function mood(name) {
 
 const entries=[
   ['tv','电视',/影音投影墙|电视|television|smart.?tv|\btv\b|^tv[ \d]/i,[1.45,.84,.09],'screen'],
-  ['ac','空调',/空调|air.?condition|^ac\b/i,[.88,.3,.23],'vent'],
+  ['ac','空调',/空调|出风口|air.?condition|^ac\b/i,[.88,.3,.23],'vent'],
+  ['hob','灶具',/灶台|燃气灶|电磁炉|灶具|cooktop|\bhob\b|\bstove\b/i,[.78,.06,.46],'flame'],
+  ['hood','油烟机',/油烟机|烟机|range.?hood/i,[.9,.5,.5],'hood'],
   ['bar','迷你吧',/酒柜|迷你吧|水吧|mini.?bar/i,[.72,.96,.48],'door'],
   ['fridge','冰箱',/冰箱|fridge|refrigerator/i,[.75,1.8,.68],'door'],
   ['washer','洗衣机',/洗烘|家政柜|洗衣机|washer(?!.*dish)|washing.?machine/i,[.6,.86,.62],'drum'],
@@ -79,6 +81,11 @@ export function sceneState(item,name) {
   const type=identify(item),base=mood(name)
   const power=type==='tv'?base.tv:type==='ac'?base.ac:type==='lamp'?['回家','会客'].includes(name):type==='purifier'?name!=='离家':type==='fridge'
   return setState(item,{power,open:false,level:name==='睡眠'?20:80},item.interaction?.scenes?.[name]||{})
+}
+/** 烟灶联动：同一房间的灶具点火时，未停用的油烟机随之开启。熄火后烟机保持运转，由用户关闭。 */
+export function linkedDevices(items,item,patch) {
+  if(identify(item)!=='hob'||patch.power!==true) return []
+  return items.filter(i=>i!==item&&i.room===item.room&&!i.preview&&identify(i)==='hood')
 }
 export function deviceInfo(item) {
   const type=identify(item)
