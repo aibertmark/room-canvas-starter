@@ -1,6 +1,7 @@
 import {applianceModel,builtInMotion,builtInEffects} from './appliances.js'
 import { immerse } from './immersive.js'
 import { archParts, facadeDefaults } from './facade.js'
+import { slidingDoor } from './walk.js'
 export { archParts }
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {fits,cameraSet} from './design.js'
@@ -224,6 +225,24 @@ function ironLeaves(mat, u0, u1, y0, y1) {
   }
   return out
 }
+// 3D 总览中平开门画成打开 90° 贴墙，便于看清房间连通与门扇是否碰家具；推拉、玻璃与铁艺门保持关闭。
+// 门扇按关闭状态生成后绕铰链旋转：内开转向本房间，外开转向另一侧，right 铰链在终点。
+function openLeaves(o, leaves, u0, u1) {
+  if (o.leaf === 'iron' || slidingDoor(o)) return leaves
+  const s = o.swing === 'out' ? -1 : 1, right = o.swing === 'right', uh = right ? u1 : u0, q = right ? -1 : 1
+  const r = (u1 - u0) / 2
+  return leaves.flatMap(l => {
+    const d1 = Math.abs(l.u0 - uh), d2 = Math.abs(l.u1 - uh), lo = Math.min(d1, d2), hi = Math.max(d1, d2), uc = uh + q * (l.th / 2 + .01)
+    const open = (a, b, top = l.y1) => ({ ...l, u0: uc - l.th / 2, u1: uc + l.th / 2, th: Math.max(.005, b - a), off: s * (a + b) / 2, y1: top })
+    // 拱形门扇开启后侧面仍为拱形：按到铰链的距离切竖条，每条高度取圆弧。
+    if (o.top !== 'arch' || hi - lo < .5) return [open(lo, hi)]
+    const n = 14, spring = l.y1 - r
+    return Array.from({ length: n }, (_, i) => {
+      const a = lo + (hi - lo) * i / n, b = lo + (hi - lo) * (i + 1) / n, x = (a + b) / 2 - r
+      return open(a, b, Math.min(l.y1, spring + Math.sqrt(Math.max(0, r * r - x * x))))
+    })
+  })
+}
 function doorLeaves(palette, o, u0, u1, y0, y1) {
   if (u1 - u0 < .2 || y1 - y0 < .5) return []
   if (o.leaf === 'iron') return ironLeaves(palette.frame, u0, u1, y0, y1)
@@ -430,7 +449,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
         wallBox(palette.frame, f1 - bar, f1, fy0, arch ? side : fy1, frameThick, t / 2)
         if (!arch) wallBox(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, t / 2)
         // 关闭状态的门扇；共墙门只在记录一侧绘制，沉浸体验换成可开合的门扇。
-        if (!o.mirror) for (const leaf of doorLeaves(palette, o, f0 + bar, f1 - bar, fy0, fy1 - bar)) {
+        if (!o.mirror) for (const leaf of openLeaves(o, doorLeaves(palette, o, f0 + bar, f1 - bar, fy0, fy1 - bar), f0 + bar, f1 - bar)) {
           const m = wallBox(leaf.mat, leaf.u0, leaf.u1, leaf.y0, leaf.y1, leaf.th, t / 2 + leaf.off, true, leaf.glass)
           if (m) m.userData.doorId = o.id
         }
@@ -901,7 +920,7 @@ export function createScene(host, project, {
         addSeg(palette.frame, f0, f0 + bar, fy0, arch ? side : fy1, frameThick, true, false)
         addSeg(palette.frame, f1 - bar, f1, fy0, arch ? side : fy1, frameThick, true, false)
         if (!arch) addSeg(palette.frame, f0 + bar, f1 - bar, fy1 - bar, fy1, frameThick, true, false)
-        for (const leaf of doorLeaves(palette, o, f0 + bar, f1 - bar, fy0, fy1 - bar)) {
+        for (const leaf of openLeaves(o, doorLeaves(palette, o, f0 + bar, f1 - bar, fy0, fy1 - bar), f0 + bar, f1 - bar)) {
           const m = addSeg(leaf.mat, leaf.u0, leaf.u1, leaf.y0, leaf.y1, leaf.th, true, leaf.glass)
           if (m) { m.position.z += leaf.off; m.userData.doorId = o.id }
         }
