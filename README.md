@@ -111,7 +111,7 @@ Antigravity、Cursor 与 Claude Desktop 使用 JSON 配置，文件位置见[架
 - 住宅条文与结构消防复核资料：`rc_batch_geometry` 的 `set_building`。
 - 导入本机模型、图片、HDR、DXF：`rc_edit_furniture` 的 `import_asset`。
 - 识图与尺寸核验：`rc_floorplan`。识图上传户型图到云端视觉模型，需 `allowCloudAI`。
-- AI 写实精修：`rc_blender_and_render` 的 `enhance`，需 `confirmCloud`。
+- AI 写实精修：`rc_blender_and_render` 的 `enhance`，需 `confirmCloud`。可附最多 3 张风格参考图（`referenceAssets`），默认按参考图识别材质、配色与光线，只学风格不改布局；查看器的精修面板同样支持多张参考图。
 - Poly Haven 与 BlenderKit 素材：`rc_asset_library`，搜索只发关键词，下载需 `confirmDownload`。
 
 需要确认参数的动作都会上传数据或从外网下载，调用前须征得用户同意。渲染服务密钥、本地视频、全屏、VR 与音频授权仅在浏览器中设置。

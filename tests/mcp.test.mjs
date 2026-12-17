@@ -636,6 +636,7 @@ test('原始结构基准、机位、环境光、复核资料、导入素材与�
   await fails('rc_edit_furniture', { action: 'import_asset', sourcePath: join(root, 'x.exe') }, /仅支持/)
   // 云端与外网动作缺少同意参数时直接拒绝，不联网。
   await fails('rc_blender_and_render', { action: 'enhance', sourceFile: 'a.png', confirmCloud: false }, /confirmCloud/)
+  await fails('rc_blender_and_render', { action: 'enhance', sourceFile: 'a.png', confirmCloud: true, referenceAssets: ['a.png', 'b.png', 'c.png', 'd.png'] }, /Too big|最多|3/)
   await fails('rc_floorplan', { action: 'analyze', file: 'floor-plan.png', allowCloudAI: false }, /allowCloudAI/)
   await fails('rc_asset_library', { action: 'download', source: 'polyhaven', assetId: 'brick_wall', confirmDownload: false }, /confirmDownload/)
   // 识图结果核验在本地完成。

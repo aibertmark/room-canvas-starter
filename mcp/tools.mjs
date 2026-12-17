@@ -942,8 +942,9 @@ export function createTools(store) {
       confirmCloud: flag('云端后端与 AI 精修必填。确认用户同意上传场景或图片并可能产生费用').optional(), job: text(64, '任务 ID').optional(), waitSeconds: int(0, 45, '等待任务结束的秒数').optional(),
       position: point3('机位位置').optional(), target: point3('机位看向的点').optional(), name: text(80, '机位名称').optional(), fov: number(15, 120, '视角，度').optional(),
       hdri: text(100, 'private/assets 内的 .hdr/.exr 文件名，none 为清除').optional(), hdriStrength: number(.05, 10, '环境光强度').optional(),
-      sourceFile: text(160, 'private/renders 内的渲染图文件名').optional(), referenceAsset: text(100, 'private/assets 内的参考图文件名').optional(),
-      style: choice(Object.keys(ENHANCE_STYLE_PRESETS), 'AI 精修风格，默认 italian-luxury').optional(), prompt: text(1000, '补充提示词').optional()
+      sourceFile: text(160, 'private/renders 内的渲染图文件名').optional(),
+      referenceAssets: z.array(text(100, 'private/assets 内的参考图文件名')).min(1).max(3).describe('风格参考图，最多 3 张，可先用 import_asset 导入实景照片').optional(),
+      style: choice(Object.keys(ENHANCE_STYLE_PRESETS), 'AI 精修风格。有参考图时默认 from-reference（从参考图识别材质、配色与光线），否则默认 italian-luxury').optional(), prompt: text(1000, '补充提示词').optional()
     },
     actions: {
       status: { about: '查询 Blender 与全部渲染后端。', run: async () => ({ blender: await getBlenderStatus({ root: store.root }).then(({ binary, ...s }) => s), backends: (await store.renders.listBackends()).map(({ id, name, kind, available, reason }) => ({ id, name, kind, available, reason })) }) },
@@ -973,10 +974,10 @@ export function createTools(store) {
         else assign(p.render, args, ['hdri', 'hdriStrength'])
         return { render: { hdri: p.render.hdri || null, hdriStrength: p.render.hdriStrength ?? null } }
       }) },
-      enhance: { about: '把已完成的渲染图交给云端 AI（Gemini）做照片级写实精修。会上传渲染图与可选参考图并可能产生费用，必须 confirmCloud=true，且须先征得用户同意。', need: ['sourceFile', 'confirmCloud'], may: ['referenceAsset', 'style', 'prompt'], run: async args => {
+      enhance: { about: '把已完成的渲染图交给云端 AI（Gemini）做照片级写实精修。可附最多 3 张风格参考图，AI 从参考图识别材质、配色与光线，只学风格不改布局。会上传渲染图与参考图并可能产生费用，必须 confirmCloud=true，且须先征得用户同意。', need: ['sourceFile', 'confirmCloud'], may: ['referenceAssets', 'style', 'prompt'], run: async args => {
         if (args.confirmCloud !== true) throw Error('AI 精修会上传图片到云端，须先征得用户同意并传 confirmCloud=true。')
         store.writable()
-        const result = await enhanceRenderWithAI({ root: store.root, sourceRenderFile: args.sourceFile, referenceAssetFile: args.referenceAsset || '', style: args.style || 'italian-luxury', customPrompt: args.prompt || '' })
+        const result = await enhanceRenderWithAI({ root: store.root, sourceRenderFile: args.sourceFile, referenceAssetFiles: args.referenceAssets || [], style: args.style, customPrompt: args.prompt || '' })
         const now = new Date().toISOString()
         const job = await store.renders.recordExternalJob({ id: result.id, backend: 'ai-enhance', backendName: 'AI 照片级写实精修 (' + result.model + ')', engine: 'photo', samples: 1, width: 1280, height: 720, denoise: true,
           camera: result.sourceRenderFile, status: 'completed', progress: 100, stage: 'AI 精修完成', device: result.styleLabel, outputFile: result.outputFile, outputUrl: result.outputUrl, error: null, createdAt: now, finishedAt: now, durationMs: result.durationMs })

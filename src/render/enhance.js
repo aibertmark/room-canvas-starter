@@ -6,6 +6,15 @@ const safeImageFile = /^[a-z0-9][a-z0-9_-]{0,95}\.(?:png|jpe?g|webp)$/i
 const mimeByExt = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }
 
 export const ENHANCE_STYLE_PRESETS = {
+  'from-reference': {
+    label: '按参考图识别风格（材质、配色、光线跟随参考图）',
+    prompt: [
+      'Transform this exact 3D architectural render into an ultra-photorealistic architectural photograph.',
+      'STRICTLY PRESERVE the exact spatial geometry, camera perspective, wall positions, window/door openings, roof and facade forms, staircase and elevator placement, and furniture layout of the input render — do NOT add, remove, move or resize architectural elements.',
+      'Do not impose any predefined style: the visual style is defined entirely by the reference images that follow.',
+      'Render real-world material detail, physically plausible light and shadow, and professional architectural photography with perfectly vertical lines.'
+    ].join(' ')
+  },
   'italian-luxury': {
     label: '意式轻奢（胡桃木 + 罗马洞石 + 雪花石膏吊灯 + 古铜玻璃）',
     prompt: [
@@ -58,6 +67,23 @@ async function readSafeImage(dir, file) {
   }
 }
 
+/** 精修提示词。有参考图时只描述“如何学习参考图”，不预设具体材质或色调，风格由参考图决定。 */
+export function enhancePrompt({ style = 'italian-luxury', refCount = 0, customPrompt = '' } = {}) {
+  const preset = ENHANCE_STYLE_PRESETS[style] || ENHANCE_STYLE_PRESETS['italian-luxury']
+  const parts = [preset.prompt]
+  if (refCount > 0) {
+    const refs = refCount === 1 ? 'Image 2 is' : `Images 2 to ${refCount + 1} are`
+    parts.push(
+      'Image 1 is the EXACT architectural layout and camera perspective that MUST be preserved faithfully (same walls, openings, roof, stairs, room proportions and viewpoint).',
+      `${refs} STYLE REFERENCES. First identify, from the references themselves, their material types and textures, colour palette, wall, floor, ceiling and facade finishes, furniture, fixture and landscape styling, lighting (time of day, sun quality and direction, colour temperature, artificial light mood) and photographic treatment (contrast, grading, depth of field). Then restyle Image 1 to match them.`,
+      'Learn only the style from the references: never copy their layout, geometry, room count, window positions or camera angle. When a reference shows an exterior and Image 1 is an interior (or the reverse), transfer only the shared palette, materials and light.',
+      style === 'from-reference' ? 'The references are the sole source of style.' : 'Where the selected preset and the references disagree, the references take priority for palette, materials and lighting.'
+    )
+  }
+  if (customPrompt && String(customPrompt).trim()) parts.push('Additional user art direction: ' + String(customPrompt).trim().slice(0, 600))
+  return parts.join('\n\n')
+}
+
 /**
  * 调用 Gemini Nano Banana 图像模型，将 Blender 精确 3D 渲染底图（+ 可选风格参考图）
  * 精修为照片级真实感效果图，严格锁定原 3D 空间结构与比例。
@@ -66,7 +92,8 @@ export async function enhanceRenderWithAI({
   root,
   sourceRenderFile,
   referenceAssetFile = '',
-  style = 'italian-luxury',
+  referenceAssetFiles = [],
+  style,
   customPrompt = ''
 }) {
   const cfg = await loadCloudConfig({ root })
@@ -83,30 +110,19 @@ export async function enhanceRenderWithAI({
   await mkdir(rendersDir, { recursive: true })
 
   const baseImg = await readSafeImage(rendersDir, sourceRenderFile)
-  let refImg = null
-  if (referenceAssetFile) {
-    refImg = await readSafeImage(assetsDir, referenceAssetFile)
-  }
-
-  const preset = ENHANCE_STYLE_PRESETS[style] || ENHANCE_STYLE_PRESETS['italian-luxury']
-  const promptParts = [preset.prompt]
-  if (refImg) {
-    promptParts.push(
-      'Image 1 is the EXACT 3D architectural layout and camera perspective that MUST be preserved faithfully (same walls, openings, staircase/elevator placement, room proportions, and camera viewpoint).',
-      'Image 2 is the VISUAL STYLE & LIGHTING REFERENCE: match Image 2\'s photorealistic material richness, warm golden color temperature, brushed bronze & walnut tones, travertine stone texture, translucent backlit alabaster glow, under-step warm LED lighting, and real-photography camera quality.'
-    )
-  }
-  if (customPrompt && String(customPrompt).trim()) {
-    promptParts.push('Additional user art direction: ' + String(customPrompt).trim().slice(0, 600))
-  }
+  // 最多三张参考图，去重后按顺序附在底图之后。
+  const refFiles = [...new Set([referenceAssetFile, ...(Array.isArray(referenceAssetFiles) ? referenceAssetFiles : [])].map(f => String(f || '').trim()).filter(Boolean))]
+  if (refFiles.length > 3) throw Object.assign(new Error('风格参考图最多 3 张。'), { status: 400 })
+  const refImgs = []
+  for (const f of refFiles) refImgs.push(await readSafeImage(assetsDir, f))
+  style = style && ENHANCE_STYLE_PRESETS[style] ? style : refImgs.length ? 'from-reference' : 'italian-luxury'
+  const preset = ENHANCE_STYLE_PRESETS[style]
 
   const parts = [
-    { text: promptParts.join('\n\n') },
-    { inlineData: { mimeType: baseImg.mimeType, data: baseImg.base64 } }
+    { text: enhancePrompt({ style, refCount: refImgs.length, customPrompt }) },
+    { inlineData: { mimeType: baseImg.mimeType, data: baseImg.base64 } },
+    ...refImgs.map(r => ({ inlineData: { mimeType: r.mimeType, data: r.base64 } }))
   ]
-  if (refImg) {
-    parts.push({ inlineData: { mimeType: refImg.mimeType, data: refImg.base64 } })
-  }
 
   const models = [
     'gemini-3.1-flash-image-preview',
@@ -166,7 +182,8 @@ export async function enhanceRenderWithAI({
     style,
     styleLabel: preset.label,
     sourceRenderFile: baseImg.file,
-    referenceAssetFile: refImg?.file || null,
+    referenceAssetFile: refImgs[0]?.file || null,
+    referenceAssetFiles: refImgs.map(r => r.file),
     outputFile,
     outputUrl: '/renders/' + encodeURIComponent(outputFile),
     durationMs: Date.now() - started,

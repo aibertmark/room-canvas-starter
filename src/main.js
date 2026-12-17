@@ -29,6 +29,7 @@ const patternOptions = [
   ['stone', '水磨石 / 哑光砖']
 ]
 const aiStylePresets = [
+  ['from-reference', '按参考图识别风格（材质、配色、光线跟随参考图）'],
   ['italian-luxury', '意式轻奢（胡桃木+洞石+雪花石吊灯+古铜玻璃）'],
   ['minimalist-warm', '现代极简暖白（微水泥+浅橡木+柔和日光）'],
   ['wabi-sabi', '侘寂原木（肌理艺术漆+复古实木+亚麻）'],
@@ -100,7 +101,7 @@ function start({ project: initial, source, readOnly, revision }) {
   let mepKind = 'all'
   const aiEnhanceOpts = {
     style: 'italian-luxury',
-    referenceAssetFile: '',
+    referenceAssetFiles: [],
     customPrompt: ''
   }
   const libState = {
@@ -1021,21 +1022,22 @@ function start({ project: initial, source, readOnly, revision }) {
     const refInput = el('input')
     refInput.type = 'file'
     refInput.accept = '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp'
+    refInput.multiple = true
     refInput.hidden = true
+    // 最多三张参考图，例如室内一张、外立面一张。上传后风格默认切换为“按参考图识别”。
     refInput.onchange = async () => {
-      const f = refInput.files?.[0]
-      if (!f) return
+      const files = [...(refInput.files || [])].slice(0, 3 - aiEnhanceOpts.referenceAssetFiles.length)
+      if (!files.length) { refInput.value = ''; return notify('参考图最多 3 张，请先清空再上传。') }
       try {
-        const safeName = 'styleref_' + Date.now().toString(36) + (f.name.match(/\.(?:png|jpe?g|webp)$/i)?.[0]?.toLowerCase() || '.jpg')
-        const res = await fetch('/api/assets', {
-          method: 'POST',
-          headers: { 'x-asset-name': safeName },
-          body: await f.arrayBuffer()
-        })
-        const data = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(data.error || '上传参考图失败。')
-        aiEnhanceOpts.referenceAssetFile = data.file
-        notify('已载入风格参考图：' + data.file + '。点击下方任意渲染图的「AI 照片级精修」即可按此质感出图。')
+        for (const [i, f] of files.entries()) {
+          const safeName = 'styleref_' + Date.now().toString(36) + i + (f.name.match(/\.(?:png|jpe?g|webp)$/i)?.[0]?.toLowerCase() || '.jpg')
+          const res = await fetch('/api/assets', { method: 'POST', headers: { 'x-asset-name': safeName }, body: await f.arrayBuffer() })
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok) throw new Error(data.error || '上传参考图失败。')
+          aiEnhanceOpts.referenceAssetFiles.push(data.file)
+        }
+        if (aiEnhanceOpts.style === 'italian-luxury') aiEnhanceOpts.style = 'from-reference'
+        notify('已载入 ' + aiEnhanceOpts.referenceAssetFiles.length + ' 张风格参考图。精修时会从参考图识别材质、配色与光线，只学风格不照搬布局。')
         render()
       } catch (err) {
         notify(err.message || '上传参考图失败。')
@@ -1050,13 +1052,14 @@ function start({ project: initial, source, readOnly, revision }) {
     aiBox.append(
       el('small', '写实风格预设'), styleSel,
       refInput,
-      button(aiEnhanceOpts.referenceAssetFile ? '更换风格参考图（已载入）' : '上传风格参考图（可选，如您喜欢的效果图）', () => refInput.click(), 'muted full'),
-      ...(aiEnhanceOpts.referenceAssetFile ? [(() => {
+      button(aiEnhanceOpts.referenceAssetFiles.length ? '添加风格参考图（已载入 ' + aiEnhanceOpts.referenceAssetFiles.length + '/3）' : '上传风格参考图（可选，最多 3 张，如实景照片或喜欢的效果图）', () => refInput.click(), 'muted full'),
+      ...aiEnhanceOpts.referenceAssetFiles.map((file, i) => {
         const preview = el('img', '', 'ai-ref-preview')
-        preview.src = '/assets/' + encodeURIComponent(aiEnhanceOpts.referenceAssetFile)
-        preview.alt = '风格参考图'
+        preview.src = '/assets/' + encodeURIComponent(file)
+        preview.alt = '风格参考图 ' + (i + 1)
         return preview
-      })()] : []),
+      }),
+      ...(aiEnhanceOpts.referenceAssetFiles.length ? [button('清空参考图', () => { aiEnhanceOpts.referenceAssetFiles = []; render() }, 'muted full')] : []),
       el('small', '补充风格描述（可选）'), promptIn,
       el('p', '原理：用下方 Blender 渲染出的精确 3D 透视图锁定墙体/门窗/比例，再用 Gemini 图像模型精修出照片级材质与灯光。')
     )
@@ -1073,7 +1076,7 @@ function start({ project: initial, source, readOnly, revision }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             sourceRenderFile: job.outputFile,
-            referenceAssetFile: aiEnhanceOpts.referenceAssetFile,
+            referenceAssetFiles: aiEnhanceOpts.referenceAssetFiles,
             style: aiEnhanceOpts.style,
             customPrompt: aiEnhanceOpts.customPrompt,
             camera: job.camera || ''

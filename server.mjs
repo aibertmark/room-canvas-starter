@@ -678,7 +678,8 @@ export async function createViewer({ root = here, example = false } = {}) {
           root,
           sourceRenderFile: String(opts.sourceRenderFile || ''),
           referenceAssetFile: String(opts.referenceAssetFile || ''),
-          style: String(opts.style || 'italian-luxury'),
+          referenceAssetFiles: Array.isArray(opts.referenceAssetFiles) ? opts.referenceAssetFiles.slice(0, 3).map(String) : [],
+          style: opts.style ? String(opts.style) : undefined,
           customPrompt: String(opts.customPrompt || '')
         })
         const nowIso = new Date().toISOString()

@@ -86,6 +86,7 @@ const allowed = new Set([
   'tests/cad.test.mjs',
   'tests/ceiling.test.mjs',
   'tests/facade.test.mjs',
+  'tests/enhance.test.mjs',
   'tests/calibrate.test.mjs',
   'tests/design.test.mjs',
   'tests/dxf.test.mjs',
