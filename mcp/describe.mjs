@@ -1,4 +1,5 @@
 import { deviceInfo } from '../src/interactions.js'
+import { facadeDefaults, roofClusters } from '../src/facade.js'
 import { furnishings, estimate, resolveWalls, sharedEdges } from '../src/design.js'
 import { formatLevel, openingSill, partitionLength, roomArea, roomBounds, roomContour, roomElevation, roomLevel, roomWalls } from '../src/geometry.js'
 import { housingReport } from '../src/review.js'
@@ -45,9 +46,16 @@ export function describeStair(project) {
     flights: core.flights.map(f => ({ from: f.from, to: f.to, rise: round(f.rise), risers: f.risers, riserMm: Math.round(f.riser * 1000) })) }
 }
 
+function describeFacade(project) {
+  if (!project.facade) return { enabled: false, note: '未开启外立面，可用 rc_set_style_and_lighting 的 set_facade 开启' }
+  return { enabled: true, ...facadeDefaults, ...project.facade, roofs: roofClusters(project).map(c => ({ level: c.level, rooms: c.rooms,
+    bounds: { x: round(c.x0), z: round(c.z0), width: round(c.x1 - c.x0), depth: round(c.z1 - c.z0) }, eave: round(c.top, 2),
+    ridge: round(c.top + (c.alongZ ? c.x1 - c.x0 : c.z1 - c.z0) / 2 * Math.tan(c.pitch), 2), ridgeAlong: c.alongZ ? '南北' : '东西' })) }
+}
+
 function describeOpening(o) {
   return { id: o.id, kind: o.kind, wall: o.wall, offset: round(o.offset), width: round(o.width), height: o.height, sill: openingSill(o),
-    ...(o.swing ? { swing: o.swing } : {}), ...(o.glass ? { glass: o.glass } : {}), ...(o.mirror ? { mirrored: true } : {}) }
+    ...(o.swing ? { swing: o.swing } : {}), ...(o.glass ? { glass: o.glass } : {}), ...(o.leaf ? { leaf: o.leaf } : {}), ...(o.top ? { top: o.top } : {}), ...(o.mirror ? { mirrored: true } : {}) }
 }
 
 function counts(openings) {
@@ -81,6 +89,7 @@ export function summarize({ design, project, scheme, source, revision }, { level
       }
     }),
     stair: describeStair(project),
+    facade: describeFacade(project),
     partitions: (project.walls || []).filter(w => level == null || roomLevel(w) === level)
       .map(w => ({ id: w.id, name: w.name, type: w.arc ? 'arc' : 'straight', material: w.material, length: round(partitionLength(w)), level: roomLevel(w), openings: (w.openings || []).length })),
     materials: project.materials.map(m => ({ id: m.id, name: m.name, surface: m.surface, color: m.color, ...(m.unitPrice != null ? { unitPrice: m.unitPrice } : {}) })),

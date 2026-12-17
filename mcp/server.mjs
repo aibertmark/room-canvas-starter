@@ -15,6 +15,7 @@ const instructions = `Room Canvas 本地户型与装修设计工具。
 - 先用 rc_get_summary 取得房间、材质 ID，修改单间前用 rc_get_room_detail 查看墙下标与门窗。
 - 平面上北下南，X 向东，Z 向南，长度默认米，柜体、加工与机电标高为毫米，墙下标从 0 开始。
 - 写入前自动校验与备份，失败不会改动文件。影响较大的修改先用 dryRun=true 预演，完成后用 rc_run_audit 复查。返回的 newRisks 是本次修改新增的风险。
+- 外立面与坡屋顶用 rc_set_style_and_lighting 的 set_facade，rc_get_summary 的 facade 列出参数与屋顶。门扇样式与拱顶用 rc_edit_opening 的 leaf、top。同层不同标高（入户台阶、错层踏步）用 rc_check_circulation 查步行路线，结果不是无障碍通行。
 - 设备与场景先调用 rc_get_interactions。rc_configure_device 绑定模型节点，rc_control_devices 按 ID 独立操作，rc_set_experience 设置环境或场景。只控制虚拟状态。
 - 误操作用 rc_manage_snapshots 的 undo 回滚。
 - 不要把推测尺寸写成实测值。解锁尺寸、标记已核实、云端 AI、云端渲染和永久删除都须先征得用户同意。

@@ -16,6 +16,8 @@ import { buildBreakerSchedule } from '../src/mep.js'
 import { cabinetDefaults, cabinetReview, checks, circulation, defaults as reviewDefaults, nodeSchedule } from '../src/review.js'
 import { ceilingDefaults } from '../src/ceiling.js'
 import { facadeDefaults, roofClusters } from '../src/facade.js'
+import { visualModel } from '../src/visual.js'
+import { navigation, routeTo } from '../src/walk.js'
 import { placeStair, removeStair, stairCore, stairOptions, suggestStair } from '../src/stair.js'
 import { alignShared, arrange, auditProject, moveRoom, serviceReport } from '../src/studio.js'
 import { styleMaterials, styleThemes } from '../src/visual.js'
@@ -840,15 +842,26 @@ export function createTools(store) {
   })
   define('rc_check_circulation', {
     title: '通行验算', annotations: readOnlyHint,
-    description: '估算两点间连续通行的最窄净宽。同层同标高按平面路径，跨层经已核实的电梯或坡道连接。属保守筛查，不可用作消防疏散或无障碍验收。',
-    shape: { from: roomKey, to: roomKey, mode: choice(['auto', 'same_floor', 'accessible'], '默认 auto，同标高用平面路径，否则用跨层路径').optional(), fromPoint: point('起点，仅同层').optional(), toPoint: point('终点，仅同层').optional(),
+    description: '估算两点间连续通行的最窄净宽。同层同标高按平面路径；同层不同标高（入户台阶、错层踏步）按沉浸体验的行走规则找路线，结果不是无障碍通行；跨层经已核实的电梯或坡道连接。属保守筛查，不可用作消防疏散或无障碍验收。',
+    shape: { from: roomKey, to: roomKey, mode: choice(['auto', 'same_floor', 'steps', 'accessible'], '默认 auto：同标高用平面路径，同层不同标高经台阶步行，跨层用无障碍路径').optional(), fromPoint: point('起点，仅同层').optional(), toPoint: point('终点，仅同层').optional(),
       cabinetsOpen: flag('按柜门全开计算').optional(), width: int(100, 5000, '目标净宽，毫米').optional(), height: int(100, 5000, '目标净高，毫米').optional(), sill: int(0, 500, '最大门槛，毫米').optional(), scheme: scheme.optional() },
     run: async args => {
       const { project } = await store.view(args.scheme)
       const from = findRoom(project, args.from), to = findRoom(project, args.to)
       const rules = assign({ ...reviewDefaults, ...project.review }, args, ['width', 'height', 'sill'])
       const flat = roomLevel(from) === roomLevel(to) && Math.abs(roomElevation(from) - roomElevation(to)) < 1e-8
-      const mode = args.mode && args.mode !== 'auto' ? args.mode : flat ? 'same_floor' : 'accessible'
+      const mode = args.mode && args.mode !== 'auto' ? args.mode : flat ? 'same_floor' : roomLevel(from) === roomLevel(to) ? 'steps' : 'accessible'
+      if (mode === 'steps') {
+        // 与沉浸体验同一套行走规则：门按全开，台阶脚下标高连续变化，护栏与挡墙按高度阻挡。
+        if (roomLevel(from) !== roomLevel(to)) throw Error('steps 仅用于同层房间。')
+        const model = visualModel(project), nav = navigation(model)
+        for (const d of nav.doors) d.progress = 1
+        const start = nav.spawn(model.rooms.find(r => r.id === from.id)), path = start && routeTo(nav, start, model.rooms.find(r => r.id === to.id))
+        const via = [...new Set((path || []).flatMap(q => nav.ramps.filter(v => Math.abs(nav.floor(q, v.level) - v.low) > .01 && Math.abs(nav.floor(q, v.level) - v.low - v.rise) > .01 &&
+          Math.hypot(q[0] - v.center[0], q[1] - v.center[1]) < Math.max(v.width, v.depth)).map(v => v.name)))]
+        return { mode, passes: Boolean(path), accessible: false, rules, ...(path ? { lengthM: round(path.reduce((n, q, i) => i ? n + Math.hypot(q[0] - path[i - 1][0], q[1] - path[i - 1][1]) : 0, 0), 2), via, path: simplify(path) } : { reason: '找不到经台阶的步行路线，请检查门洞与台阶位置。' }),
+          note: '按人体半宽 0.19 m 找路，门按全开；经台阶的路线不满足无障碍要求，需要无障碍时用 mode=accessible。' }
+      }
       if (mode === 'same_floor') {
         if (Boolean(args.fromPoint) !== Boolean(args.toPoint)) throw Error('fromPoint 与 toPoint 需同时提供。')
         const route = circulation(project, from.id, to.id, rules, args.cabinetsOpen, args.fromPoint ? [args.fromPoint, args.toPoint] : [], from === to)

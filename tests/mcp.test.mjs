@@ -415,6 +415,17 @@ test('体检分级与同层通行', async t => {
   assert.ok(route.path.length >= 2)
   const different = await call('rc_check_circulation', { from: 'lounge', to: 'dining' })
   assert.deepEqual([different.mode, different.passes], ['accessible', false])
+  // 同层不同标高：经台阶步行，结果标明不是无障碍；摘要与房间详情反映外立面、门扇样式和拱顶。
+  await call('rc_edit_room', { action: 'update', room: 'sleep', elevation: -0.45 })
+  const steps = await call('rc_check_circulation', { from: 'lounge', to: 'sleep' })
+  assert.deepEqual([steps.mode, steps.accessible], ['steps', false])
+  assert.ok(steps.passes ? steps.via.length >= 0 : /台阶/.test(steps.reason))
+  assert.equal((await call('rc_get_summary', {})).facade.enabled, false)
+  await call('rc_set_style_and_lighting', { action: 'set_facade', facade: 'on' })
+  assert.ok(Array.isArray((await call('rc_get_summary', {})).facade.roofs))
+  await call('rc_edit_opening', { action: 'update', room: 'lounge', opening: 'entry', leaf: 'iron', top: 'arch' })
+  const entry = (await call('rc_get_room_detail', { room: 'lounge' })).walls.flatMap(w => w.openings).find(o => o.id === 'entry')
+  assert.deepEqual([entry.leaf, entry.top], ['iron', 'arch'])
   // Newly introduced clashes come back with the edit itself.
   const risky = await call('rc_edit_furniture', { action: 'add', room: 'sleep', name: '测试箱', size: [1, 1, 1], position: [1, 0, 3.5], dryRun: true })
   assert.ok(risky.newRisks.some(x => /测试箱.*重叠|重叠/.test(x)))

@@ -88,7 +88,7 @@ export function navigation(p) {
     const r=p.rooms.find(v=>v.id===it.room)
     if(!r) continue
     const b=roomBounds(r),[w,h,d]=(it.size||[1,1,1]).map((v,i)=>v*(it.scale?.[i]??1))
-    ramps.push({level:roomLevel(r),center:[b.x+it.position[0],b.z+it.position[2]],yaw:it.rotation?.[1]||0,
+    ramps.push({name:it.name,level:roomLevel(r),center:[b.x+it.position[0],b.z+it.position[2]],yaw:it.rotation?.[1]||0,
       width:w,depth:d,low:roomElevation(r)+it.position[1],rise:h,reach:.35})
   }
   // 坡道局部坐标：u 横向，v 沿上坡方向，从低端 0 到高端 depth。
