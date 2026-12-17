@@ -303,7 +303,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
       range.oninput=()=>{v.state.level=+range.value;output.textContent=range.value+'%'}
       range.onchange=save
       row.append(range,output)
-      if(v.type==='tv') {
+      if(v.type==='tv'&&(!v.item.asset||v.bound?.some(b=>b.action==='screen'))) {
         const label=document.createElement('label'),input=document.createElement('input')
         input.type='file';input.accept='video/*'
         input.onchange=async()=>{
@@ -313,7 +313,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
         }
         label.append('本机视频',input);row.append(label)
       }
-      if(v.item.asset&&(!v.bound?.length||v.missing.length)) {
+      if(v.item.asset&&(!v.bound?.length||v.missing.length||v.type==='tv'&&!v.bound.some(b=>b.action==='screen'))) {
         const note=document.createElement('small')
         note.textContent=v.entry.model?'部分动作没有可用节点，请在家具面板绑定。':'等待模型载入'
         row.append(note)
@@ -647,7 +647,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     rig.position.set(pos[0],base+eye(room),pos[1])
     rig.rotation.y=yaw
     if(!xr) {camera.position.set(0,0,0);camera.rotation.set(pitch,0,0)}
-    bank.update(dt,now)
+    if(bank.update(dt,now)) controls()
     world.update(dt,now,room,show,[...bank.records.values()].some(v=>v.type==='tv'&&v.state.power))
     const carClosed=!!trip?.inCar
     for(const v of rooms) v.root.visible=!carClosed

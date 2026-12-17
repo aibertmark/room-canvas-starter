@@ -3351,8 +3351,15 @@ function start({ project: initial, source, readOnly, revision }) {
     next.rooms.forEach(r=>{r.finishes=plans[scheme][r.id]||r.finishes})
     const ok=await persistProject(next)
     if(ok) {
-      writeExperience(project,snapshot)
+      historyStack.undo.push(historyStack.lastJson)
+      if(historyStack.undo.length>40) historyStack.undo.shift()
+      historyStack.redo.length=0
+      project=next
       historyStack.lastJson=captureSnapshot()
+      syncHistoryUI()
+      document.querySelector('dialog.rc-tour')?.addEventListener('close',()=>{
+        if(project===next) rebuildSceneNow()
+      },{once:true})
     }
     return ok
   }

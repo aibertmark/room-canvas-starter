@@ -1,4 +1,4 @@
-import {applianceModel} from './appliances.js'
+import {applianceModel,builtInMotion,builtInEffects} from './appliances.js'
 import { immerse } from './immersive.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {fits,cameraSet} from './design.js'
@@ -60,7 +60,7 @@ function buildProceduralItem(item, palette, wood, style) {
   }
   if (item._model) {
     // One mesh per material keeps a fully furnished house light.
-    const groups = new Map()
+    const groups = new Map(),moving=[]
     for (const part of item._model) {
       const [w, h, d] = part.size
       const geo = part.shape === 'box' ? (part.round > .004 ? new RoundedBoxGeometry(w, h, d, 2, part.round) : new THREE.BoxGeometry(w, h, d))
@@ -70,6 +70,19 @@ function buildProceduralItem(item, palette, wood, style) {
         if (part.axis === 'x') geo.rotateZ(Math.PI / 2)
         if (part.axis === 'z') geo.rotateX(Math.PI / 2)
         geo.scale(w, h, d)
+      }
+      const motion=builtInMotion(item,part)
+      if(motion) {
+        const pivot=new THREE.Group()
+        pivot.position.fromArray(motion.pivot)
+        const [color,roughness,metalness]=modelMaterials[part.material]||modelMaterials.dark
+        const mat=part.material==='wood'?wood:new THREE.MeshStandardMaterial({color,roughness,metalness})
+        const mesh=new THREE.Mesh(geo,mat)
+        mesh.userData.finish=part.material
+        mesh.position.fromArray(part.center).sub(pivot.position)
+        pivot.add(mesh);grp.add(pivot)
+        moving.push({...motion,pivot})
+        continue
       }
       geo.translate(...part.center)
       if (!groups.has(part.material)) groups.set(part.material, [])
@@ -83,9 +96,11 @@ function buildProceduralItem(item, palette, wood, style) {
       if (style && key === 'accent') mat.color.set(style.accent)
       if (style && key === 'metal') mat.color.set(style.trim)
       const mesh = new THREE.Mesh(mergeGeometries(list), mat)
+      mesh.userData.finish=key
       mesh.userData.isGlass = key === 'glass'
       grp.add(mesh)
     }
+    builtInEffects(grp,item,moving)
     return grp
   }
   const box = (mat, w, h, d, x = 0, y = h / 2, z = 0) => {
@@ -681,6 +696,7 @@ export function createScene(host, project, {
           delete o.userData.use
           delete o.userData.rcItemId
           delete o.userData.device
+          delete o.userData.cabinet
           delete o.userData.fixture
           o.userData.rcNode=gltf.parser.associations.get(o)?.nodes
         })

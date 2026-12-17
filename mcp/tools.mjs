@@ -715,6 +715,7 @@ export function createTools(store) {
       remove_cabinet: { about: '移除柜体设置及加工记录。', need: ['item'], run: args => edit(args, p => {
         const item = itemOf(p, args.item)
         delete item.cabinet
+        delete item.cabinetState
         delete item.shop
         return {}
       }) },

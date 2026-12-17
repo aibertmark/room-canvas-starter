@@ -1,3 +1,4 @@
+import {identify} from './interactions.js'
 // 程序化家具家电模型。只描述基本体，不依赖渲染库，浏览器三维视图与 Blender 共用。
 // 局部坐标：原点在占地中心的地面，+X 向右，+Y 向上，+Z 为正面。尺寸为米。
 
@@ -482,11 +483,49 @@ const models = [
 ]
 
 /** 按名称匹配模型。未匹配时返回 null，由渲染端使用旧的通用造型。 */
+// Static equivalents for the offline builder. Animated front assemblies live in appliances.js.
+function applianceParts(b,type,w,h,d) {
+  const z=d/2
+  if(type==='tv') {
+    b.box('dark',w,h,d)
+    b.box('screen',w*.98,h*.96,.004,0,h*.02,z+.003)
+  } else if(type==='fan') {
+    b.cyl('dark',Math.min(w,d)*.44,.035)
+    b.cyl('steel',.02,h*.76)
+    b.cyl('steel',w*.47,.06,0,h-w*.53,0,'z')
+    b.cyl('dark',w*.41,.04,0,h-w*.53,.04,'z')
+    b.cyl('metal',w*.08,.03,0,h-w*.53,.075,'z')
+  } else if(['water','coffee','faucet','shower'].includes(type)) {
+    const tap=type==='faucet'||type==='shower'
+    b.box(tap?'steel':'dark',w*(tap?.16:1),h,d*.35,0,0,-d*.3)
+    b.box(tap?'steel':'white',w,h*(tap?.05:.24),d,0,h*(tap?.87:.62))
+    if(!tap){b.box('steel',w,h*.08,d);b.cyl('white',w*.2,h*.25,0,h*.08,d*.2)}
+  } else {
+    b.box('white',w,h,d-.02,0,0,-.01)
+    if(['washer','dryer'].includes(type)) {
+      const r=Math.min(w*.36,h*.31)
+      b.cyl('steel',r,.026,0,h*.44,z,'z')
+      b.cyl('dark',r*.85,.01,0,h*.44,z+.017,'z')
+      b.box('screen',w*.8,h*.09,.02,0,h*.84,z)
+    } else if(['ac','purifier'].includes(type)) {
+      for(let i=0;i<5;i++) b.box('dark',w*.8,h*.022,.012,0,h*(.14+i*.04),z)
+    } else {
+      b.box(['microwave','oven','bar'].includes(type)?'dark':'steel',w*.99,h*.98,.022,0,h*.01,z-.01)
+      b.box('metal',w*.71,.022,.026,0,h*.78,z+.012)
+    }
+  }
+}
+
 export function itemModel(item) {
   const label = item.name || ''
   const hit = models.find(([pattern]) => pattern.test(label))
-  if (!hit) return null
   const b = builder(), [w, h, d] = item.size || [.9, .8, .9]
+  const type=identify(item)
+  if(!hit || (type==='washer'&&!/家政柜|洗烘/.test(label)) || (type==='fridge'&&!/嵌入|双门/.test(label))) {
+    if(['none','cabinet','custom','lamp'].includes(type)) return null
+    applianceParts(b,type,w,h,d)
+    return b.parts
+  }
   hit[1](b, w, h, d, label)
   return b.parts
 }

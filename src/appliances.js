@@ -25,6 +25,7 @@ const disk=(g,c,r,d,x,y,z)=>{
 // Local +Z is the operating face. All parts are authored in metres before item scale.
 export function applianceModel(item) {
   const type=identify(item)
+  if(item._model&&/电视背景墙|影音投影墙|家政柜|洗烘|酒柜|水吧|蒸烤|嵌入式双门冰箱|淋浴房|洗手台|水槽台面/.test(item.name)) return null
   if(!supported(item)||item.asset||['custom','lamp'].includes(type)||type==='tv'&&/电视柜/.test(item.name)) return null
   const [w,h,d]=item.size||catalog[type].size
   const g=group(),z=d/2,fx=catalog[type].effect,a=[]
@@ -138,6 +139,58 @@ export function applianceModel(item) {
   return g
 }
 
+// Keep built-in cabinetry intact. Only movable faces are separated before static meshes merge.
+export function builtInMotion(item,part) {
+  const [w,,d]=item.size||[.9,.8,.9], [x,y,z]=part.center
+  const type=identify(item)
+  if(type==='fridge'&&/双门/.test(item.name)&&z>d/2-.024) {
+    const sign=x<0?-1:1
+    return {pivot:[sign*w/2,0,d/2],axis:'y',angle:sign*1.73}
+  }
+  if(type==='oven'&&/蒸烤/.test(item.name)&&z>d/2-.021&&y>.715&&y<1.71) {
+    return {pivot:[0,y>1.21?1.22:.72,d/2],axis:'x',angle:1.42}
+  }
+  if(type==='bar'&&/水吧|酒柜/.test(item.name)&&part.material==='wood'&&z>d/2-.02&&y<.86) {
+    const width=part.size[0]
+    return {pivot:[x-width/2,0,d/2],axis:'y',angle:-1.5}
+  }
+  if(type==='washer'&&part.shape==='cylinder'&&part.axis==='z'&&part.size[0]>.29) {
+    return {pivot:[x-.2,y,d/2],axis:'y',angle:-1.6}
+  }
+}
+export function builtInEffects(g,item,moving) {
+  const [w,h,d]=item.size||[.9,.8,.9],type=identify(item),animations=[]
+  for(const {pivot,axis,angle} of moving) animations.push((s,f)=>{pivot.rotation[axis]=angle*f})
+  if(type==='washer'&&/家政柜|洗烘/.test(item.name)) {
+    for(const i of [0,1]) {
+      const rotor=group(g,-w/2+.62*(i+.5),.42,d/2+.028)
+      for(let j=0;j<3;j++) {
+        const blade=group(rotor)
+        blade.rotation.z=j*2*Math.PI/3
+        box(blade,steel,.068,.018,.006,.104,0,0)
+      }
+      animations.push((s,f,dt)=>{rotor.visible=f<.1;if(s.power) rotor.rotation.z+=dt*s.level*.06})
+    }
+  }
+  if(['shower','faucet'].includes(type)||type==='bar'&&/水吧/.test(item.name)) {
+    const shower=type==='shower',sink=/水槽/.test(item.name),bar=type==='bar'
+    const top=shower?h-.11:bar?1.16:sink?h+.34:1.06
+    const z=shower?-d/2+.36:bar?.01:-d/2+(sink?.25:.21)
+    const len=shower?h-.15:bar?.245:sink?.33:.1
+    const xs=shower?[-.08,-.04,0,.04,.08]:bar?[w/2-.36]:sink?[-w*.14]:w>1.35?[-w/4,w/4]:[0]
+    for(const x of xs) {
+      const jet=box(g,0x6fbddd,.009,len,.009,x,top-len/2,z)
+      jet.visible=false
+      animations.push(s=>{jet.visible=s.power;jet.scale.x=.4+s.level*.01})
+    }
+  }
+  if(['oven','fridge','washer'].includes(type)) g.traverse(o=>{
+    if(o.userData.finish==='screen'||o.userData.finish==='glow') {
+      animations.push(s=>o.material.emissive.setHex(s.power?0xffab57:0).multiplyScalar(s.level/70))
+    }
+  })
+  if(animations.length) g.userData.device={update:(...args)=>animations.forEach(fn=>fn(...args))}
+}
 // Transform a single glTF node without changing the source model or sibling instances.
 export function bindMotion(node,b) {
   const p=node.position.clone(),q=node.quaternion.clone(),axis=new T.Vector3()
@@ -195,22 +248,24 @@ export function deviceBank({p,itemHolders,saved,act,texture}) {
     r.bound=bindings
     const videoScreen=mesh=>{
       const backup=mesh.material
-      const active=new T.MeshBasicMaterial({map:texture,toneMapped:false})
+      const active=new T.MeshBasicMaterial({map:texture,toneMapped:false,side:T.DoubleSide})
       const off=new T.MeshBasicMaterial({color:0x10171a})
-      updates.push(()=>{active.map=r.video?.readyState>=2?r.film:texture;mesh.material=state.power?active:off})
+      updates.push(()=>{active.map=r.video?.readyState>=2?r.film:texture;active.color.setScalar(state.level/80);mesh.material=state.power?active:off})
       dispose.push(()=>{mesh.material=backup;active.dispose();off.dispose()})
     }
-    if(animated?.screen) videoScreen(animated.screen)
-    if(type==='tv'&&!animated?.screen&&!item.asset) {
+    if(animated?.screen&&!bindings.some(b=>b.action==='screen')) videoScreen(animated.screen)
+    if(type==='tv'&&!animated?.screen&&!item.asset&&!bindings.some(b=>b.action==='screen')) {
       const [w,h,d]=item.size||[2,.48,.45]
-      const mesh=box(model,0x111111,w*.635,.79,.01,0,h+.65,-d*.25+.03)
+      const face=item._model?.find(v=>v.material==='screen'||v.material==='linen')
+      const mesh=face?box(model,0x111111,face.size[0],face.size[1],.008,face.center[0],face.center[1],face.center[2]+.008)
+        :box(model,0x111111,w*.635,.79,.01,0,h+.65,-d*.25+.03)
       dispose.push(()=>{mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose()})
       videoScreen(mesh)
     }
     for(const b of bindings) {
       const node=b.node===-1?model:nodes.get(b.node)
       if(!node) {r.missing.push(b.node);continue}
-      setUse(node,b.trigger)
+      if(b.action==='button'||!bindings.some(v=>v.node===b.node&&v.action==='button')) setUse(node,b.trigger)
       if(['rotate','slide','spin'].includes(b.action)) {
         const motion=bindMotion(node,b)
         updates.push(dt=>motion.apply(b.trigger==='power'?r.enabled:r.f,dt,state.level))
@@ -231,6 +286,12 @@ export function deviceBank({p,itemHolders,saved,act,texture}) {
         if(!count) r.missing.push(b.node)
       }
     }
+    if(type==='lamp'&&!item.asset) model.traverse(o=>{
+      if(!o.isMesh||!o.material?.emissive||o.material.emissive.getHex()===0) return
+      const original=o.material.emissiveIntensity
+      updates.push(()=>{o.material.emissiveIntensity=state.power?state.level/60:0})
+      dispose.push(()=>{o.material.emissiveIntensity=original})
+    })
     if(type==='lamp'||type==='custom'&&!bindings.length) {
       const lamp=new T.PointLight('#ffe0ae',0,3)
       lamp.position.y=(item.size?.[1]||1)*.85
@@ -264,12 +325,15 @@ export function deviceBank({p,itemHolders,saved,act,texture}) {
       try {await v.play();r.state.power=true}catch(e){release(r);throw e}
     },
     update(dt,now) {
+      let changed=false
       for(const r of records.values()) {
+        if(r.model&&r.entry.model&&r.entry.model!==r.model) changed=true
         attach(r)
         r.f=T.MathUtils.damp(r.f,+r.state.open,8,dt)
         r.enabled=T.MathUtils.damp(r.enabled,+r.state.power,8,dt)
         for(const fn of r.updates) fn(dt,now)
       }
+      return changed
     },
     dispose(){for(const r of records.values()){release(r);for(const fn of r.dispose.reverse()) fn()}}
   }

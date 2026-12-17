@@ -8,17 +8,7 @@ export function segmentGap([x,z],[a,b],[c,d]) {
   const dx=c-a,dz=d-b,t=clamp(((x-a)*dx+(z-b)*dz)/(dx*dx+dz*dz||1),0,1)
   return Math.hypot(x-a-dx*t,z-b-dz*t)
 }
-export const presets={
-  回家:[80,65,85,3200,true,false,true],
-  会客:[100,90,100,4000,true,false,true],
-  观影:[0,16,0,2600,false,true,true],
-  睡眠:[0,5,0,2100,false,false,true],
-  离家:[0,0,0,3500,false,false,false]
-}
-export function mood(name) {
-  const [down,cove,main,k,curtain,tv,ac]=presets[name]
-  return {down,cove,main,k,curtain,sheer:curtain,tv,ac,fridge:false,bar:false,window:false}
-}
+export {mood,presets} from './interactions.js'
 export function stairPath(core,flight,up=true) {
   const {angles,base,riser,rise}=flight
   const point=(v,y)=>[...core.local(core.edge+.38,v),y]
@@ -63,7 +53,10 @@ export function navigation(p) {
       const left=along(w,o.offset),right=along(w,o.offset+o.width)
       const center=along(w,o.offset+o.width/2)
       const id='opening:'+JSON.stringify([level,...center.map(v=>Math.round(v*1000))])
-      if(!openings.some(v=>v.id===id)) openings.push({id,o,w,level,r,left,right,center})
+      const previous=openings.findIndex(v=>v.id===id)
+      const entry={id,o,w,level,r,left,right,center}
+      if(previous<0) openings.push(entry)
+      else if(openings[previous].o.mirror&&!o.mirror) openings[previous]=entry
       if(o.kind==='window'||openingSill(o)>.05||o.height<1.7) continue
       solid(o.offset+.04)
       cursor=o.offset+o.width-.04

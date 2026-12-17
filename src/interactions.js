@@ -1,22 +1,33 @@
 // Shared by the viewer, validator and stdio MCP server. No executable actions in project data.
-import {mood,presets} from './walk.js'
+export const presets={
+  回家:[80,65,85,3200,true,false,true],
+  会客:[100,90,100,4000,true,false,true],
+  观影:[0,16,0,2600,false,true,true],
+  睡眠:[0,5,0,2100,false,false,true],
+  离家:[0,0,0,3500,false,false,false]
+}
+export function mood(name) {
+  const [down,cove,main,k,curtain,tv,ac]=presets[name]
+  return {down,cove,main,k,curtain,sheer:curtain,tv,ac,fridge:false,bar:false,window:false}
+}
+
 const entries=[
-  ['tv','电视',/电视|television|smart.?tv|\btv\b|^tv[_\d]/i,[1.45,.84,.09],'screen'],
+  ['tv','电视',/影音投影墙|电视|television|smart.?tv|\btv\b|^tv[ \d]/i,[1.45,.84,.09],'screen'],
   ['ac','空调',/空调|air.?condition|^ac\b/i,[.88,.3,.23],'vent'],
-  ['bar','迷你吧',/迷你吧|水吧|mini.?bar/i,[.72,.96,.48],'door'],
+  ['bar','迷你吧',/酒柜|迷你吧|水吧|mini.?bar/i,[.72,.96,.48],'door'],
   ['fridge','冰箱',/冰箱|fridge|refrigerator/i,[.75,1.8,.68],'door'],
-  ['washer','洗衣机',/洗衣机|washer(?!.*dish)|washing.?machine/i,[.6,.86,.62],'drum'],
+  ['washer','洗衣机',/洗烘|家政柜|洗衣机|washer(?!.*dish)|washing.?machine/i,[.6,.86,.62],'drum'],
   ['dryer','烘干机',/烘干机|干衣机|dryer/i,[.6,.86,.62],'drum'],
   ['dishwasher','洗碗机',/洗碗机|dish.?washer/i,[.6,.83,.59],'door'],
   ['microwave','微波炉',/微波炉|microwave/i,[.54,.34,.43],'heat'],
-  ['oven','烤箱',/烤箱|烤炉|oven/i,[.6,.59,.57],'heat'],
+  ['oven','烤箱',/蒸烤|烤箱|烤炉|oven/i,[.6,.59,.57],'heat'],
   ['coffee','咖啡机',/咖啡机|coffee.?maker|espresso|coffee.?machine/i,[.32,.42,.4],'pour'],
   ['water','饮水机',/饮水机|water.?dispens/i,[.33,1.08,.36],'pour'],
   ['purifier','空气净化器',/空气净化|air.?purifier/i,[.34,.72,.32],'vent'],
   ['fan','风扇',/风扇|电扇|\bfan\b|ceiling.?fan/i,[.48,1.15,.42],'spin'],
-  ['toilet','智能马桶',/马桶|toilet|bidet/i,[.42,.76,.72],'lid'],
-  ['faucet','感应水龙头',/龙头|faucet|水嘴/i,[.16,.32,.23],'pour'],
-  ['shower','花洒',/花洒|shower.?head/i,[.34,2.12,.4],'pour'],
+  ['toilet','智能马桶',/马桶|坐便|toilet|bidet/i,[.42,.76,.72],'lid'],
+  ['faucet','感应水龙头',/洗手台|水槽台面|龙头|faucet|水嘴/i,[.16,.32,.23],'pour'],
+  ['shower','花洒',/淋浴房|花洒|shower.?head/i,[.34,2.12,.4],'pour'],
   ['lamp','灯具',/吊灯|落地灯|台灯|壁灯|lamp/i,[.34,1.56,.34],'light'],
   ['custom','自定义',null,[1,1,1],'custom'],
   ['none','无交互',null,[1,1,1],'none']
@@ -38,7 +49,7 @@ export function identify(item) {
   if(item.cabinet) return 'cabinet'
   if(item.interaction?.type) return item.interaction.type
   for(const label of [item.name,item.asset,item.spec]) {
-    const type=label&&patterns.find(v=>v[2].test(label))?.[0]
+    const type=label&&patterns.find(v=>v[2].test(String(label).replace(/[_-]+/g,' ')))?.[0]
     if(type) return type
   }
   return 'none'
@@ -78,7 +89,7 @@ export function stamp(target) {target.stamp=globalThis.crypto.randomUUID();retur
 export function checkConfig(item,nodes) {
   const config=item.interaction
   if(!config) return
-  if(item.cabinet&&config.type!=='none') throw Error('定制柜通过原柜体面板控制')
+  if(item.cabinet) return checkConfig({...item,cabinet:undefined},nodes)
   if(!supported(item)) {
     if(Object.keys(config).some(k=>!['type','stamp'].includes(k))) throw Error('未启用交互，不能配置设备动作')
     return
@@ -91,6 +102,8 @@ export function checkConfig(item,nodes) {
     const key=b.node+':'+(['rotate','slide','spin'].includes(b.action)?'motion':b.action)
     if(seen.has(key)) throw Error('同一节点的动作重复或运动冲突')
     seen.add(key)
+    if(b.action==='screen'&&b.trigger!=='power') throw Error('屏幕动作请绑定电源')
+    if(b.action==='light'&&(b.amount<=0||b.amount>20)) throw Error('发光强度应大于 0 且不超过 20')
     if(b.action==='screen'&&identify(item)!=='tv') throw Error('屏幕动作需要电视模板')
     if(b.action==='slide'&&Math.abs(b.amount)>10) throw Error('滑动距离不能超过 10 米')
     if(b.action!=='button'&&b.amount===0) throw Error('动作幅度不能为 0')
