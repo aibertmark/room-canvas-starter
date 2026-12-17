@@ -2142,7 +2142,8 @@ export function createScene(host, project, {
     footTex.dispose()
     rippleTex.dispose()
     const geometries = new Set()
-    const materials = new Set(Object.values(palette))
+    // 外立面材质是一组嵌套对象（含栏杆样式字符串），只释放其中的材质。
+    const materials = new Set([...Object.values(palette), ...Object.values(palette.facade || {})].filter(m => m?.isMaterial))
     const shared = new Set(rooms.flatMap(room => Object.values(room.materials)))
     scene.traverse(obj => {
       if (obj.geometry) geometries.add(obj.geometry)
