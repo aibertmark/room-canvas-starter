@@ -71,7 +71,7 @@ A、B 从同一份项目开始，分别编辑布局、材质和价格。切换�
 
 ## 接入 AI 智能体（MCP）
 
-仓库自带本地 MCP Server，通过标准 stdio 协议提供 18 个工具和只读资源，支持 MCP 的智能体可以直接读取、修改、体检和出图。先执行 `npm ci --ignore-scripts`，再把下面的命令登记到客户端，路径换成仓库的绝对路径。
+仓库自带本地 MCP Server，通过标准 stdio 协议提供 20 个工具和只读资源，支持 MCP 的智能体可以直接读取、修改、体检和出图。先执行 `npm ci --ignore-scripts`，再把下面的命令登记到客户端，路径换成仓库的绝对路径。
 
 ```sh
 # Claude Code
@@ -101,6 +101,20 @@ Antigravity、Cursor 与 Claude Desktop 使用 JSON 配置，文件位置见[架
 - **回滚**。让智能体执行 `rc_manage_snapshots` 的 `undo`，或在页面的历史备份中恢复。智能体每次会话首次写入前另存一份备份。
 
 智能体读取的户型数据会进入它所用的模型服务，接入前请确认该服务的数据处理方式。工具默认只用本地规则，云端 AI 规划与云端渲染须显式开启。
+
+### 查看器功能与 MCP 对照
+
+查看器中的户型、门窗、隔墙、楼梯电梯、家具与定制柜、材质灯光、吊顶、外立面、水电暖通、体检通行、施工图、Blender 与渲染、方案库、设备场景均可经 MCP 完成。另外：
+
+- 原始结构基准：`rc_manage_snapshots` 的 `baseline_status`、`lock_baseline`（覆盖已有基准需 `replaceBaseline`）。
+- 渲染机位与环境光：`rc_blender_and_render` 的 `list_cameras`、`add_camera`、`update_camera`、`delete_camera`、`set_environment`。
+- 住宅条文与结构消防复核资料：`rc_batch_geometry` 的 `set_building`。
+- 导入本机模型、图片、HDR、DXF：`rc_edit_furniture` 的 `import_asset`。
+- 识图与尺寸核验：`rc_floorplan`。识图上传户型图到云端视觉模型，需 `allowCloudAI`。
+- AI 写实精修：`rc_blender_and_render` 的 `enhance`，需 `confirmCloud`。
+- Poly Haven 与 BlenderKit 素材：`rc_asset_library`，搜索只发关键词，下载需 `confirmDownload`。
+
+需要确认参数的动作都会上传数据或从外网下载，调用前须征得用户同意。渲染服务密钥、本地视频、全屏、VR 与音频授权仅在浏览器中设置。
 
 ### 使用 MCP 操作设备
 

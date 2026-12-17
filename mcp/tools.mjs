@@ -1,13 +1,15 @@
 import { interactionTools } from './interaction.mjs'
+import { libraryTools } from './library.mjs'
+import { validateProject } from '../src/validate.js'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
 import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from '../src/blender.js'
 import { generateBoqCsv, generateCadDxf, generateCadSvg, sheetTitles } from '../src/cad.js'
 import { calibrateProjectDimensions } from '../src/calibrate.js'
 import { cameraSet, estimate, inspectDesign, optimizePlacement, resolveWalls, routeInside } from '../src/design.js'
-import { accessibleRoute, buildingReport, fabrication, holePattern, linkFields, linkIssues, linkKeys, machiningFields, signature } from '../src/detail.js'
+import { activities, stairFields, fireFields, accessibleRoute, buildingReport, fabrication, holePattern, linkFields, linkIssues, linkKeys, machiningFields, signature } from '../src/detail.js'
 import { planFurnitureWithAI } from '../src/furniture-ai.js'
 import { decomposeDefaultFurniture, furniturePresets } from '../src/furnish.js'
 import { arcPoint, formatLevel, roomBounds, roomContour, roomElevation, roomLevel, roomWalls } from '../src/geometry.js'
@@ -21,7 +23,8 @@ import { navigation, routeTo } from '../src/walk.js'
 import { placeStair, removeStair, stairCore, stairOptions, suggestStair } from '../src/stair.js'
 import { alignShared, arrange, auditProject, moveRoom, serviceReport } from '../src/studio.js'
 import { styleMaterials, styleThemes } from '../src/visual.js'
-import { deleteProject, listBackups, listProjects, loadBaseline, restoreBackup, saveProjectAs, switchProject } from '../server.mjs'
+import { deleteProject, listBackups, listProjects, loadBaseline, restoreBackup, savePrivateAsset, saveProjectAs, switchProject } from '../server.mjs'
+import { ENHANCE_STYLE_PRESETS, enhanceRenderWithAI } from '../src/render/enhance.js'
 import { describeItem, describeRoom, describeStair, find, findRoom, kelvinOf, round, summarize } from './describe.mjs'
 
 // ---- 参数积木。保持为扁平对象，兼容只支持 JSON Schema 子集的客户端。 ----
@@ -33,6 +36,7 @@ const flag = note => z.boolean().describe(note)
 const hexColor = note => z.string().regex(/^#[0-9a-fA-F]{6}$/).describe(note + '，#rrggbb')
 const coord = note => number(-1000, 1000, note)
 const point = note => z.array(z.number()).length(2).describe(note + '，[x, z]，全局坐标，米')
+const point3 = note => z.array(z.number().min(-1000).max(1000)).length(3).describe(note + '，[x, y, z]，全局坐标，米，y 为标高')
 const triple = note => z.array(z.number()).length(3).describe(note)
 const many = (item, note, max = 128) => z.array(item).min(1).max(max).describe(note)
 const roomKey = text(80, '房间 ID，或唯一的房间名')
@@ -439,6 +443,11 @@ export function createTools(store) {
       mode: choice(['copy', 'startX', 'centerX', 'endX', 'gapX', 'startZ', 'centerZ', 'endZ', 'gapZ'], '复制、按包围框对齐、等距').optional(),
       dx: coord('副本 X 偏移').optional(), dz: coord('副本 Z 偏移').optional(), preferRoom: roomKey.describe('冲突时优先保留的房间').optional(),
       bothSchemes: flag('同时修复 A、B 两案').optional(),
+      building: z.strictObject({
+        ...Object.fromEntries(Object.entries({ ...activities, ...stairFields }).map(([k, t]) => [k, choice(['yes', 'no', 'unknown'], t).optional()])),
+        ...Object.fromEntries(Object.entries(fireFields).map(([k, t]) => [k, (k === 'exits' ? int(0, 1000, t) : number(0, 1e7, t)).optional()])),
+        source: text(100, '资料依据，如原设计图号或物业证明').optional()
+      }).describe('住宅装修条文、疏散楼梯与消防复核资料。只填已核实的信息，未知填 unknown').optional(),
       overall: z.strictObject({ width: span.optional(), depth: span.optional() }).describe('整体实测').optional(),
       floorTargets: many(z.strictObject({ level: levelKey, width: span.optional(), depth: span.optional(), height: span.optional() }), '楼层实测', 55).optional(),
       roomTargets: many(z.strictObject({ room: roomKey, width: span.optional(), depth: span.optional(), height: span.optional() }), '房间实测').optional(),
@@ -512,6 +521,10 @@ export function createTools(store) {
         if (!p.render?.layout?.stairWell) throw Error('当前没有贯通楼梯。')
         removeStair(p)
         return {}
+      }) },
+      set_building: { about: '录入住宅装修条文、疏散楼梯与消防复核资料（查看器「住宅条文复核」「结构消防复核」中的各项），返回复核结论。按项合并，不要把推测写成已核实。', need: ['building'], run: args => edit(args, p => {
+        p.building = { ...p.building, ...args.building }
+        return { building: p.building, report: buildingReport(p.building).map(r => r.join(' · ')) }
       }) },
       set_project: { about: '修改标题、墙厚或通行目标。', may: ['title', 'wallThicknessMm', 'review'], run: args => edit(args, p => {
         assign(p, args, ['title', 'wallThicknessMm', 'review'])
@@ -639,7 +652,8 @@ export function createTools(store) {
       allowCloudAI: flag('允许把房间尺寸与需求发给已配置的云端模型，默认 false，仅用本地规则。须先征得用户同意').optional(),
       layout: z.array(z.strictObject({ preset: choice(furniturePresets.map(f => f.key), '款式').optional(), id: text(48, '家具 ID').optional(), name: text(80, '名称，决定造型').optional(),
         position: triple('[x, y, z]，米'), rotationDeg: number(-360, 360, '水平转角，度').optional(), size: triple('宽、高、深，米').optional() })).min(1).max(80).describe('整间家具清单').optional(),
-      cabinet: cabinetShape.optional(), shop: shopShape.optional(), pattern: patternShape.optional(), ...common
+      cabinet: cabinetShape.optional(), shop: shopShape.optional(), pattern: patternShape.optional(), ...common,
+      sourcePath: text(1000, '本机文件的绝对路径（GLB/GLTF 模型、PNG/JPG/WebP 图片、HDR/EXR 环境光、DXF、PDF）').optional(), assetName: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,90}$/i).describe('保存为的文件名（不含扩展名），默认取原文件名').optional(),
     },
     actions: {
       add: { about: '新增，需 preset，或 name 与 size。默认放在房间中心。', need: ['room'], may: ['preset', 'id', ...itemProps], run: args => edit(args, p => {
@@ -689,6 +703,17 @@ export function createTools(store) {
         if (clashes.length) throw Error('布局有冲突，未写入：' + [...new Set(clashes.map(i => i.text))].slice(0, 20).join('；'))
         return { replaced: existing.length, items: added.map(i => ({ id: i.id, name: i.name })) }
       }) },
+      import_asset: { about: '把本机文件导入为项目素材（private/assets），相当于查看器的上传。模型可再用 add 或 update 的 asset 摆放，图片可用于识图与 AI 精修参考，HDR 用于环境光。', need: ['sourcePath'], may: ['assetName'], run: async ({ sourcePath, assetName }) => {
+        store.writable()
+        if (!path.isAbsolute(sourcePath)) throw Error('sourcePath 须为绝对路径。')
+        const ext = path.extname(sourcePath).toLowerCase()
+        if (!/^\.(?:png|jpe?g|webp|pdf|dxf|glb|gltf|hdr|exr)$/.test(ext)) throw Error('仅支持 GLB、GLTF、PNG、JPG、WebP、HDR、EXR、DXF、PDF。')
+        const info = await lstat(sourcePath).catch(() => null)
+        if (!info?.isFile()) throw Error('找不到该文件，或路径不是普通文件。')
+        const base = (assetName || path.basename(sourcePath, ext)).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+/, '').slice(0, 90) || 'asset'
+        const saved = await savePrivateAsset(base + ext, await readFile(sourcePath), { root: store.root })
+        return { file: saved.file, size: saved.size, ...(saved.dxf ? { dxf: { entities: saved.dxf.entities?.length ?? undefined } } : {}) }
+      } },
       unpack_defaults: { about: '把默认软装拆为独立家具。', need: ['room'], run: args => edit(args, p => {
         const room = findRoom(p, args.room)
         if (room.customFurnished) throw Error('该房间已是独立家具模式。')
@@ -914,10 +939,49 @@ export function createTools(store) {
       exportGlb: flag('同时导出 GLB').optional(), collection: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('只导出指定集合').optional(), room: roomKey.optional(), scheme: scheme.optional(), dryRun: dryRun.optional(),
       backend: choice(['local-metal', 'modal', 'runpod', 'colab-cli', 'colab-drive'], '默认 local-metal').optional(), engine: choice(['cycles', 'eevee'], '引擎').optional(), samples: int(1, 4096, '采样').optional(),
       width: int(128, 7680, '像素宽').optional(), height: int(128, 7680, '像素高').optional(), denoise: flag('降噪').optional(), camera: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('机位 ID').optional(), rebuild: flag('渲染前重建场景，默认 true').optional(),
-      confirmCloud: flag('云端后端必填。确认用户同意上传场景并可能产生费用').optional(), job: text(64, '任务 ID').optional(), waitSeconds: int(0, 45, '等待任务结束的秒数').optional()
+      confirmCloud: flag('云端后端与 AI 精修必填。确认用户同意上传场景或图片并可能产生费用').optional(), job: text(64, '任务 ID').optional(), waitSeconds: int(0, 45, '等待任务结束的秒数').optional(),
+      position: point3('机位位置').optional(), target: point3('机位看向的点').optional(), name: text(80, '机位名称').optional(), fov: number(15, 120, '视角，度').optional(),
+      hdri: text(100, 'private/assets 内的 .hdr/.exr 文件名，none 为清除').optional(), hdriStrength: number(.05, 10, '环境光强度').optional(),
+      sourceFile: text(160, 'private/renders 内的渲染图文件名').optional(), referenceAsset: text(100, 'private/assets 内的参考图文件名').optional(),
+      style: choice(Object.keys(ENHANCE_STYLE_PRESETS), 'AI 精修风格，默认 italian-luxury').optional(), prompt: text(1000, '补充提示词').optional()
     },
     actions: {
       status: { about: '查询 Blender 与全部渲染后端。', run: async () => ({ blender: await getBlenderStatus({ root: store.root }).then(({ binary, ...s }) => s), backends: (await store.renders.listBackends()).map(({ id, name, kind, available, reason }) => ({ id, name, kind, available, reason })) }) },
+      list_cameras: { about: '列出全部渲染机位。', may: ['scheme'], run: async ({ scheme }) => ({ cameras: ((await store.view(scheme)).project.cameras || []).map(c => ({ id: c.id, name: c.name, room: c.room, position: c.position, target: c.target, fov: c.fov })) }) },
+      add_camera: { about: '按指定位置与看向点新建机位，相当于在查看器中保存当前视角。', need: ['position', 'target'], may: ['name', 'room', 'fov', 'camera', 'scheme', 'dryRun'], run: args => edit(args, p => {
+        p.cameras ??= []
+        const id = args.camera || 'cam_custom_' + randomUUID().slice(0, 6)
+        if (p.cameras.some(c => c.id === id)) throw Error('机位 ID 已存在：' + id)
+        const cam = { id, name: args.name || '自定义视角 ' + (p.cameras.length + 1), position: args.position, target: args.target, ...(args.fov ? { fov: args.fov } : {}), ...(args.room ? { room: findRoom(p, args.room).id } : {}) }
+        p.cameras.push(cam)
+        return { camera: cam }
+      }) },
+      update_camera: { about: '修改机位名称、位置、看向点、视角或所属房间。', need: ['camera'], may: ['name', 'position', 'target', 'fov', 'room', 'scheme', 'dryRun'], run: args => edit(args, p => {
+        const cam = find(p.cameras || [], args.camera, '机位')
+        assign(cam, args, ['name', 'position', 'target', 'fov'])
+        if (args.room) cam.room = findRoom(p, args.room).id
+        return { camera: cam }
+      }) },
+      delete_camera: { about: '删除机位。', need: ['camera'], may: ['scheme', 'dryRun'], run: args => edit(args, p => {
+        const cam = find(p.cameras || [], args.camera, '机位')
+        p.cameras = p.cameras.filter(c => c !== cam)
+        return { deleted: cam.id }
+      }) },
+      set_environment: { about: '设置渲染环境光 HDRI 与强度。hdri 为 none 时恢复默认日光。HDRI 文件可用 rc_asset_library 下载或 rc_edit_furniture 的 import_asset 导入。', may: ['hdri', 'hdriStrength', 'scheme', 'dryRun'], run: args => edit(args, p => {
+        p.render ??= {}
+        if (args.hdri === 'none') { delete p.render.hdri; delete p.render.hdriStrength }
+        else assign(p.render, args, ['hdri', 'hdriStrength'])
+        return { render: { hdri: p.render.hdri || null, hdriStrength: p.render.hdriStrength ?? null } }
+      }) },
+      enhance: { about: '把已完成的渲染图交给云端 AI（Gemini）做照片级写实精修。会上传渲染图与可选参考图并可能产生费用，必须 confirmCloud=true，且须先征得用户同意。', need: ['sourceFile', 'confirmCloud'], may: ['referenceAsset', 'style', 'prompt'], run: async args => {
+        if (args.confirmCloud !== true) throw Error('AI 精修会上传图片到云端，须先征得用户同意并传 confirmCloud=true。')
+        store.writable()
+        const result = await enhanceRenderWithAI({ root: store.root, sourceRenderFile: args.sourceFile, referenceAssetFile: args.referenceAsset || '', style: args.style || 'italian-luxury', customPrompt: args.prompt || '' })
+        const now = new Date().toISOString()
+        const job = await store.renders.recordExternalJob({ id: result.id, backend: 'ai-enhance', backendName: 'AI 照片级写实精修 (' + result.model + ')', engine: 'photo', samples: 1, width: 1280, height: 720, denoise: true,
+          camera: result.sourceRenderFile, status: 'completed', progress: 100, stage: 'AI 精修完成', device: result.styleLabel, outputFile: result.outputFile, outputUrl: result.outputUrl, error: null, createdAt: now, finishedAt: now, durationMs: result.durationMs })
+        return { job: publicJob(job) }
+      } },
       add_cameras: { about: '为房间添加三个推荐机位。', need: ['room'], may: ['scheme', 'dryRun'], run: args => edit(args, p => {
         const room = findRoom(p, args.room), taken = new Set((p.cameras ??= []).map(c => c.id))
         const added = cameraSet(resolveWalls(p).rooms.find(r => r.id === room.id)).map(c => ({ ...c, id: taken.has(c.id) ? newId('view') : c.id }))
@@ -969,12 +1033,29 @@ export function createTools(store) {
   define('rc_manage_snapshots', {
     title: '方案库与回滚', annotations: writeHint,
     description: '管理 private/projects/ 方案库，并从历史备份恢复。每次写入自动备份，轮转保留 20 份。本会话首次写入前另存一份 session- 备份。恢复或载入会替换整个项目（含 A/B 两案），当前版本先行备份。',
-    shape: { file: text(160, '备份文件名').optional(), slug: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).describe('方案标识').optional(), title: text(80, '方案标题').optional(), overwrite: flag('允许覆盖同名方案').optional(), confirm: flag('确认永久删除，须先征得用户同意').optional() },
+    shape: { file: text(160, '备份文件名').optional(), slug: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/).describe('方案标识').optional(), title: text(80, '方案标题').optional(), overwrite: flag('允许覆盖同名方案').optional(), confirm: flag('确认永久删除，须先征得用户同意').optional(), replaceBaseline: flag('覆盖已有原始结构基准，须先征得用户同意').optional() },
     actions: {
       list: { about: '列出方案库与历史备份。', run: async () => store.example ? { projects: [], backups: [], note: '只读示例没有方案库。' } : { projects: await listProjects({ root: store.root }), backups: await listBackups({ root: store.root }), sessionBackup: store.sessionBackup } },
       save_as: { about: '把当前项目另存到方案库。', need: ['title'], may: ['slug', 'overwrite'], run: async args => {
         store.writable()
         return store.exclusive(async () => saveProjectAs((await store.view()).full, { root: store.root, title: args.title, slug: args.slug, overwrite: args.overwrite === true }))
+      } },
+      baseline_status: { about: '查询原始结构基准（拆改图对比用）是否已锁定。', run: async () => {
+        const b = store.example ? null : await loadBaseline({ root: store.root })
+        return b ? { exists: true, title: b.title, rooms: b.rooms.length } : { exists: false, note: '尚未锁定。用 lock_baseline 锁定当前户型。' }
+      } },
+      lock_baseline: { about: '把当前启用方案锁定为原始结构基准，供 rc_export_cad 的 demolition 拆改图对比。已有基准时需 replaceBaseline=true，须先征得用户同意。', may: ['replaceBaseline'], run: async args => {
+        store.writable()
+        return store.exclusive(async () => {
+          const old = await loadBaseline({ root: store.root })
+          if (old && args.replaceBaseline !== true) throw Error('已有原始结构基准（' + old.rooms.length + ' 个房间）。覆盖前请征得用户同意，并传 replaceBaseline=true。')
+          const valid = validateProject((await store.view()).project)
+          const dir = path.join(store.root, 'private'), temp = path.join(dir, '.baseline-' + randomUUID() + '.json')
+          await mkdir(dir, { recursive: true })
+          await writeFile(temp, JSON.stringify(valid, null, 2) + '\n')
+          await rename(temp, path.join(dir, 'baseline.json'))
+          return { saved: true, rooms: valid.rooms.length, replaced: Boolean(old) }
+        })
       } },
       load: { about: '载入方案替换当前项目。', need: ['slug'], run: ({ slug }) => store.replace(o => switchProject(slug, o)).then(r => ({ saved: true, loaded: slug, title: r.project.title, revision: r.revision })) },
       undo: { about: '恢复到最近一次写入之前。再次执行等于重做。', run: () => store.replace(async o => {
@@ -994,6 +1075,7 @@ export function createTools(store) {
   })
 
   interactionTools(store,{define,edit,common,readOnlyHint,itemOf})
+  libraryTools(store, { define, edit })
   return tools
 }
 

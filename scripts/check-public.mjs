@@ -24,6 +24,7 @@ const allowed = new Set([
   'index.html',
   'mcp/describe.mjs',
   'mcp/interaction.mjs',
+  'mcp/library.mjs',
   'mcp/server.mjs',
   'mcp/store.mjs',
   'mcp/tools.mjs',

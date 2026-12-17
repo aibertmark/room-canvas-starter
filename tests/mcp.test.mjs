@@ -16,7 +16,7 @@ import { createViewer, savePrivateProject } from '../server.mjs'
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const toolNames = ['rc_get_summary', 'rc_get_room_detail', 'rc_edit_room', 'rc_edit_opening', 'rc_edit_wall', 'rc_batch_geometry',
   'rc_set_style_and_lighting', 'rc_edit_furniture', 'rc_plan_mep', 'rc_run_audit', 'rc_check_circulation', 'rc_export_cad',
-  'rc_blender_and_render', 'rc_manage_snapshots','rc_get_interactions','rc_configure_device','rc_control_devices','rc_set_experience']
+  'rc_blender_and_render', 'rc_manage_snapshots','rc_get_interactions','rc_configure_device','rc_control_devices','rc_set_experience','rc_floorplan','rc_asset_library']
 
 // Every test works on a copy of the fictional samples in a temporary directory.
 async function workspace(t, sample = 'tour.json') {
@@ -59,7 +59,7 @@ const file = root => join(root, 'private', 'project.json')
 const disk = async root => JSON.parse(await readFile(file(root), 'utf8'))
 const roomOf = (p, id) => p.rooms.find(r => r.id === id)
 
-test('stdio 进程完成握手，列出 18 个工具与只读资源，输出不混入日志', async t => {
+test('stdio 进程完成握手，列出 20 个工具与只读资源，输出不混入日志', async t => {
   const root = await workspace(t)
   const transport = new StdioClientTransport({ command: process.execPath, args: [join(repo, 'mcp', 'server.mjs'), '--tour', '--root', root], stderr: 'ignore' })
   const client = new Client({ name: 'stdio-test', version: '1.0.0' })
@@ -603,4 +603,42 @@ test('交互 MCP 检查模型节点与只读边界',async t=>{
   const trial=await ro.call('rc_control_devices',{commands:[{item:'cabinet01',open:true}]})
   assert.equal(trial.saved,false)
   assert.equal(trial.readOnly,true)
+})
+
+test('原始结构基准、机位、环境光、复核资料、导入素材与需同意的云端动作', async t => {
+  const root = await workspace(t)
+  const { call, fails } = await connect(t, { root })
+  // 原始结构基准：锁定后覆盖须明确同意。
+  assert.equal((await call('rc_manage_snapshots', { action: 'baseline_status' })).exists, false)
+  assert.equal((await call('rc_manage_snapshots', { action: 'lock_baseline' })).saved, true)
+  assert.equal((await call('rc_manage_snapshots', { action: 'baseline_status' })).exists, true)
+  await fails('rc_manage_snapshots', { action: 'lock_baseline' }, /replaceBaseline/)
+  assert.equal((await call('rc_manage_snapshots', { action: 'lock_baseline', replaceBaseline: true })).replaced, true)
+  // 机位：新建、改名、列出、删除。
+  const cam = (await call('rc_blender_and_render', { action: 'add_camera', position: [1, 1.6, 1], target: [3, 1.2, 3], name: '客厅对角', room: 'lounge', fov: 55 })).camera
+  await call('rc_blender_and_render', { action: 'update_camera', camera: cam.id, name: '客厅对角 二' })
+  assert.ok((await call('rc_blender_and_render', { action: 'list_cameras' })).cameras.some(c => c.id === cam.id && c.name === '客厅对角 二'))
+  await call('rc_blender_and_render', { action: 'delete_camera', camera: cam.id })
+  assert.ok(!(await disk(root)).cameras?.some(c => c.id === cam.id))
+  // 环境光强度与清除。
+  assert.equal((await call('rc_blender_and_render', { action: 'set_environment', hdriStrength: 1.5 })).render.hdriStrength, 1.5)
+  assert.equal((await call('rc_blender_and_render', { action: 'set_environment', hdri: 'none' })).render.hdri, null)
+  // 复核资料按项合并并返回结论。
+  const building = await call('rc_batch_geometry', { action: 'set_building', building: { frame: 'no', expand: 'no', height: 12, source: '原设计图' } })
+  assert.equal(building.building.frame, 'no')
+  assert.ok(building.report.length > 0)
+  await fails('rc_batch_geometry', { action: 'set_building', building: { frame: 'maybe' } }, /Invalid/)
+  // 导入本机素材。
+  const src = join(root, 'Floor Plan.png')
+  await writeFile(src, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'))
+  assert.equal((await call('rc_edit_furniture', { action: 'import_asset', sourcePath: src })).file, 'floor-plan.png')
+  await fails('rc_edit_furniture', { action: 'import_asset', sourcePath: 'relative.png' }, /绝对路径/)
+  await fails('rc_edit_furniture', { action: 'import_asset', sourcePath: join(root, 'x.exe') }, /仅支持/)
+  // 云端与外网动作缺少同意参数时直接拒绝，不联网。
+  await fails('rc_blender_and_render', { action: 'enhance', sourceFile: 'a.png', confirmCloud: false }, /confirmCloud/)
+  await fails('rc_floorplan', { action: 'analyze', file: 'floor-plan.png', allowCloudAI: false }, /allowCloudAI/)
+  await fails('rc_asset_library', { action: 'download', source: 'polyhaven', assetId: 'brick_wall', confirmDownload: false }, /confirmDownload/)
+  // 识图结果核验在本地完成。
+  const audit = await call('rc_floorplan', { action: 'audit', data: { rooms: [{ id: 'a', name: '客厅', x: 0, z: 0, width: 4, depth: 3, height: 30 }] } })
+  assert.ok(audit.ok && audit.warnings.some(w => w.code === 'abnormal_height'))
 })
