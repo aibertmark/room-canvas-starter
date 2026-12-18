@@ -571,11 +571,34 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       holder.add(styled)
       if (!item.preview) itemHolders.set(item.id, { holder, styled, item, roomId: data.id, bounds, elev, cabinet:styled.userData.cabinet })
 
-      if (item.asset && !item._parts?.length) {
+      if (item.asset && (!item._parts?.length || item._cabAsset)) {
         loadModel(item.asset).then(sceneObj => {
           if (!sceneObj) return
-          styled.visible = false
           const clone = sceneObj.clone(true)
+          const cabinet=styled.userData.cabinet
+          if (cabinet) {
+            // Root nodes use closed, item-local coordinates. Keep the current
+            // motion progress even if the user opened a door during loading.
+            const parts=clone.children.map(node=>[node,node.userData.rcPart])
+            if (!parts.length || parts.some(([,tag])=>typeof tag!=='string' ||
+                !tag.startsWith('cab_') || !cabinet.groups.has(tag.slice(4))) ||
+                [...cabinet.groups.keys()].some(key=>!parts.some(([,tag])=>tag==='cab_'+key))) return
+            for(const pivot of cabinet.groups.values()) {
+              for(const face of pivot.children) face.visible=false
+            }
+            for(const [node,tag] of parts) {
+              const key=tag.slice(4), pivot=cabinet.groups.get(key)
+              if(key==='left'||key==='right') node.position.sub(pivot.position)
+              node.traverse(o=>{tagItem(o);registerMesh(o)})
+              pivot.add(node)
+            }
+            redraw()
+            return
+          }
+          styled.visible = false
+          if (item.sourceId?.startsWith('fx-v1:') && item.interaction) {
+            builtInEffects(clone,item,[])
+          }
           clone.traverse(o => {
             tagItem(o)
             registerMesh(o)

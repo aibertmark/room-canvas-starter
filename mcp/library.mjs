@@ -33,7 +33,7 @@ export function libraryTools(store, { define, edit }) {
 
   define('rc_asset_library', {
     title: '在线素材库', shared: ['source'], annotations: openWorld,
-    description: '搜索并下载 Poly Haven（CC0 贴图、HDRI 环境光、模型）与 BlenderKit 免费模型。搜索只发送关键词；下载会从外网获取文件并写入 private/assets，须先征得用户同意并传 confirmDownload=true。贴图下载后自动加入项目材质，可再用 set_finishes 应用；HDRI 用 rc_blender_and_render 的 set_environment；模型用 rc_edit_furniture 的 asset 摆放。',
+    description: '家具与设备优先匹配本地真实 GLB，再搜索许可合适的真实素材。导入前核查尺寸、朝向、材质与活动节点。搜索并下载 Poly Haven（CC0 贴图、HDRI 环境光、模型）与 BlenderKit 免费模型。搜索只发送关键词；下载会从外网获取文件并写入 private/assets，须先征得用户同意并传 confirmDownload=true。贴图下载后自动加入项目材质，可再用 set_finishes 应用；HDRI 用 rc_blender_and_render 的 set_environment；模型用 rc_edit_furniture 的 asset 摆放。',
     shape: {
       source: z.enum(['polyhaven', 'blenderkit']).describe('素材来源'),
       type: z.enum(['textures', 'hdris', 'models']).describe('Poly Haven 素材类型，BlenderKit 仅 models').optional(),

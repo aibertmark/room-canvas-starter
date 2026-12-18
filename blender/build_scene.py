@@ -1377,7 +1377,7 @@ def build_items(project, assets_dir, mats, palette, col_furniture):
 
         asset = item.get("asset")
         asset_path = os.path.join(assets_dir, asset) if asset else None
-        if asset_path and os.path.isfile(asset_path) and not item.get("_parts"):
+        if asset_path and os.path.isfile(asset_path) and (not item.get("_parts") or item.get("_cabAsset")):
             before = set(bpy.data.objects)
             bpy.ops.import_scene.gltf(filepath=asset_path)
             added = [o for o in bpy.data.objects if o not in before]

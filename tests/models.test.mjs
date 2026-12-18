@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { inspectDesign } from '../src/design.js'
+import { cabinetAssetKey } from '../src/visual.js'
+
+test('定制 GLB 跟随柜体移动，加工参数或尺寸改变后失效', () => {
+  const item={size:[.6,.8,.5],cabinet:{type:'left',travel:300,board:18,back:9,plinth:90,shelves:1,gap:2}}
+  const key=cabinetAssetKey(item)
+  assert.equal(cabinetAssetKey({...item,position:[1,0,2],scale:[1,1,1]}),key)
+  assert.notEqual(cabinetAssetKey({...item,scale:[2,1,1]}),key)
+  assert.notEqual(cabinetAssetKey({...item,cabinet:{...item.cabinet,type:'right'}}),key)
+  assert.notEqual(cabinetAssetKey({...item,cabinet:{...item.cabinet,shelves:2}}),key)
+})
 import { furniturePresets } from '../src/furnish.js'
 import { isFlat, itemModel, modelMaterials } from '../src/models.js'
 

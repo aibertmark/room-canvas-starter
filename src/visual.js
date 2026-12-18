@@ -78,6 +78,13 @@ export function fixtureLayout(room) {
   return list
 }
 
+// Cabinet assets are tied to a particular cut list. After edits use the live
+// fabrication geometry until an asset matching the new dimensions is supplied.
+export function cabinetAssetKey(item) {
+  const {type,travel,board,back,plinth,shelves,gap}=item.cabinet
+  return ['cab-v1',...item.size,...(item.scale||[1,1,1]),type,travel,board,back,plinth,shelves,gap].join(':')
+}
+
 export function visualModel(p) {
   const model=sceneModel(p)
   for(const r of model.rooms) {
@@ -96,7 +103,7 @@ export function visualModel(p) {
   // 外立面盒体与坡屋顶三角面按房间挂载，楼层显隐与剖切随房间。
   const skin=facadeBoxes(model),roofs=roofParts(model)
   for(const r of model.rooms) {if(skin[r.id]?.length) r._facade=skin[r.id];if(roofs[r.id]) r._roof=roofs[r.id]}
-  model.items=model.items.map(it=>it.cabinet?{...it,_parts:cabinetParts(it)}:{...it,_model:itemModel(it)})
+  model.items=model.items.map(it=>it.cabinet?{...it,_parts:cabinetParts(it),_cabAsset:!!it.asset && it.sourceId===cabinetAssetKey(it)}:{...it,_model:itemModel(it)})
   return model
 }
 
