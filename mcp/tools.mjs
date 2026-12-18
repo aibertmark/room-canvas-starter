@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
+import { walkJobs } from '../src/render/walk-jobs.js'
 import { walkSignature } from '../src/geometry.js'
 import { bakeWalk, buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from '../src/blender.js'
 import { generateBoqCsv, generateCadDxf, generateCadSvg, sheetTitles } from '../src/cad.js'
@@ -938,6 +939,9 @@ export function createTools(store) {
     title: 'Blender 与渲染', annotations: { ...writeHint, openWorldHint: true },
     description: '由当前启用方案生成 Blender 场景或 GLB，并调度本机 Metal、Modal、RunPod、Colab 渲染。渲染异步执行，用 jobs 查询。渲染期间需保持本 MCP Server 运行。',
     shape: {
+      parallel:int(1,8,'并行房间数').optional(), retries:int(0,3,'自动重试次数').optional(),
+      seconds:int(30,840,'单房间最长秒数').optional(), force:flag('重算已有结果').optional(),
+      rate:int(1,1000000,'每 GPU 小时估算美分').optional(), budget:int(1,100000000,'累计预算美分').optional(),
       quality: choice(['standard','balanced','high'],'普通、均衡或高画质漫游').optional(),
       exportGlb: flag('同时导出 GLB').optional(), collection: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('只导出指定集合').optional(), room: roomKey.optional(), scheme: scheme.optional(), dryRun: dryRun.optional(),
       backend: choice(['local-metal', 'modal', 'runpod', 'colab-cli', 'colab-drive'], '默认 local-metal').optional(), engine: choice(['cycles', 'eevee'], '引擎').optional(), samples: int(1, 4096, '采样').optional(),
@@ -951,6 +955,11 @@ export function createTools(store) {
     },
     actions: {
       status: { about: '查询 Blender 与全部渲染后端。', run: async () => ({ blender: await getBlenderStatus({ root: store.root }).then(({ binary, ...s }) => s), backends: (await store.renders.listBackends()).map(({ id, name, kind, available, reason }) => ({ id, name, kind, available, reason })) }) },
+      cloud_check:{about:'检查本地配置，Colab 只读查询会话。不会申请 GPU。',may:['backend'],run:a=>walkJobs(store)({...a,action:'check'})},
+      cloud_bake:{about:'云端地面间接光与 HDR 探针。默认 Colab CLI，可选 modal/runpod。会上传整栋场景。先 dryRun，提交须 confirmCloud。',need:['rate','budget'],may:['room','backend','parallel','retries','seconds','samples','force','scheme','confirmCloud','dryRun'],run:a=>walkJobs(store)({...a,action:'start'})},
+      cloud_jobs:{about:'查询进度。',may:['job'],run:a=>walkJobs(store)({...a,action:a.job?'status':'list'})},
+      cloud_cancel:{about:'停止派发并尝试取消在途任务。',need:['job'],run:a=>walkJobs(store)({...a,action:'cancel'})},
+      cloud_resume:{about:'续跑未完成房间。',need:['job'],may:['budget','confirmCloud','dryRun'],run:a=>walkJobs(store)({...a,action:'resume'})},
       walk_status: {about:'查询漫游默认画质、各房间烘焙状态和材质贴图。',may:['scheme'],run:async ({scheme})=>{
         const {project:p}=await store.view(scheme)
         return {quality:p.render?.walkQuality||'standard',sky:p.render?.walkSky||null,rooms:p.rooms.map(r=>{

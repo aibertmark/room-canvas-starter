@@ -33,6 +33,24 @@ def ensure_blender():
 
 def main():
     blender = ensure_blender()
+    if os.environ.get("RC_ROOM"):
+        import hashlib
+        checksum = hashlib.sha256()
+        with open("/content/scene.blend", "wb") as scene:
+            for index in range(int(os.environ["RC_COUNT"])):
+                part = f"/content/part-{index}"
+                with open(part, "rb") as src:
+                    chunk = src.read()
+                checksum.update(chunk)
+                scene.write(chunk)
+                os.remove(part)
+        if checksum.hexdigest() != os.environ["RC_DIGEST"]:
+            raise RuntimeError("Scene checksum mismatch")
+        subprocess.run([blender, "-b", "--factory-startup", "--disable-autoexec", "/content/scene.blend",
+                        "--python-exit-code", "1", "-P", "/content/bake_walk.py", "--",
+                        "worker", os.environ["RC_ROOM"], "/content/result.json"],
+                       timeout=int(os.environ["RC_SECONDS"]), check=True)
+        return
     cmd = [
         blender, "-b", "/content/scene.blend",
         "--python-exit-code", "1",

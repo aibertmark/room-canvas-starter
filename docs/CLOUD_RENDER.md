@@ -1,5 +1,16 @@
 # 多算力可插拔渲染配置指南
 
+## 漫游光照队列
+
+网页「渲染 → 漫游光照」或 MCP rc_blender_and_render 使用已保存的方案。云端计算每间地面间接光和 HDR 探针。Three.js 继续实时绘制，其他表面仍使用实时光照。任务完成后刷新页面。
+
+- cloud_check 只检查 Blender 和本机配置。colab-cli 还会查询会话，不创建实例。Modal 和 RunPod 的检查不验证远端部署。
+- cloud_bake 先用 dryRun=true、rate=60、budget=500 估算（示例价格，每小时美分与累计美分）。room 省略为全屋。提交需要 confirmCloud=true 且关闭 dryRun，单间也上传完整场景。默认 samples=16、parallel=1、seconds=600、retries=1。每次尝试按秒数向上取整至美分预留，达到预算即停止派发。准备、排队、传输、取消延迟与供应商计费差异可能使实际账单超出预估。
+- cloud_jobs 可传 job 查询详情。cloud_cancel 尝试取消，需核对供应商后台。cloud_resume 指定 job 续跑未完成部分，沿用已预留金额，可提高 budget，支持 dryRun，执行同样需 confirmCloud。保持启动任务的进程运行。场景改变后重新估算。相同签名和采样且文件存在时复用云贴图，force=true 强制重算。
+- 本地 POST /api/render/walk，JSON action 分别为 check、start、list、status、cancel、resume。返回 result 或 error。
+- Colab CLI 需登录并配置 GPU。Modal 和 RunPod 需重新部署本目录 Worker，配置端点与令牌。本机安装 AWS CLI，双方设置 RC_BAKE_BUCKET，私有 S3 桶 rc-walk/ 前缀本机可写与删除、Worker 可读。配置短期过期清理以处理异常退出。请先确认素材允许上传。
+
+
 Room Canvas 在软件层面内置了 **5 种可自由切换的渲染算力后端**，统一复用同一份跨平台渲染脚本 [blender/render_scene.py](../blender/render_scene.py)，且所有密钥与路径均保存在仅本机可见的 `private/cloud-config.json`（权限 `0600`，已在 `.gitignore` 中排除，不会进入 Git）。
 
 | 后端 ID | 适用场景 | 特点 |

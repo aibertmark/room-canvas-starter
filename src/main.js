@@ -850,6 +850,56 @@ function start({ project: initial, source, readOnly, revision }) {
     parent.append(box)
   }
 
+  const bakePrefs = {backend:'colab-cli',room:'',rate:'',budget:'',seconds:600,parallel:1,samples:16,retries:1}
+  function renderWalkCloud(panel) {
+    const box = el('section','','detail edit-form')
+    const out = el('div')
+    out.setAttribute('aria-live','polite')
+    box.append(el('h3','漫游光照 · 云端烘焙'),el('p','使用已保存方案。先检查连接并估算费用，完成后刷新页面加载贴图。'))
+    function field(key,title,options) {
+      const label = el('label',title)
+      const input = el(options?'select':'input')
+      if(options) for(const [value,text] of options) input.add(new Option(text,value))
+      else input.type='number'
+      input.value=bakePrefs[key]
+      input.oninput=()=>{bakePrefs[key]=options?input.value:Number(input.value)}
+      label.append(input)
+      box.append(label)
+    }
+    field('backend','平台',[['colab-cli','Colab CLI'],['modal','Modal'],['runpod','RunPod']])
+    field('room','范围',[['','全屋'],...project.rooms.map(r=>[r.id,r.name||r.id])])
+    for(const [key,title] of Object.entries({rate:'每小时美分',budget:'累计预算（美分）',seconds:'每间秒数',parallel:'并行数',samples:'采样数',retries:'重试次数'})) field(key,title)
+    async function call(body) {
+      out.textContent='处理中…'
+      try {
+        const res=await fetch('/api/render/walk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+        const {result,error}=await res.json()
+        if(error) throw Error(error)
+        out.replaceChildren()
+        if(body.action==='check') out.textContent=(result.ready?'就绪 · ':'未就绪 · ')+result.message+(result.local?'':' · 请检查 Blender')
+        else if(body.dryRun) {
+          out.textContent='待处理 '+result.tasks.length+' 间，跳过 '+result.skipped+' 间，首轮预计 '+result.firstPass+' 美分。预算仅限制派发。'
+          if(result.tasks.length) out.append(button('确认提交云任务',()=>{
+            if(confirm('将上传完整场景并可能计费。累计派发预算 '+body.budget+' 美分，实际账单可能更高。继续吗？')) call({...body,dryRun:false,confirmCloud:true})
+          }))
+        } else {
+          const rows=Array.isArray(result)?result:[result]
+          if(!rows.length) out.textContent='暂无云任务'
+          for(const j of rows) {
+            const row=el('p',j.backend+' · '+j.scheme+' · '+j.state+' '+j.done+'/'+j.tasks.length+' · 已预留 '+j.reserved+' 美分 '+(j.error||j.warning||''))
+            if(['packing','running'].includes(j.state)) row.append(button('请求取消',()=>call({action:'cancel',job:j.id})))
+            else if(j.state!=='completed') row.append(button('估算续跑',()=>call({action:'resume',job:j.id,budget:bakePrefs.budget||j.budget,dryRun:true})))
+            out.append(row)
+          }
+        }
+      } catch(e) {out.textContent=e.message}
+    }
+    box.append(button('检查云连接',()=>call({action:'check',backend:bakePrefs.backend})),
+      button('估算费用',()=>call({...bakePrefs,scheme,action:'start',dryRun:true})),
+      button('刷新云任务',()=>call({action:'list'})),out)
+    panel.append(box)
+  }
+
   function renderPanel() {
     panel.append(el('h3', '算力后端与画质'))
     const form = el('section', '', 'detail edit-form')
@@ -1010,6 +1060,7 @@ function start({ project: initial, source, readOnly, revision }) {
     )
     panel.append(form)
     renderCloudConfigSection(panel)
+    if(!readOnly) renderWalkCloud(panel)
 
     // AI 照片级写实精修模块（以 Blender 3D 透视底图锁定 1:1 户型结构 + 风格参考图精修材质与光影）
     panel.append(el('h3', 'AI 照片级写实精修（锁定 1:1 户型）'))

@@ -12,6 +12,9 @@ import runpod
 
 def handler(event):
     inp = event.get("input") or {}
+    if 'walkKey' in inp:
+        from walk_worker import handle
+        return handle(inp)
     blend_b64 = inp.get("blendBase64")
     if not blend_b64:
         return {"error": "Missing blendBase64"}

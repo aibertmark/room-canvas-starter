@@ -56,7 +56,7 @@ def capture(scene, room, box, filename):
     bpy.ops.render.render(write_still=True)
 
 
-def main(source):
+def main(source, pack=False):
     data = json.loads(source.read_text())
     build_from_project(str(source), str(source.with_suffix(".blend")))
     scene = bpy.context.scene
@@ -70,6 +70,14 @@ def main(source):
     if not scene.camera:
         scene.camera = bpy.data.objects.new("Probe", bpy.data.cameras.new("Probe"))
         scene.collection.objects.link(scene.camera)
+    if pack:
+        scene["rc_rooms"] = json.dumps({r["id"]: r for r in data["rooms"] if r["id"] in data["_walk"]})
+        bpy.ops.file.pack_all()
+        if any(i.source == 'FILE' and i.users and not i.packed_file for i in bpy.data.images):
+            raise ValueError("Missing packed texture")
+        bpy.context.preferences.filepaths.save_version = 0
+        bpy.ops.wm.save_as_mainfile(filepath=str(source.with_suffix(".blend")), compress=True)
+        return
     for entry in data["_walk"]:
         room = next(r for r in data["rooms"] if r["id"] == entry["room"])
         box = room_bounds(room)
@@ -79,4 +87,23 @@ def main(source):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[sys.argv.index("--")+1]))
+    args = sys.argv[sys.argv.index("--")+1:]
+    if args[0] == "worker":
+        import base64
+        from render_scene import configure_cycles_device
+        _, key, output = args
+        scene = bpy.context.scene
+        device = configure_cycles_device(scene, "optix")
+        if device == "CPU":
+            raise RuntimeError("GPU unavailable")
+        room = json.loads(scene["rc_rooms"])[key]
+        target = Path(output)
+        light, probe = target.with_suffix(".png"), target.with_suffix(".hdr")
+        box = room_bounds(room)
+        bake_floor(bpy.data.objects["RC_Floor_" + key], box, light)
+        capture(scene, room, box, probe)
+        target.write_text(json.dumps(dict(room=key, device=device,
+            light=base64.b64encode(light.read_bytes()).decode(),
+            probe=base64.b64encode(probe.read_bytes()).decode())))
+    else:
+        main(Path(args[0]), "pack" in args)

@@ -14,6 +14,7 @@ import os
 import subprocess
 import tempfile
 import modal
+from fastapi import Header, HTTPException
 
 BLENDER_VERSION = "5.2.1"
 BLENDER_URL = f"https://download.blender.org/release/Blender5.2/blender-{BLENDER_VERSION}-linux-x64.tar.xz"
@@ -26,7 +27,10 @@ image = (
         "mkdir -p /opt/blender && tar -xf /tmp/blender.tar.xz -C /opt/blender --strip-components=1",
         "rm /tmp/blender.tar.xz",
     )
-    .pip_install("fastapi[standard]")
+    .pip_install("fastapi[standard]", "boto3")
+    .add_local_file("cloud/walk_worker.py", remote_path="/opt/rc/walk_worker.py")
+    .add_local_file("blender/build_scene.py", remote_path="/opt/rc/build_scene.py")
+    .add_local_file("blender/bake_walk.py", remote_path="/opt/rc/bake_walk.py")
     .add_local_file("blender/render_scene.py", remote_path="/opt/rc/render_scene.py")
 )
 
@@ -39,10 +43,15 @@ app = modal.App("room-canvas-blender-render", image=image)
     secrets=[modal.Secret.from_name("room-canvas-render")],
 )
 @modal.fastapi_endpoint(method="POST")
-def render(payload: dict, authorization: str = modal.Header(default="")):
+def render(payload: dict, authorization: str = Header(default="")):
     expected = os.environ.get("RC_RENDER_TOKEN", "")
-    if expected and authorization != f"Bearer {expected}":
-        return {"error": "Unauthorized"}, 401
+    if not expected or authorization != f"Bearer {expected}":
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if 'walkKey' in payload:
+        import sys
+        sys.path.insert(0, '/opt/rc')
+        from walk_worker import handle
+        return handle(payload)
 
     blend_b64 = payload.get("blendBase64")
     if not blend_b64:

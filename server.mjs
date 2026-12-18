@@ -652,6 +652,18 @@ export async function createViewer({ root = here, example = false } = {}) {
       }
     }
 
+    if (req.method === 'POST' && url === '/api/render/walk') {
+      if (example) return send(405, JSON.stringify({error:'示例只读'}), '.json')
+      try {
+        if (!req.headers['content-type']?.startsWith('application/json')) throw Error('需要 JSON')
+        const opts = JSON.parse((await readBuffer(req, 8192)).toString('utf8'))
+        const { createStore } = await import('./mcp/store.mjs')
+        const { walkJobs } = await import('./src/render/walk-jobs.js')
+        const result = await walkJobs(createStore({root}))(opts)
+        return send(200, JSON.stringify({result}), '.json')
+      } catch (err) { return send(400, JSON.stringify({error:err.message}), '.json') }
+    }
+
     if (req.method === 'GET' && url === '/api/render/jobs') {
       if (example) return send(200, JSON.stringify({ jobs: [] }), '.json')
       const jobs = await renderManager.listJobs()
