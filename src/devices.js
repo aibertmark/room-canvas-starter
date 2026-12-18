@@ -162,9 +162,11 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       animate(()=>t.main||t.down||t.cove,f=>rocker.rotation.x=(f-.5)*.34)
     }
     const items=p.items.filter(it=>it.room===r.id)
+    // Fully furnished GLB rooms should not acquire demo appliances or collision boxes.
+    const fitted=items.length>0 && items.every(i=>!i.preview && i.asset)
     const placed=type=>items.some(i=>!i.preview&&identify(i)===type)
     const tv=items.find(i=>i.preview&&identify(i)==='tv')
-    const screen=placed('tv')?null:tv?group(root,[b.x+tv.position[0],b.z+tv.position[2]],e+tv.position[1],tv.rotation?.[1]||0):anchor(1.32,1.42)
+    const screen=fitted||placed('tv')?null:tv?group(root,[b.x+tv.position[0],b.z+tv.position[2]],e+tv.position[1],tv.rotation?.[1]||0):anchor(1.32,1.42)
     if(screen) {
       const [w,h,d]=tv?.size||[2,0,.04]
       if(tv?.scale) screen.scale.set(...tv.scale)
@@ -179,7 +181,7 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       screen.userData.cleanup=()=>{off.dispose();on.dispose()}
     }
     const units=[]
-    if(!placed('ac')) {
+    if(!fitted&&!placed('ac')) {
       const ac=anchor(.88,Math.min(r.height-.22,2.28))
       if(ac) {samples.push(ac);units.push(ac)}
     }
@@ -194,7 +196,7 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       // 整面水吧酒柜保留原造型，不替换为小型迷你吧
       if(key==='bar'&&items.some(i=>i._model&&/水吧|酒柜|吧台/.test(i.name))) continue
       const bar=key==='bar',w=bar?.66:.58,h=bar?.93:1.65,d=.43
-      if(placed(key)) continue
+      if(fitted||placed(key)) continue
       const units=[]
       {
         const g=anchor(w,0,d)
@@ -224,7 +226,7 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
     }
     const center=r._lights.filter(l=>l.kind==='down')
     // 藏光房间见光不见灯，不添加吊灯
-    if(center.length&&!r.ceiling) {
+    if(!fitted&&center.length&&!r.ceiling) {
       const pos=[0,2].map(i=>center.reduce((s,l)=>s+l.at[i],0)/center.length)
       const g=group(root,[b.x+pos[0],b.z+pos[1]],e+r.height-.28)
       box(g,.018,.24,.018,0,.16,0,0x6d5744)
