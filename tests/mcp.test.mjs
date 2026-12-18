@@ -643,3 +643,47 @@ test('原始结构基准、机位、环境光、复核资料、导入素材与�
   const audit = await call('rc_floorplan', { action: 'audit', data: { rooms: [{ id: 'a', name: '客厅', x: 0, z: 0, width: 4, depth: 3, height: 30 }] } })
   assert.ok(audit.ok && audit.warnings.some(w => w.code === 'abnormal_height'))
 })
+
+test('漫游画质与烘焙预演不依赖本机 Blender，沙盒禁止真实烘焙', async t=>{
+  const root=await workspace(t)
+  const {call,fails}=await connect(t,{root})
+  const tool='rc_blender_and_render'
+  const before=await disk(root)
+  const preview=await call(tool,{action:'bake_walk',room:'lounge',dryRun:true})
+  assert.deepEqual(preview.rooms,['lounge'])
+  assert.equal(preview.baked,false)
+  assert.deepEqual(await disk(root),before)
+  await fails(tool,{action:'bake_walk',samples:129,dryRun:true},/128/)
+  await call(tool,{action:'set_walk_quality',quality:'balanced'})
+  const state=await call(tool,{action:'walk_status'})
+  assert.equal(state.quality,'balanced')
+  assert.ok(state.rooms.every(r=>r.state==='missing'))
+  const sandbox=await connect(t,{root,example:true})
+  await sandbox.fails(tool,{action:'bake_walk'},/只读/)
+  await assert.rejects(access(join(root,'private','assets')))
+})
+
+test('漫游贴图只接受受管文件，房间几何改动标记烘焙过期', async t=>{
+  const {walkSignature}=await import('../src/geometry.js')
+  const {validateProject,collectProjectAssets}=await import('../src/validate.js')
+  const root=await workspace(t)
+  const p=await disk(root),r=p.rooms[0]
+  const m=p.materials[0]
+  m.normalMap='norm.jpg'
+  m.roughnessMap='rough.png'
+  const row={room:r.id,signature:walkSignature(p,r),light:'bounce.png',probe:'probe.hdr'}
+  p.render={...p.render,walkMaps:[row]}
+  validateProject(p)
+  const files=collectProjectAssets(p)
+  for(const f of ['norm.jpg','rough.png','bounce.png','probe.hdr']) assert.ok(files.has(f))
+  r.experience={down:50}
+  assert.equal(walkSignature(p,r),row.signature)
+  r.height+=.1
+  assert.notEqual(walkSignature(p,r),row.signature)
+  delete r.experience
+  const invalid=structuredClone(p)
+  invalid.render.walkMaps[0].probe='../outside.hdr'
+  assert.throws(()=>validateProject(invalid),/probe/)
+  m.normalMap='../outside.png'
+  assert.throws(()=>validateProject(p),/normalMap/)
+})

@@ -356,7 +356,8 @@ const modules = new Map([
     .map(name => ['/vendor/' + name, 'node_modules/three/build/' + name]),
   ...['postprocessing/EffectComposer','postprocessing/RenderPass','postprocessing/SSAOPass','postprocessing/OutputPass',
     'postprocessing/Pass','postprocessing/MaskPass','postprocessing/ShaderPass','shaders/CopyShader',
-    'shaders/SSAOShader','shaders/OutputShader','math/SimplexNoise']
+    'shaders/SSAOShader','shaders/OutputShader','math/SimplexNoise','loaders/HDRLoader','loaders/EXRLoader','libs/fflate.module',
+    'postprocessing/SSRPass','shaders/SSRShader','shaders/FXAAShader']
     .map(name=>['/vendor/addons/'+name+'.js','node_modules/three/examples/jsm/'+name+'.js']),
   ['/vendor/addons/geometries/RoundedBoxGeometry.js', 'node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js'],
   ['/vendor/addons/environments/RoomEnvironment.js', 'node_modules/three/examples/jsm/environments/RoomEnvironment.js'],

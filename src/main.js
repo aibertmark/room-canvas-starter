@@ -3366,13 +3366,15 @@ function start({ project: initial, source, readOnly, revision }) {
     }
     return ok
   }
-  $('#experience').onclick=()=>{
+  $('#photo-walk').onclick=()=>launchWalk('high')
+  $('#experience').onclick=()=>launchWalk(project.render?.walkQuality)
+  function launchWalk(quality){
     if(!project.rooms.length) return notify('请先绘制房间')
     const id=room||project.rooms.find(r=>roomLevel(r)===level)?.id||project.rooms[0].id
     switchMode('real')
     tool=''
     enter(id)
-    scene?.startExperience(id,scheme,readOnly?null:commitExperience)
+    scene?.startExperience(id,scheme,readOnly?null:commitExperience,quality)
   }
   $('#walk-enter-toggle').onclick = e => {
     e.currentTarget.blur()

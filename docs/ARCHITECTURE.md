@@ -160,3 +160,9 @@ claude mcp add room-canvas -- node /absolute/path/to/room-canvas-starter/mcp/ser
 - `interactions.js` 定义模板、识别、状态迁移和场景。新增设备先登记类型、名称匹配、默认尺寸、运行效果，再在 `appliances.js` 和 `models.js` 配套浏览器动作与静态构件。MCP 和家具面板从同一目录读取可用类型。
 - `appliances.js` 按家具 ID 管理运动、屏幕、声音参数和状态。GLTFLoader 读取原节点索引后再复制对象，动画在副本上叠加。退出时恢复局部姿态和原材质，释放独立视频纹理。组合柜保留静态部分，仅抽出需要运动的零件。
 - `interaction-panel.js` 负责配置和明确写回。`mcp/interaction.mjs` 使用原有事务队列、A/B、只读、校验和备份机制。MCP 返回已保存版本。浏览器收到 SSE 后在无待保存修改时重新载入并恢复沉浸房间，有草稿时沿用原冲突处理。
+
+## 漫游光照
+
+`src/blender.js` 将 visualModel 快照传给 `blender/bake_walk.py`，在独立场景里生成房间间接光 PNG 与线性 HDR 环境探针。两项完成后 MCP 事务才登记 `render.walkMaps`。每条记录含 room、light、probe 和 signature。素材需要通过文件类型校验和服务端项目白名单。
+
+`src/scene.js` 在原始项目上校验房间签名。`src/lighting.js` 按房间加载有效贴图，切换时丢弃过时的异步结果，夜间优先使用灯具照度。退出时释放漫游纹理和后处理缓存，恢复编辑器的环境、地面材质和像素比例。观察视角不改变导航落脚点。

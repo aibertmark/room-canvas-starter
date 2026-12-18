@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
-import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from '../src/blender.js'
+import { walkSignature } from '../src/geometry.js'
+import { bakeWalk, buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from '../src/blender.js'
 import { generateBoqCsv, generateCadDxf, generateCadSvg, sheetTitles } from '../src/cad.js'
 import { calibrateProjectDimensions } from '../src/calibrate.js'
 import { cameraSet, estimate, inspectDesign, optimizePlacement, resolveWalls, routeInside } from '../src/design.js'
@@ -534,7 +535,7 @@ export function createTools(store) {
   })
 
   // ---- 3. 材质、软装与光影 ----
-  const materialProps = ['name', 'surface', 'color', 'pattern', 'texture', 'roughness', 'metalness', 'bumpScale', 'tileMeters', 'grainAngle', 'unitPrice', 'spec']
+  const materialProps = ['name', 'surface', 'color', 'pattern', 'texture', 'normalMap', 'roughnessMap', 'roughness', 'metalness', 'bumpScale', 'tileMeters', 'grainAngle', 'unitPrice', 'spec']
   define('rc_set_style_and_lighting', {
     title: '材质、风格与灯光', shared: Object.keys(common),
     description: '设置风格预设、材质、昼夜与 2000K–6500K 连续色温、A/B 方案以及单价规格。单面墙饰面请用 rc_edit_room。',
@@ -543,6 +544,7 @@ export function createTools(store) {
       floor: text(48, '地面材质 ID').optional(), wall: text(48, '墙面材质 ID').optional(), wood: text(48, '木饰面材质 ID').optional(),
       material: text(48, '材质 ID').optional(), name: text(80, '名称').optional(), surface: choice(['floor', 'wall', 'wood'], '用途').optional(),
       color: z.string().regex(/^#[0-9a-fA-F]{6}$/).describe('颜色 #rrggbb').optional(), pattern: choice(['oak', 'stone', 'plain', 'marble', 'travertine', 'walnut'], '纹理').optional(),
+      normalMap: text(100,'法线贴图文件名').optional(), roughnessMap: text(100,'粗糙度贴图文件名').optional(),
       texture: text(120, 'private/assets 内已有的图片文件名').optional(), roughness: number(0, 1, '粗糙度').optional(), metalness: number(0, 1, '金属度').optional(), bumpScale: number(0, .2, '凹凸').optional(),
       tileMeters: number(.05, 20, '纹理重复周期，米').optional(), grainAngle: number(-360, 360, '纹理方向，度').optional(),
       ceiling: choice(['floating', 'flat'], '悬浮边吊（藏光，见光不见灯）或平顶').optional(), edgeWidth: number(.15, 1.5, '边吊宽，米，默认 ' + ceilingDefaults.width).optional(), drop: number(.12, .8, '下挂高度，米，默认 ' + ceilingDefaults.drop).optional(),
@@ -553,7 +555,7 @@ export function createTools(store) {
       roof: choice(['gable', 'none'], '坡屋顶：gable 双坡（屋脊沿长边），none 不加').optional(), rail: choice(['glass', 'iron'], '露台栏杆：玻璃或铁艺').optional(),
       plinth: number(0, 1.5, '一层勒脚高，米，0 为不做').optional(), pitch: number(10, 45, '屋面坡度，度').optional(), overhang: number(0, 1.2, '出檐，米').optional(),
       target: choice(['material', 'item', 'wall'], '计价对象类型').optional(), id: text(48, '计价对象 ID').optional(), unitPrice: number(0, 1e9, '人民币单价').optional(), spec: text(100, '品牌、型号或规格').optional(),
-      clear: clear(['pattern', 'texture', 'roughness', 'metalness', 'bumpScale', 'tileMeters', 'grainAngle', 'unitPrice', 'spec']).optional(), ...common
+      clear: clear(['pattern', 'texture', 'normalMap', 'roughnessMap', 'roughness', 'metalness', 'bumpScale', 'tileMeters', 'grainAngle', 'unitPrice', 'spec']).optional(), ...common
     },
     actions: {
       apply_style: { about: '套用风格材质、软装造型，默认同步推荐灯光。', need: ['stylePreset'], may: ['rooms', 'keepLighting'], run: args => edit(args, p => {
@@ -936,6 +938,7 @@ export function createTools(store) {
     title: 'Blender 与渲染', annotations: { ...writeHint, openWorldHint: true },
     description: '由当前启用方案生成 Blender 场景或 GLB，并调度本机 Metal、Modal、RunPod、Colab 渲染。渲染异步执行，用 jobs 查询。渲染期间需保持本 MCP Server 运行。',
     shape: {
+      quality: choice(['standard','balanced','high'],'普通、均衡或高画质漫游').optional(),
       exportGlb: flag('同时导出 GLB').optional(), collection: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('只导出指定集合').optional(), room: roomKey.optional(), scheme: scheme.optional(), dryRun: dryRun.optional(),
       backend: choice(['local-metal', 'modal', 'runpod', 'colab-cli', 'colab-drive'], '默认 local-metal').optional(), engine: choice(['cycles', 'eevee'], '引擎').optional(), samples: int(1, 4096, '采样').optional(),
       width: int(128, 7680, '像素宽').optional(), height: int(128, 7680, '像素高').optional(), denoise: flag('降噪').optional(), camera: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('机位 ID').optional(), rebuild: flag('渲染前重建场景，默认 true').optional(),
@@ -948,6 +951,38 @@ export function createTools(store) {
     },
     actions: {
       status: { about: '查询 Blender 与全部渲染后端。', run: async () => ({ blender: await getBlenderStatus({ root: store.root }).then(({ binary, ...s }) => s), backends: (await store.renders.listBackends()).map(({ id, name, kind, available, reason }) => ({ id, name, kind, available, reason })) }) },
+      walk_status: {about:'查询漫游默认画质、各房间烘焙状态和材质贴图。',may:['scheme'],run:async ({scheme})=>{
+        const {project:p}=await store.view(scheme)
+        return {quality:p.render?.walkQuality||'standard',sky:p.render?.walkSky||null,rooms:p.rooms.map(r=>{
+          const row=p.render?.walkMaps?.find(v=>v.room===r.id)
+          return {room:r.id,state:!row?'missing':row.signature===walkSignature(p,r)?'ready':'stale'}
+        }),materials:p.materials.filter(m=>m.normalMap||m.roughnessMap).map(m=>m.id)}
+      }},
+      set_walk_sky: {about:'设置写实漫游窗外和立面全景背景，none 清除。',need:['hdri'],may:['scheme','dryRun'],run:args=>edit(args,p=>{
+        p.render??={}
+        if(args.hdri==='none') delete p.render.walkSky
+        else p.render.walkSky=args.hdri
+        return {sky:p.render.walkSky||null}
+      })},
+      set_walk_quality: {about:'设置沉浸体验默认画质。',need:['quality'],may:['scheme','dryRun'],run:args=>edit(args,p=>{
+        p.render??={}
+        p.render.walkQuality=args.quality
+        return {quality:args.quality}
+      })},
+      bake_walk: {about:'本机 Cycles 烘焙漫游地面间接光和 HDR 反射探针。可指定房间，默认全屋。同步执行，建议分房间。',may:['room','scheme','samples','dryRun'],run:args=>edit(args,async p=>{
+        const rooms=args.room?[findRoom(p,args.room)]:p.rooms
+        const samples=args.samples??12
+        if(samples>128) throw Error('漫游采样上限为 128')
+        const ids=new Set(rooms.map(r=>r.id))
+        if(!args.dryRun){
+          store.writable()
+          const entries=await bakeWalk(store.root,p,rooms,samples)
+          p.render??={}
+          const keep=(p.render.walkMaps||[]).filter(e=>!ids.has(e.room)&&p.rooms.some(r=>r.id===e.room))
+          p.render.walkMaps=keep.concat(entries.map((e,i)=>({...e,signature:walkSignature(p,rooms[i])})))
+        }
+        return {rooms:[...ids],samples,baked:!args.dryRun}
+      })},
       list_cameras: { about: '列出全部渲染机位。', may: ['scheme'], run: async ({ scheme }) => ({ cameras: ((await store.view(scheme)).project.cameras || []).map(c => ({ id: c.id, name: c.name, room: c.room, position: c.position, target: c.target, fov: c.fov })) }) },
       add_camera: { about: '按指定位置与看向点新建机位，相当于在查看器中保存当前视角。', need: ['position', 'target'], may: ['name', 'room', 'fov', 'camera', 'scheme', 'dryRun'], run: args => edit(args, p => {
         p.cameras ??= []

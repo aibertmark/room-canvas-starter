@@ -183,3 +183,34 @@ Antigravity、Cursor 与 Claude Desktop 使用 JSON 配置，文件位置见[架
 体检仅覆盖部分设计条件和条文。图纸中的设备、控制和未核线路仍需专业复核。实时画面与离线渲染受材质、光照和采样影响，实物颜色请结合现场样板判断。
 
 [查看模块划分与扩展建议](docs/ARCHITECTURE.md) · [查看数据协议 v1/v2](docs/DATA.md) · [查看 Blender MCP 指南](docs/BLENDER_MCP.md) · [查看多算力云端渲染指南](docs/CLOUD_RENDER.md) · [查看虚构示例](example/project.json) · [查看 Codex 工作约定](AGENTS.md)
+
+## 写实漫游
+
+启动查看器后，选择「写实漫游」进入高画质模式。通过顶部菜单选择房间、南立面或北立面。没有安全落脚点时仅可原地观察，按 Esc 回到之前的步行位置。空间控制可切换昼夜、灯光、窗帘和设备。VR 使用普通模式。
+
+- 普通模式沿用实时灯光。均衡模式增加房间反射、地面间接光和织物细节，并限制像素倍率。
+- 高画质增加屏幕空间反射、环境光遮蔽和抗锯齿。移动卡顿时可在原机位切回均衡。
+- 「沉浸体验」按项目默认画质启动。写实漫游里的临时切换不会写回项目。画质菜单的悬停提示显示当前光照加载状态。
+
+### 通过 MCP 配置
+
+使用本仓库的 `mcp/server.mjs`。更新代码后请重新连接已启动的 stdio 客户端。下列操作均属于 `rc_blender_and_render`，房间 ID 来自 `rc_get_summary`。
+
+| action | 用法 |
+| --- | --- |
+| `walk_status` | 查询默认画质、背景和每个房间的烘焙状态。 |
+| `set_walk_quality` | 传入 `quality`，可选 `standard`、`balanced`、`high`。 |
+| `set_walk_sky` | 用 `hdri` 指定已导入的 HDR 或 EXR 文件名，传 `none` 清除。全景仅表示窗外环境。 |
+| `bake_walk` | 本机 Blender Cycles 同步烘焙。可传 `room`，省略时处理全屋。采样数 `samples` 为 1–128，默认 12。先使用 `dryRun: true` 预览范围。 |
+
+例如，在已保存的本地项目中，对 ID 为 lounge 的房间运行以下操作。
+
+```json
+{"action":"bake_walk","room":"lounge","samples":16}
+```
+
+烘焙会写入本机项目和私有素材目录，保留原来的 Blender 场景。较大的项目建议逐间执行并给客户端留足超时时间。若客户端超时，请先查询状态再决定是否重算。调整几何、陈设或材质后检查 `stale`，并重新烘焙受影响的空间。相邻房间遮挡变化或同名贴图替换也可能需要手动重算。
+
+材质可以通过 `rc_set_style_and_lighting` 的 `upsert_material` 设置 `texture`、`normalMap`、`roughnessMap`，均为项目素材目录中的图片文件名。颜色使用 sRGB，法线和粗糙度按数据通道读取。只有带有效贴图或模型的项目才能展示相应细节。
+
+当前漫游使用实时三维模型、静态房间探针和地面间接光。屏幕之外的物体不能参与屏幕空间反射，动态设备不会触发全屋重烘焙。固定机位 AI 照片可用于对照，无法替代三维几何。

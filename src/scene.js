@@ -5,6 +5,7 @@ import { slidingDoor } from './walk.js'
 export { archParts }
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {fits,cameraSet} from './design.js'
+import {walkSignature} from './geometry.js'
 import {visualModel,cabinetView} from './visual.js'
 import {cabinetReview} from './review.js'
 import {modelMaterials} from './models.js'
@@ -22,6 +23,33 @@ const routeColors = { water: 0x2684b5, power: 0xc15f35, light: 0xaa7513, network
 const axes = ['floor', 'wall', 'wood']
 const up = new THREE.Vector3(0, 1, 0)
 const plain = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.87, ...extra })
+
+// Folded blades with random azimuths in ellipsoidal clusters. Merge them
+// with the other parts of the plant instead of issuing one draw per leaf.
+function canopy(w,h,d) {
+  const points=[],uv=[]
+  let seed=1771
+  const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296)
+  const count=Math.min(1600,Math.max(40,Math.ceil((w*h+h*d+d*w)*620)))
+  for(let i=0;i<count;i++) {
+    const a=random()*Math.PI*2,r=.48*Math.cbrt(random()),v=random()*2-1
+    const f=r*Math.sqrt(1-v*v)
+    const c=new THREE.Vector3(w*f*Math.cos(a),h*r*v,d*f*Math.sin(a))
+    const t=random()*Math.PI*2,l=Math.min(.086,Math.max(.025,w*.22))*(.5+.6*random())
+    const u=new THREE.Vector3(Math.cos(t),random()-.55,Math.sin(t)).multiplyScalar(l)
+    const b=new THREE.Vector3(-Math.sin(t),.3,Math.cos(t)).multiplyScalar(l*.38)
+    const vertices=[c.clone().sub(u),c.clone().add(b),c.clone().add(u),c.clone().sub(b),c.clone().setY(c.y+l*.19)]
+    for(const j of [0,1,4,1,2,4,2,3,4,3,0,4]) {
+      points.push(...vertices[j].toArray())
+      uv.push(j/4,v*.5+.5)
+    }
+  }
+  const g=new THREE.BufferGeometry()
+  g.setAttribute('position',new THREE.Float32BufferAttribute(points,3))
+  g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2))
+  g.computeVertexNormals()
+  return g
+}
 
 function buildProceduralItem(item, palette, wood, style) {
   const [sw, sh, sd] = item.size || [0.9, 0.8, 0.9]
@@ -66,9 +94,10 @@ function buildProceduralItem(item, palette, wood, style) {
     const groups = new Map(),moving=[]
     for (const part of item._model) {
       const [w, h, d] = part.size
-      const geo = part.shape === 'box' ? (part.round > .004 ? new RoundedBoxGeometry(w, h, d, 2, part.round) : new THREE.BoxGeometry(w, h, d))
+      const leaves=part.shape==='sphere' && ['foliage','maple'].includes(part.material)
+      const geo = leaves ? canopy(w,h,d) : part.shape === 'box' ? (part.round > .004 ? new RoundedBoxGeometry(w, h, d, ['fabric','linen','taupe'].includes(part.material)?5:2, part.round) : new THREE.BoxGeometry(w, h, d))
         : part.shape === 'sphere' ? new THREE.SphereGeometry(.5, 20, 14) : new THREE.CylinderGeometry(.5, .5, 1, 28)
-      if (part.shape === 'sphere') geo.scale(w, h, d)
+      if (!leaves && part.shape === 'sphere') geo.scale(w, h, d)
       if (part.shape === 'cylinder') {
         if (part.axis === 'x') geo.rotateZ(Math.PI / 2)
         if (part.axis === 'z') geo.rotateX(Math.PI / 2)
@@ -87,6 +116,17 @@ function buildProceduralItem(item, palette, wood, style) {
         moving.push({...motion,pivot})
         continue
       }
+      // Crown the upholstery and soften the seam without changing the item footprint.
+      if (part.shape==='box' && part.round>.02 && ['fabric','linen','taupe'].includes(part.material)) {
+        const pos=geo.attributes.position
+        for(let i=0;i<pos.count;i++) {
+          const x=pos.getX(i)*2/w,y=pos.getY(i)*2/h,z=pos.getZ(i)*2/d
+          const loft=Math.min(.024,h*.1)*(1-x*x)*(1-z*z)
+          pos.setY(i,pos.getY(i)+Math.max(0,y)*loft)
+          pos.setZ(i,pos.getZ(i)+Math.max(0,z)*Math.min(.018,d*.08)*(1-x*x)*(1-y*y))
+        }
+        geo.computeVertexNormals()
+      }
       geo.translate(...part.center)
       if (!groups.has(part.material)) groups.set(part.material, [])
       groups.get(part.material).push(geo.index ? geo.toNonIndexed() : geo)
@@ -95,6 +135,7 @@ function buildProceduralItem(item, palette, wood, style) {
       const [color, roughness, metalness] = modelMaterials[key] || modelMaterials.dark
       const mat = key === 'wood' ? wood : new THREE.MeshStandardMaterial({ color, roughness, metalness,
         ...(key === 'glow' ? { emissive: 0xffd9a0, emissiveIntensity: 1 } : {}), ...(key === 'glass' ? { transparent: true, opacity: .24, depthWrite: false } : {}) })
+      if (key==='foliage'||key==='maple') mat.side=THREE.DoubleSide
       if (style && key === 'fabric') mat.color.set(style.fabric)
       if (style && key === 'accent') mat.color.set(style.accent)
       if (style && key === 'metal') mat.color.set(style.trim)
@@ -727,6 +768,7 @@ export function createScene(host, project, {
   onRoom = () => {}, onRoomCross = null, onLevelStep = null, onNotice = null, onKeysChange = null,
   onError = () => {}, onItemMove = null, onItemKeyAction = null, onStairSelect = null, onStairMove = null
 } = {}) {
+  const source = project
   project = visualModel(project)
   const scene = new THREE.Scene()
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
@@ -2245,7 +2287,7 @@ export function createScene(host, project, {
     return hostRoom.data.id
   }
 
-  function startExperience(id,scheme,commit) {
+  function startExperience(id,scheme,commit,quality) {
     if(closeTour||disposed) return
     heldWalk.clear()
     clearFloorHover()
@@ -2260,7 +2302,10 @@ export function createScene(host, project, {
     const finish=()=>{closeTour=null;resize();redraw()}
     try {
       closeTour=immerse({p:project,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToColor,itemHolders,toggleCabinet,animateCabinets,finish,
-        initial:{scheme,commit,night:state.lighting==='night',kelvin:state.kelvin}})
+        initial:{scheme,commit,quality,walkMaps:(source.render?.walkMaps||[]).filter(entry=>{
+          const room=source.rooms.find(r=>r.id===entry.room)
+          return room && walkSignature(source,room)===entry.signature
+        }),night:state.lighting==='night',kelvin:state.kelvin}})
     } catch(err) {finish();onNotice?.(err.message);console.error(err)}
   }
   return { startExperience, update, toggleCabinet, registerMaterial, updateItemTransform, captureCamera, jumpToCamera, setWalkKey, stepFloor, stepRoom, snapshot, dispose }

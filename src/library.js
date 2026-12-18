@@ -206,7 +206,9 @@ export async function importPolyHavenTexture({ root, assetId, surface = 'wall', 
       surface,
       color: surface === 'wood' ? '#7b5b42' : surface === 'floor' ? '#cfc6b8' : '#e4ddd2',
       pattern: guessPattern(cleanId, surface),
-      texture: diffFile
+      texture: diffFile,
+      ...(roughFile ? {roughnessMap:roughFile} : {}),
+      ...(norFile ? {normalMap:norFile} : {})
     },
     maps: { diffuse: diffFile, roughness: roughFile, normal: norFile }
   }

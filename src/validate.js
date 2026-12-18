@@ -246,10 +246,17 @@ function validateCustomWallOpenings(openings, wallLen, wallHeight, at) {
 /** 收集项目清单引用的全部本地素材文件名。 */
 export function collectProjectAssets(project) {
   const names = new Set()
-  for (const m of project.materials || []) if (m.texture) names.add(m.texture)
+  for (const m of project.materials || []) {
+    for (const key of ['texture','normalMap','roughnessMap']) if (m[key]) names.add(m[key])
+  }
+  for (const row of project.render?.walkMaps || []) {
+    names.add(row.light)
+    names.add(row.probe)
+  }
   for (const r of project.rooms || []) if (r.drawing) names.add(r.drawing)
   for (const item of project.items || []) if (item.asset) names.add(item.asset)
   if (project.floorplan?.file) names.add(project.floorplan.file)
+  if (project.render?.walkSky) names.add(project.render.walkSky)
   if (project.render?.hdri) names.add(project.render.hdri)
   if (project.comparison) for (const f of collectProjectAssets(project.comparison.other)) names.add(f)
   return names
@@ -296,7 +303,8 @@ export function validateProject(value,{repair=false}={}) {
   text(value.title, 'title', 100)
 
   const materials = group(value.materials, 'materials', 3, 256,
-    ['surface', 'color'], ['pattern', 'texture', 'unitPrice', 'spec', 'roughness','metalness','bumpScale', 'tileMeters', 'grainAngle'], (item, at) => {
+    ['surface', 'color'], ['pattern', 'texture', 'normalMap', 'roughnessMap', 'unitPrice', 'spec', 'roughness','metalness','bumpScale', 'tileMeters', 'grainAngle'], (item, at) => {
+      for (const key of ['normalMap','roughnessMap']) if (Object.hasOwn(item,key)) file(item[key],at+'.'+key,'image')
       if(item.metalness!==undefined) range(item.metalness,at+'.metalness',0,1)
       if(item.bumpScale!==undefined) range(item.bumpScale,at+'.bumpScale',0,.2)
       if (item.roughness !== undefined) range(item.roughness, at + '.roughness', 0, 1)
@@ -610,7 +618,7 @@ export function validateProject(value,{repair=false}={}) {
 
   if (v2 && Object.hasOwn(value, 'render')) {
     const cfg = value.render
-    fields(cfg, 'render', [], ['backend', 'engine', 'samples', 'resolution', 'denoise', 'colabDriveDir', 'layout', 'hdri', 'hdriStrength'])
+    fields(cfg, 'render', [], ['backend', 'engine', 'samples', 'resolution', 'denoise', 'colabDriveDir', 'layout', 'hdri', 'hdriStrength','walkQuality','walkMaps','walkSky'])
     if (Object.hasOwn(cfg, 'backend')) choice(cfg.backend, 'render.backend', renderBackends)
     if (Object.hasOwn(cfg, 'engine')) choice(cfg.engine, 'render.engine', ['cycles', 'eevee'])
     if (Object.hasOwn(cfg, 'samples')) integer(cfg.samples, 'render.samples', 1, 4096)
@@ -621,6 +629,22 @@ export function validateProject(value,{repair=false}={}) {
     }
     if (Object.hasOwn(cfg, 'denoise') && typeof cfg.denoise !== 'boolean') {
       fail('render.denoise', '应为布尔值')
+    }
+    if (Object.hasOwn(cfg,'walkSky')) file(cfg.walkSky,'render.walkSky','hdri')
+    if (Object.hasOwn(cfg,'walkQuality')) choice(cfg.walkQuality,'render.walkQuality',['standard','balanced','high'])
+    if (Object.hasOwn(cfg,'walkMaps')) {
+      list(cfg.walkMaps,'render.walkMaps',0,128)
+      const mapped=new Set()
+      for (const [i,row] of cfg.walkMaps.entries()) {
+        const at='render.walkMaps['+i+']'
+        fields(row,at,['room','light','probe','signature'])
+        text(row.room,at+'.room',64)
+        text(row.signature,at+'.signature',32)
+        if (mapped.has(row.room)) fail(at,'重复的光照房间')
+        mapped.add(row.room)
+        file(row.light,at+'.light','image')
+        file(row.probe,at+'.probe','hdri')
+      }
     }
     if (Object.hasOwn(cfg, 'hdri')) file(cfg.hdri, 'render.hdri', 'hdri')
     if (Object.hasOwn(cfg, 'hdriStrength')) range(cfg.hdriStrength, 'render.hdriStrength', 0.05, 10, '')

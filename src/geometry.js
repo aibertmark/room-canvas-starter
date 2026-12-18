@@ -1,6 +1,19 @@
 // 二维/三维共用的房间轮廓与多边形几何工具，所有长度单位均为米（X 向右、Z 向下）。
 export const EPS = 1e-8
 
+// Geometry and finishes invalidate static lighting. Live switches and camera
+// motion must not invalidate it. Compute before visualModel adds derived parts.
+export function walkSignature(p, room) {
+  const data = JSON.stringify([roomContour(room), roomElevation(room), room.height,
+    room.finishes, room.openings, room.openWalls, room.voids, room.ceiling,
+    p.items?.filter(i=>i.room===room.id), p.walls, p.facade, p.render?.layout,
+    p.render?.hdri, p.render?.hdriStrength, p.materials],
+    (key,v)=>['experience','cabinetState','unitPrice','spec'].includes(key)?undefined:v)
+  let h=2166136261
+  for(let i=0;i<data.length;i++) h=Math.imul(h^data.charCodeAt(i),16777619)
+  return (h>>>0).toString(16)
+}
+
 export function partitionLength(w) {
   return w.arc ? w.arc.radius*Math.abs(w.arc.sweep)*Math.PI/180 : Math.hypot(w.b[0]-w.a[0],w.b[1]-w.a[1])
 }

@@ -1,6 +1,9 @@
 import * as T from 'three'
 import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js'
 import {RenderPass} from 'three/addons/postprocessing/RenderPass.js'
+import {SSRPass} from 'three/addons/postprocessing/SSRPass.js'
+import {ShaderPass} from 'three/addons/postprocessing/ShaderPass.js'
+import {FXAAShader} from 'three/addons/shaders/FXAAShader.js'
 import {SSAOPass} from 'three/addons/postprocessing/SSAOPass.js'
 import {OutputPass} from 'three/addons/postprocessing/OutputPass.js'
 
@@ -122,10 +125,19 @@ export function roomLighting(room) {
   }
 }
 
-export function ambientPass(renderer,scene,camera) {
+export function ambientPass(renderer,scene,camera,reflect=false) {
   const composer=new EffectComposer(renderer)
   composer.setPixelRatio(1)
-  const render=new RenderPass(scene,camera), ao=new SSAOPass(scene,camera,1,1,12),output=new OutputPass()
+  const selects=[]
+  if(reflect) scene.traverse(obj=>{
+    const m=obj.material
+    if(obj.isMesh && m?.isMeshStandardMaterial && !m.transparent &&
+      (m.metalness>.45 || m.roughness<.36 || (obj.userData.rcFloorRoomId && m.normalMap))) selects.push(obj)
+  })
+  const render=reflect ? new SSRPass({renderer,scene,camera,selects}) : new RenderPass(scene,camera)
+  if(reflect) Object.assign(render,{opacity:.23,maxDistance:4,thickness:.09,resolutionScale:.5})
+  const fxaa=new ShaderPass(FXAAShader)
+  const ao=new SSAOPass(scene,camera,1,1,12),output=new OutputPass()
   ao.kernelRadius=.28
   ao.minDistance=.001
   ao.maxDistance=.13
@@ -142,12 +154,13 @@ export function ambientPass(renderer,scene,camera) {
     try { baseOverride(r,mat,target,clearColor,clearAlpha) }
     finally { for(const obj of hidden) obj.visible=true }
   }
-  for(const pass of [render,ao,output]) composer.addPass(pass)
+  for(const pass of [render,ao,output,fxaa]) composer.addPass(pass)
   return {
     draw(w,h) {
       const scale=Math.min(1,Math.sqrt(1800000/(w*h)))
       const width=Math.round(w*scale),height=Math.round(h*scale)
       if(ao.width!==width || ao.height!==height) composer.setSize(width,height)
+      fxaa.uniforms.resolution.value.set(1/width,1/height)
       const u=ao.ssaoMaterial.uniforms
       u.cameraNear.value=camera.near
       u.cameraFar.value=camera.far
@@ -156,9 +169,176 @@ export function ambientPass(renderer,scene,camera) {
       composer.render()
     },
     dispose() {
-      for(const pass of [render,ao,output,composer]) pass.dispose()
+      render.ssrMaterial?.dispose()
+      for(const pass of [render,ao,output,fxaa,composer]) pass.dispose()
       ao.ssaoMaterial.dispose()
       ao.noiseTexture.dispose()
+    }
+  }
+}
+
+// A per-tour cache. Only the active room has its analytical downlight map
+// replaced. The scene is shared with the editor, so restore it on exit.
+export function walkLighting({renderer,scene,camera,quality,settings,entries,message}) {
+  const original=scene.environment, exposure=renderer.toneMappingExposure
+  const ratio=renderer.getPixelRatio()
+  const maps=new Map(entries.map(e=>[e.room,e]))
+  const textures=new Map(), saved=new Map()
+  let active,level,post,closed=false,restoreFloor
+  const channels=new Uint8Array(256*256*4)
+  for(let y=0;y<256;y++) for(let x=0;x<256;x++) {
+    const yarn=((x>>2)+(y>>2))%2 ? x : y
+    const v=128+60*Math.sin(yarn*Math.PI/2)+18*Math.sin(x*17+y*31)
+    channels.set([v,v,v,255],(y*256+x)*4)
+  }
+  const weave=new T.DataTexture(channels,256,256)
+  weave.wrapS=weave.wrapT=T.RepeatWrapping
+  weave.repeat.set(5,5)
+  weave.generateMipmaps=true
+  weave.minFilter=T.LinearMipmapLinearFilter
+  weave.needsUpdate=true
+
+  function finishes(enable) {
+    if(!enable) {
+      for(const [m,props] of saved) {Object.assign(m,props);m.needsUpdate=true}
+      saved.clear()
+      return
+    }
+    scene.traverse(obj=>{
+      const m=obj.material
+      if(!m?.isMeshStandardMaterial || saved.has(m)) return
+      const key=obj.userData.finish
+      const cloth=['fabric','linen','taupe','rug'].includes(key)
+      if(!cloth && !obj.userData.isGlass && m.metalness<.48) return
+      saved.set(m,{bumpMap:m.bumpMap,bumpScale:m.bumpScale,roughness:m.roughness,envMapIntensity:m.envMapIntensity})
+      if(cloth && !m.bumpMap) {
+        m.bumpMap=weave
+        m.bumpScale=.007
+      } else if(!cloth) {
+        m.roughness=obj.userData.isGlass ? .065 : Math.min(.32,m.roughness)
+        m.envMapIntensity=1.55
+      }
+      m.needsUpdate=true
+    })
+  }
+
+  async function texture(file,environment) {
+    if(!file) return null
+    if(!textures.has(file)) textures.set(file,(async()=>{
+      try {
+        let loader
+        if(!environment) loader=new T.TextureLoader()
+        else if(/\.exr$/i.test(file)) loader=new (await import('three/addons/loaders/EXRLoader.js')).EXRLoader()
+        else loader=new (await import('three/addons/loaders/HDRLoader.js')).HDRLoader()
+        const map=await loader.loadAsync('/assets/'+encodeURIComponent(file))
+        if(closed) {map.dispose();return null}
+        if(environment) map.mapping=T.EquirectangularReflectionMapping
+        else {map.channel=1;map.colorSpace=T.SRGBColorSpace}
+        return map
+      } catch {
+        if(!closed) message('光照素材缺失，使用实时照明')
+        return null
+      }
+    })())
+    return textures.get(file)
+  }
+
+  const background=scene.background,backgroundPower=scene.backgroundIntensity,rotation=scene.backgroundRotation.y
+  let panorama
+  if(settings.walkSky) texture(settings.walkSky,true).then(map=>{panorama=map})
+  let generation=0,indirect,probe,direct
+  function change(room,next) {
+    const token=++generation
+    restoreFloor?.()
+    restoreFloor=null
+    scene.environment=original
+    indirect=probe=direct=null
+    active=room
+    if(next!=='high' && post) {post.dispose();post=null}
+    if(level!==next) {
+      finishes(false)
+      if(next!=='standard') finishes(true)
+      level=next
+    }
+    quality.title='实时照明'
+    quality.dataset.lighting='live'
+    if(next==='standard') return
+    const row=maps.get(room.data.id)
+    const file=row?.probe||settings.hdri
+    if(!file) return
+    quality.dataset.lighting='loading'
+    Promise.all([texture(file,true),texture(row?.light,false)]).then(([env,map])=>{
+      if(closed||token!==generation) return
+      probe=env
+      if(map){
+        const geo=room.floor.geometry
+        if(!geo.attributes.uv1){
+          const pos=geo.attributes.position,uv=new T.BufferAttribute(new Float32Array(pos.count*2),2)
+          for(let i=0;i<pos.count;i++) uv.setXY(i,pos.getX(i)/room.bounds.width,-pos.getY(i)/room.bounds.depth)
+          geo.setAttribute('uv1',uv)
+        }
+        const mat=room.materials.floor
+        const prior=mat.lightMap,power=mat.lightMapIntensity
+        restoreFloor=()=>{mat.lightMap=prior;mat.lightMapIntensity=power;mat.needsUpdate=true}
+        direct=prior
+        mat.lightMap=indirect=map
+        mat.needsUpdate=true
+      }
+      quality.dataset.lighting=env&&map?'baked':env?'environment':'live'
+      quality.title=env&&map?'已加载房间反射和间接光':'实时照明'
+    })
+  }
+
+  return {
+    draw(room,daylight,night,xr) {
+      const next=xr?'standard':quality.value
+      if(room!==active||next!==level) change(room,next)
+      if(!xr) {
+        const scale=next==='balanced'?Math.min(1,ratio):ratio
+        if(renderer.getPixelRatio()!==scale) renderer.setPixelRatio(scale)
+      }
+      renderer.toneMappingExposure=level==='standard'?exposure:night?1.14:.86
+      scene.background=panorama && level!=='standard' && !night?panorama:background
+      scene.backgroundIntensity=scene.background===background?backgroundPower:.72
+      scene.backgroundRotation.y=scene.background===background?rotation:1.2
+      if(scene.background===background) background.setHex(night?0x1a2937:0xc6deeb)
+      if(probe) {
+        scene.environment=probe
+        const gain=maps.has(room.data.id)?1:settings.hdriStrength??1
+        scene.environmentIntensity=gain*(.14+.52*daylight)
+      }
+      if(indirect) {
+        const floor=room.materials.floor
+        const useFixture=night && direct
+        floor.lightMap=useFixture?direct:indirect
+        if(!useFixture) floor.lightMapIntensity=1.3*daylight
+      }
+      if(level==='high'){
+        try {
+          post??=ambientPass(renderer,scene,camera,true)
+          post.draw(innerWidth*ratio,innerHeight*ratio)
+          return
+        } catch {
+          quality.value='balanced'
+          message('环境光遮蔽不可用，已切换均衡画质')
+          renderer.setRenderTarget(null)
+        }
+      }
+      renderer.render(scene,camera)
+    },
+    dispose(){
+      closed=true
+      restoreFloor?.()
+      finishes(false)
+      post?.dispose()
+      scene.environment=original
+      scene.background=background
+      scene.backgroundIntensity=backgroundPower
+      scene.backgroundRotation.y=rotation
+      renderer.toneMappingExposure=exposure
+      renderer.setPixelRatio(ratio)
+      for(const task of textures.values()) task.then(map=>map?.dispose())
+      weave.dispose()
     }
   }
 }

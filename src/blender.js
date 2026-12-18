@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { visualModel } from './visual.js'
 import { randomUUID } from 'node:crypto'
-import { lstat, readFile, writeFile, unlink } from 'node:fs/promises'
+import { mkdir, lstat, readFile, writeFile, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -139,4 +139,36 @@ export async function openInBlender({ root = repoRoot } = {}) {
   const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
   child.unref()
   return { ok: true, opened: 'private/scene.blend' }
+}
+
+// Keep the working .blend and any previous bake intact. Project transactions
+// register the new files only after both passes have succeeded.
+export async function bakeWalk(root, project, rooms, samples) {
+  const info = await findBlenderBinary()
+  if (!info.available) throw Error('未检测到 Blender')
+  const dir = path.join(root, 'private')
+  const assets = path.join(dir, 'assets')
+  await mkdir(assets, {recursive:true})
+  if (!(await lstat(assets)).isDirectory()) throw Error('素材目录必须为普通目录')
+  const token = randomUUID()
+  const base = path.join(dir, '.walk-' + token)
+  const entries = rooms.map((r,i) => ({
+    room:r.id, light:'walk-'+token+'-'+i+'.png', probe:'walk-'+token+'-'+i+'.hdr'
+  }))
+  const data = {...visualModel(project), _walk:entries, _samples:samples}
+  await writeFile(base+'.json', JSON.stringify(data), {flag:'wx',mode:0o600})
+  try {
+    await execFileAsync(info.binary, ['-b','--factory-startup','--python-exit-code','1',
+      '-P',path.join(repoRoot,'blender','bake_walk.py'),'--',base+'.json'],
+      {timeout:1800000,maxBuffer:32*1024*1024})
+    for (const e of entries) for (const name of [e.light,e.probe]) {
+      if (!(await statFile(path.join(assets,name)))?.size) throw Error('光照烘焙输出不完整')
+    }
+    return entries
+  } catch (error) {
+    await Promise.allSettled(entries.flatMap(e=>[e.light,e.probe]).map(f=>unlink(path.join(assets,f))))
+    throw Error('烘焙失败 '+(error.stdout?.slice(-650)||error.message))
+  } finally {
+    await Promise.allSettled(['.json','.blend','.blend1'].map(ext=>unlink(base+ext)))
+  }
 }

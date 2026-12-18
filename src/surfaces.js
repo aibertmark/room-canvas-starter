@@ -101,6 +101,7 @@ export function createSurfaces(materials, redraw, report) {
   const library = new Map(materials.map(item => [item.id, item]))
   const cache = new Map()
   const assets = new Map()
+  const channels = new Map()
   const pending = new Map()
   const bindings = new Map()
   const blends = new Map()
@@ -148,6 +149,29 @@ export function createSurfaces(materials, redraw, report) {
     mat.metalness=item.metalness??0
     mat.bumpMap=item.bumpScale?fallback:null
     mat.bumpScale=item.bumpScale??0
+    for (const field of ['normalMap','roughnessMap']) {
+      mat[field]=null
+      if (!item[field]) continue
+      const key=JSON.stringify([item[field],item.tileMeters,item.grainAngle])
+      if (!channels.has(key)) {
+        channels.set(key,new THREE.ImageLoader().loadAsync('/assets/'+encodeURIComponent(item[field])).then(image=>{
+          if(disposed) return null
+          const map=tiled(image,item)
+          map.colorSpace=THREE.NoColorSpace
+          return map
+        }).catch(()=>null))
+      }
+      channels.get(key).then(map=>{
+        if(disposed || !map || bindings.get(mat)!==token) return
+        mat[field]=map
+        if(field==='normalMap') {
+          mat.normalScale.setScalar(.55)
+          mat.bumpMap=null
+        }
+        mat.needsUpdate=true
+        redraw()
+      })
+    }
     mat.needsUpdate=true
     if (!item.texture || assets.has(id)) {
       replace(mat, assets.get(id) || fallback, animate)
@@ -202,6 +226,8 @@ export function createSurfaces(materials, redraw, report) {
     for (const map of assets.values()) map.dispose()
     for (const { mixed } of blends.values()) mixed.dispose()
     cache.clear()
+    for(const task of channels.values()) task.then(map=>map?.dispose())
+    channels.clear()
     assets.clear()
     pending.clear()
     bindings.clear()
@@ -223,12 +249,8 @@ export function createSurfaces(materials, redraw, report) {
     cache.set(item.id, nextTex)
     for (const [mat, token] of bindings) {
       if (token?.id === item.id) {
-        if (!item.texture) {
-          replace(mat, nextTex, false)
-        } else {
-          bindings.set(mat, null)
-          select(mat, item.id, false)
-        }
+        bindings.set(mat, null)
+        select(mat, item.id, false)
       }
     }
     redraw()

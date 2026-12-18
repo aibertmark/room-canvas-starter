@@ -1,3 +1,4 @@
+import {walkLighting} from './lighting.js'
 import {deviceBank} from './appliances.js'
 import {catalog} from './interactions.js'
 import * as T from 'three'
@@ -89,7 +90,9 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
   modal.setAttribute('aria-label','沉浸体验')
   modal.innerHTML=`
     <div class="rt-screen"></div>
-    <div class="rt-top"><button data-do="exit" aria-label="退出">← 退出</button><select aria-label="漫游房间"></select><button data-do="auto">自动导览</button><button data-do="controls">空间控制</button></div>
+    <div class="rt-top"><button data-do="exit" aria-label="退出">← 退出</button><select aria-label="漫游房间"></select>
+      <select aria-label="漫游画质" class="rt-quality"><option value="standard">普通</option><option value="balanced">写实 · 均衡</option><option value="high">写实 · 高</option></select>
+      <button data-do="auto">自动导览</button><button data-do="controls">空间控制</button></div>
     <button class="rt-map" title="切换朝向跟随或北向固定"><canvas width="400" height="400"></canvas><span></span></button>
     <div class="rt-dot"></div><div class="rt-note" role="status"></div>
     <div class="rt-pad rt-left"><i></i></div><div class="rt-pad rt-right"><i></i></div>
@@ -129,12 +132,14 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     const tv=p.items.find(i=>i.room===r.id&&/电视|tv/i.test(i.name))
     return tv?[b.x+b.width-tv.position[0],b.z+b.depth-tv.position[2]]:undefined
   }
+  const requested=room
   pos=spawn(room,entrance(room))
   if(!pos) {
     room=p.rooms.find(r=>(pos=spawn(r)))
     if(!room) {bank.dispose();world.dispose();rig.removeFromParent();throw Error('没有可用的安全落脚点，请检查房间与家具间距')}
   }
   for(const r of p.rooms) pick.add(new Option(formatLevel(roomLevel(r))+' · '+r.name,r.id))
+  for(const [key,label] of [['@south','南立面'],['@north','北立面']]) pick.add(new Option('观察 · '+label,key))
   document.body.append(modal)
   $('.rt-screen').append(canvas)
   modal.showModal()
@@ -162,6 +167,94 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     pos=to;change(r);faceRoom()
     $('.rt-fade').animate([{opacity:1},{opacity:0}],{duration:430})
     return true
+  }
+  // A camera only, never a new walkable point. Keep the navigator at its last safe pose.
+  let observation=null
+  const backdrop=new T.Group()
+  const horizon=new T.Mesh(new T.SphereGeometry(185,48,24),new T.ShaderMaterial({
+    side:T.BackSide,depthWrite:false,uniforms:{day:{value:1}},
+    vertexShader:'varying vec3 v; void main(){v=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader:`varying vec3 v;uniform float day;
+      void main(){
+        vec3 ray=normalize(v);
+        float h=smoothstep(-.1,.85,ray.y);
+        vec3 color=mix(vec3(.96,.88,.72),vec3(.12,.37,.72),sqrt(h));
+        color+=vec3(1.,.81,.58)*pow(max(dot(ray,normalize(vec3(-.56,1.,.42))),0.),22.)*.62;
+        gl_FragColor=vec4(mix(vec3(.012,.021,.048),color,day),1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  }))
+  // Blend the edge of the exterior apron into the panorama. This mesh is
+  // only a visual surround and is excluded from walking and picking.
+  const paving=document.createElement('canvas')
+  paving.width=paving.height=512
+  const ctx=paving.getContext('2d')
+  ctx.fillStyle='#807565'
+  ctx.fillRect(0,0,512,512)
+  for(let j=0;j<8;j++) for(let i=-1;i<4;i++){
+    const shade=155+Math.round(7*Math.cos(i*17+j*57))
+    ctx.fillStyle='rgb('+shade+','+(shade-9)+','+(shade-24)+')'
+    ctx.fillRect(i*128+(j%2)*64+1,j*64+1,127,63)
+  }
+  const diffuse=new T.CanvasTexture(paving)
+  diffuse.colorSpace=T.SRGBColorSpace
+  diffuse.wrapS=diffuse.wrapT=T.RepeatWrapping
+  diffuse.anisotropy=4
+  const ground=new T.Mesh(new T.PlaneGeometry(1,1),new T.MeshStandardMaterial({map:diffuse,roughness:.86,transparent:true}))
+  ground.material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+      vec2 edge=min(vUv,vec2(1.)-vUv);
+      diffuseColor.a*=smoothstep(0.,.14,min(edge.x,edge.y));
+      #include <opaque_fragment>
+    `)
+  }
+  ground.material.defines={...ground.material.defines,USE_UV:''}
+  ground.userData.noSSAO=true
+  ground.rotation.x=-Math.PI/2
+  ground.receiveShadow=true
+  backdrop.add(horizon,ground)
+  backdrop.visible=false
+  scene.add(backdrop)
+  function endView(){
+    if(!observation) return
+    const last=observation
+    observation=null
+    backdrop.visible=false
+    yaw=last.yaw;pitch=last.pitch
+    change(last.room)
+    for(const el of modal.querySelectorAll('.rt-map,.rt-left,[data-do="controls"],[data-do="vr"]')) el.hidden=false
+    $('.rt-bottom span').textContent='WASD 移动　拖动环视　E 互动'
+  }
+  function observe(key,r){
+    const outer=key.startsWith('@'),south=key==='@south'
+    const visible=rooms.filter(v=>v.level>=1)
+    if(!visible.length) visible.push(...rooms)
+    const minX=Math.min(...visible.map(v=>v.bounds.x)),maxX=Math.max(...visible.map(v=>v.bounds.maxX))
+    const minZ=Math.min(...visible.map(v=>v.bounds.z)),maxZ=Math.max(...visible.map(v=>v.bounds.maxZ))
+    const top=Math.max(...visible.map(v=>v.elev+v.data.height))+1
+    const cx=(minX+maxX)/2,edge=south?maxZ:minZ
+    const dist=Math.max(5,top*.78,(maxX-minX)/camera.aspect)
+    if(outer){
+      r=visible.reduce((a,b)=>Math.abs(a.center.z-edge)<Math.abs(b.center.z-edge)?a:b).data
+    }
+    const b=roomBounds(r)
+    const point=outer ? [cx,top*.46,edge+(south?dist:-dist)] :
+      [b.x+b.width*.12,roomElevation(r)+Math.min(1.65,r.height*.7),b.z+b.depth*.84]
+    backdrop.visible=outer
+    ground.scale.set(maxX-minX+12,maxZ-minZ+14,1)
+    diffuse.repeat.set(ground.scale.x/3.2,ground.scale.y/3.2)
+    horizon.material.uniforms.day.value=night?0:1
+    backdrop.position.set(cx,Math.min(...visible.map(v=>v.elev))-.06,(minZ+maxZ)/2)
+    observation={room,yaw,pitch,point,outer}
+    change(r)
+    pick.value=key
+    yaw=outer?(south?0:Math.PI):forward([point[0],point[2]],[b.x+b.width*.6,b.z+b.depth*.45])
+    pitch=outer?-.04:-.25
+    panel.hidden=true;near=null;hint.hidden=true
+    for(const el of modal.querySelectorAll('.rt-map,.rt-left,[data-do="controls"],[data-do="vr"]')) el.hidden=true
+    $('.rt-bottom span').textContent='固定观察点　拖动环视　Esc 返回'
+    message(outer?'外立面观察':'没有安全落脚点，已切换至观察视角')
   }
   function stopTour() {
     if(tour&&window.speechSynthesis) speechSynthesis.cancel()
@@ -476,6 +569,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
   }
   const ray=new T.Raycaster()
   function use(x,y) {
+    if(observation) return
     ray.setFromCamera({x,y},camera)
     const hits=ray.intersectObjects(scene.children,true)
     for(const h of hits) {
@@ -537,10 +631,12 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
       e.preventDefault()
       if(document.pointerLockElement) document.exitPointerLock()
       else if(!panel.hidden) panel.hidden=true
+      else if(observation) endView()
       else close()
       return
     }
     if(['INPUT','SELECT'].includes(e.target.tagName)) return
+    if(observation) return
     if(e.code==='KeyE'&&!e.repeat&&!trip&&!tour) near?.fn()
     if(e.code==='KeyM'&&!e.repeat) panel.hidden=!panel.hidden
     keys.add(e.code)
@@ -552,7 +648,13 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
   $('.rt-map').onclick=()=>{rotate=!rotate}
   pick.onchange=()=>{
     if(trip) {pick.value=room.id;return}
-    stopTour();go(p.rooms.find(r=>r.id===pick.value))
+    const key=pick.value
+    stopTour();endView()
+    const dest=p.rooms.find(r=>r.id===key)
+    if(!dest || !go(dest,null,true)){
+      if(xr) {pick.value=room.id;return}
+      observe(key,dest)
+    }
   }
   $('.rt-file input').onchange=async e=>{
     const file=e.target.files[0]
@@ -564,6 +666,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     exit:close,controls:()=>{panel.hidden=!panel.hidden},
     auto:()=>{
       if(trip) return
+      endView()
       if(tour) return stopTour()
       panel.hidden=true
       tour={rooms:p.rooms.filter(r=>r!==room).sort((a,b)=>Number(roomLevel(b)===level())-Number(roomLevel(a)===level()))}
@@ -638,7 +741,8 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     if(closed) return
     const dt=clamp((now-prev)/1000,0,.09)
     prev=now
-    if(trip) transit(dt)
+    if(observation) look(sticks[1][0]*dt,sticks[1][1]*dt)
+    else if(trip) transit(dt)
     else {
       walk(dt)
       if(tour) guide(dt)
@@ -648,6 +752,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
       base=nav.floor(pos,level())??base
     }
     rig.position.set(pos[0],base+eye(room),pos[1])
+    if(observation) rig.position.fromArray(observation.point)
     rig.rotation.y=yaw
     if(!xr) {camera.position.set(0,0,0);camera.rotation.set(pitch,0,0)}
     if(bank.update(dt,now)) controls()
@@ -659,12 +764,12 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     const t=settings[room.id]
     const machines=[...bank.records.values()].filter(v=>v.room===room)
     audio.air((t.ac&&!machines.some(v=>v.type==='ac')&&show)||machines.some(v=>v.state.power&&v.config.sound!=='silent'&&['ac','fan','purifier','washer','dryer','dishwasher','water','coffee','shower','faucet','hob','hood'].includes(v.type)))
-    const daylight=night?0:(t.curtain?1:.16)*(t.sheer?1:.68)*(t.window?1:.92)
+    const daylight=night?0:observation?.outer?1:(t.curtain?1:.16)*(t.sheer?1:.68)*(t.window?1:.92)
     const col=kelvinToColor(t.k)
-    sky.intensity=.24+1.47*daylight
+    sky.intensity=.24+(quality.value==='standard'?1.47:.94)*daylight
     sun.intensity=.13+1.94*daylight
     scene.environmentIntensity=.12+daylight*.32
-    scene.background.setHex(night?0x1a2937:0xc6deeb)
+    if(scene.background.isColor) scene.background.setHex(night?0x1a2937:0xc6deeb)
     lamp.color.copy(col)
     const rm=rooms.find(v=>v.data===room)
     lamp.position.copy(rm.center)
@@ -673,16 +778,20 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     for(const v of rooms) {
       v.lightRig(v===rm,col.getHex(),daylight,settings[v.data.id])
     }
+    horizon.visible=!p.render?.walkSky||night||quality.value==='standard'
     if(now-shadowTime>150) {shadowTime=now;renderer.shadowMap.needsUpdate=true}
-    renderer.render(scene,camera)
+    lighting.draw(rm,daylight,night,xr)
     if(now-lastMap>80) {
       lastMap=now
       radar($('.rt-map canvas'),nav,level(),pos,yaw,rotate,stops)
       $('.rt-map span').textContent=formatLevel(level())+' · '+(rotate?'朝向跟随':'北向固定')
       if(now>noticeUntil) $('.rt-note').textContent=''
-      nearby()
+      if(!observation) nearby()
     }
   }
+  const quality=$('.rt-quality')
+  quality.value=initial.quality||p.render?.walkQuality||'standard'
+  const lighting=walkLighting({renderer,scene,camera,quality,settings:p.render||{},entries:initial.walkMaps||[],message})
   const wasFull=!!document.fullscreenElement
   const initialShadows=renderer.shadowMap.autoUpdate
   renderer.shadowMap.autoUpdate=false
@@ -695,6 +804,10 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     if(document.pointerLockElement===surface) document.exitPointerLock()
     if(!wasFull&&document.fullscreenElement) document.exitFullscreen().catch(()=>{})
     renderer.setAnimationLoop(null)
+    lighting.dispose()
+    diffuse.dispose()
+    backdrop.removeFromParent()
+    for(const m of [ground,horizon]) {m.geometry.dispose();m.material.dispose()}
     renderer.shadowMap.autoUpdate=initialShadows;renderer.shadowMap.needsUpdate=true
     if(xr) xr.end().catch(()=>{})
     renderer.xr.enabled=false
@@ -703,6 +816,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     finish()
   }
   change(room);faceRoom();resize()
+  if(requested!==room && !xr) observe(requested.id,requested)
   renderer.setAnimationLoop(frame)
   if(p.experience?.autoTour) actions.auto()
   return close

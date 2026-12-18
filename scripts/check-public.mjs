@@ -8,6 +8,7 @@ const allowed = new Set([
   'LICENSE',
   'README.md',
   'blender/assets_helper.py',
+  'blender/bake_walk.py',
   'blender/build_scene.py',
   'blender/render_scene.py',
   'cloud/Dockerfile.runpod',

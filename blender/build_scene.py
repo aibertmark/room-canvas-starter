@@ -294,9 +294,9 @@ def build_materials(project: dict, assets_dir: str):
             # 自动挂载 Poly Haven 同名 PBR Roughness / Normal 通道贴图（*_diff.jpg -> *_rough.jpg / *_nor.jpg）
             stem = tex_name.rsplit("_diff.", 1)[0] if "_diff." in tex_name else None
             rough_found = False
-            if stem:
+            if stem or item.get("normalMap") or item.get("roughnessMap"):
                 for ext in (".jpg", ".png"):
-                    rp = os.path.join(assets_dir, f"{stem}_rough{ext}")
+                    rp = os.path.join(assets_dir, item.get("roughnessMap") or f"{stem}_rough{ext}")
                     if os.path.isfile(rp):
                         r_node = nt.nodes.new("ShaderNodeTexImage")
                         r_node.image = bpy.data.images.load(rp, check_existing=True)
@@ -306,7 +306,7 @@ def build_materials(project: dict, assets_dir: str):
                         rough_found = True
                         break
                 for ext in (".jpg", ".png"):
-                    np_path = os.path.join(assets_dir, f"{stem}_nor{ext}")
+                    np_path = os.path.join(assets_dir, item.get("normalMap") or f"{stem}_nor{ext}")
                     if os.path.isfile(np_path):
                         n_node = nt.nodes.new("ShaderNodeTexImage")
                         n_node.image = bpy.data.images.load(np_path, check_existing=True)
