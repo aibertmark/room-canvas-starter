@@ -441,7 +441,7 @@ export async function createViewer({ root = here, example = false } = {}) {
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'sha256-" + hash +
-      "'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.polyhaven.com https://public.blenderkit.com; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+      "'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.polyhaven.com https://public.blenderkit.com; connect-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     const send = (status, data, ext = '') => {
       res.writeHead(status, { 'Content-Type': mime[ext] || 'text/plain; charset=utf-8' })
       res.end(data)

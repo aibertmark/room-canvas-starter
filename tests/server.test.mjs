@@ -124,6 +124,8 @@ for (const source of ['private', 'example']) {
     const api = await read('/api/project')
     assert.equal(api.status, 200)
     assert.deepEqual(JSON.parse(api.body.toString()), { project, source })
+    // GLTFLoader fetches embedded GLB textures via local object URLs.
+    assert.match((await read('/')).headers['content-security-policy'], /; connect-src 'self' blob:;/)
     assert.equal(api.headers['access-control-allow-origin'], undefined)
     for (const file of ['grain.png', project.rooms[0].drawing]) {
       const result = await read('/assets/' + file)
