@@ -254,6 +254,14 @@ export function roomLevel(room) {
   return Number.isInteger(room.level) ? room.level : 1
 }
 
+// Keep an interior view indoors even when a yard or terrace comes first.
+export function levelEntry(rooms, level) {
+  if (level == null) return rooms[0]
+  const floor = rooms.filter(r => roomLevel(r) === level)
+  const indoors = floor.filter(r => !['courtyard', 'terrace'].includes(r.kind))
+  return (indoors.length ? indoors : floor).sort((a, b) => roomArea(b) - roomArea(a))[0]
+}
+
 export function formatLevel(level) {
   return level < 0 ? 'B' + Math.abs(level) : level + 'F'
 }

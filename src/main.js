@@ -10,7 +10,7 @@ import { sheetTitles, collectCadSchedules, generateBoqCsv, generateCadDxf, gener
 import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrate.js'
 import { createEditor } from './editor.js'
 import { decomposeDefaultFurniture, furniturePresets } from './furnish.js'
-import { formatLevel, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
+import { formatLevel, levelEntry, roomArea, roomBounds, roomElevation, roomLevel, roomWalls } from './geometry.js'
 import { ceilingDefaults } from './ceiling.js'
 import { stairCore, stairOptions, suggestStair, withStair, removeStair } from './stair.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
@@ -3332,7 +3332,12 @@ function start({ project: initial, source, readOnly, revision }) {
   syncRoomCatalog()
   $('#levels').onchange = e => {
     level = e.target.value === '' ? null : Number(e.target.value)
-    if (room && level != null && roomLevel(getRoom(room)) !== level) room = null
+    if (room && (level == null || roomLevel(getRoom(room)) !== level)) {
+      const inside = mode !== 'plan' && !route && tool !== 'lines'
+      room = inside && level != null ? levelEntry(project.rooms, level)?.id ?? null : null
+      scope = room || ''
+      if (room) furnitureRoomId = room
+    }
     e.target.blur()
     render()
   }
@@ -3421,7 +3426,7 @@ function start({ project: initial, source, readOnly, revision }) {
   $('#experience').onclick=()=>launchWalk(project.render?.walkQuality)
   function launchWalk(quality){
     if(!project.rooms.length) return notify('请先绘制房间')
-    const id=room||project.rooms.find(r=>roomLevel(r)===level)?.id||project.rooms[0].id
+    const id=room||levelEntry(project.rooms,level)?.id||project.rooms[0].id
     switchMode('real')
     tool=''
     enter(id)
@@ -3430,7 +3435,7 @@ function start({ project: initial, source, readOnly, revision }) {
   $('#walk-enter-toggle').onclick = e => {
     e.currentTarget.blur()
     if (room) return home()
-    const preferred = level != null ? project.rooms.find(r => roomLevel(r) === level) : project.rooms[0]
+    const preferred = levelEntry(project.rooms, level)
     if (preferred) enter(preferred.id)
   }
   $('#reduce').onclick = () => { reduced = !reduced; render() }

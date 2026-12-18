@@ -1568,7 +1568,9 @@ export function createScene(host, project, {
       layer.visible = r ? routeVisible(r) : false
     }
     const next = mepActive ? null : lookup.get(state.room) || null
-    if (!initialized || next !== target || (movement && instant)) aim(next, instant)
+    // An explicit floor change supersedes any unfinished room or stair transition.
+    const switchFloor = before.level !== state.level || (active && next && active.level !== next.level)
+    if (switchFloor || !initialized || next !== target || (movement && instant)) aim(next, instant || switchFloor)
     const sunlight = state.lighting === 'night' ? 0 : 1
     if (instant) {
       light = sunlight

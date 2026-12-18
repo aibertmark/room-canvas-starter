@@ -1,6 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { levelEntry } from '../src/geometry.js'
+
+test('楼层入口只选本层，优先室内大房间，允许纯露台楼层', () => {
+  const room = (level, width, kind) => ({level, width, kind, x:0, z:0, depth:4})
+  const rooms = [room(3, 12), room(1, 20, 'courtyard'), room(1, 2), room(1, 6), room(-1, 4), room(2, 5, 'terrace')]
+  assert.equal(levelEntry(rooms, 1), rooms[3])
+  assert.equal(levelEntry(rooms, 2), rooms[5])
+  assert.equal(levelEntry(rooms, -1), rooms[4])
+  assert.equal(levelEntry(rooms, 4), undefined)
+  assert.equal(levelEntry(rooms, null), rooms[0])
+})
 import { resolveWalls, inspectDesign, fits, routeInside } from '../src/design.js'
 import { generateBoqCsv, generateCadSvg, collectCadSchedules } from '../src/cad.js'
 import { validateProject } from '../src/validate.js'
