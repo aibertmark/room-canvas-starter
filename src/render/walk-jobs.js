@@ -14,7 +14,7 @@ function range(n,min,max){
   return n
 }
 function fingerprint(p){
-  const {walkMaps,walkQuality,...render}=p.render||{}
+  const {walkMaps,walkQuality,facadeMap,...render}=p.render||{}
   return createHash('sha256').update(JSON.stringify({...p,version:2,render,experience:undefined})).digest('hex')
 }
 export function decode(room,result,size=256){

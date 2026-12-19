@@ -36,6 +36,32 @@ def verify(data, state):
         for key in ('light','field','probe'):
             if not re.fullmatch(r'(walk|field)-[0-9a-f-]+\.(png|hdr)', row[key]):
                 raise ValueError("Invalid destination")
+    if bool(data.get('_shell')) != bool(state.get('facade')):
+        raise ValueError("Invalid facade")
+    if data.get('_shell'):
+        for key, ext in (('light', 'png'), ('model', 'glb')):
+            if not re.fullmatch(r'facade-[0-9a-f-]+\.'+ext, data['_shell'][key]):
+                raise ValueError("Invalid facade destination")
+
+
+def bake_shell(folder, data, blender, tmp):
+    """Bake the exterior once per job. Viewer files go to assets, previews and the model to facade/."""
+    row = data['_shell']
+    assets = folder / 'assets'
+    script = Path(__file__).resolve().parents[1] / 'blender' / 'bake_facade.py'
+    out = Path(tmp) / 'facade'
+    subprocess.run([blender, '-b', '--factory-startup', '--disable-autoexec', str(Path(tmp)/'project.blend'),
+                    '--python-exit-code', '1', '-P', str(script), '--', str(script.parent), str(out), '4096', '256', 'gpu'], check=True, timeout=7200)
+    meta = json.loads((out/'facade.json').read_text())
+    for name, target in (('facade-light.png', row['light']), ('facade-map.glb', row['model'])):
+        if not (out/name).stat().st_size:
+            raise ValueError("Empty facade output")
+        shutil.copyfile(out/name, assets/target)
+    extra = folder / 'facade'
+    extra.mkdir(exist_ok=True)
+    for name in ['facade.json', 'facade-baked.png', 'facade-baked.glb', *(p.name for p in out.glob('preview-*.png'))]:
+        shutil.copyfile(out/name, extra/name)
+    return {**row, 'size': meta['size'], 'range': meta['range']}
 
 
 def execute(folder, job):
@@ -59,10 +85,14 @@ def execute(folder, job):
         return row in result['maps'] and all((assets/row[k]).is_file() and (assets/row[k]).stat().st_size
                                               for k in ('light','probe','field'))
     rows = [row for row in data['_walk'] if not complete(row)]
+    shell = data.get('_shell')
+    current = result.get('facade') or {}
+    shell = shell and not (all(current.get(k) == v for k, v in shell.items())
+                           and all((assets/shell[k]).is_file() for k in ('light', 'model')))
     state.update(status='running',done=len(data['_walk'])-len(rows))
     write(state_path, state)
     try:
-        if rows:
+        if rows or shell:
             blender = ensure_blender()
             with tempfile.TemporaryDirectory() as tmp:
                 target = Path(tmp) / 'project.json'
@@ -89,6 +119,10 @@ def execute(folder, job):
                     write(index, result)
                     state['done'] += 1
                     write(state_path, state)
+                if shell:
+                    print('Room Canvas facade', flush=True)
+                    result['facade'] = bake_shell(folder, data, blender, tmp)
+                    write(index, result)
         state['status'] = 'completed'
     except Exception:
         state['status'] = 'failed'

@@ -257,6 +257,10 @@ export function collectProjectAssets(project) {
   for (const r of project.rooms || []) if (r.drawing) names.add(r.drawing)
   for (const item of project.items || []) if (item.asset) names.add(item.asset)
   if (project.floorplan?.file) names.add(project.floorplan.file)
+  if (project.render?.facadeMap) {
+    names.add(project.render.facadeMap.light)
+    names.add(project.render.facadeMap.model)
+  }
   if (project.render?.walkSky) names.add(project.render.walkSky)
   if (project.render?.hdri) names.add(project.render.hdri)
   if (project.comparison) for (const f of collectProjectAssets(project.comparison.other)) names.add(f)
@@ -619,7 +623,7 @@ export function validateProject(value,{repair=false}={}) {
 
   if (v2 && Object.hasOwn(value, 'render')) {
     const cfg = value.render
-    fields(cfg, 'render', [], ['backend', 'engine', 'samples', 'resolution', 'denoise', 'colabDriveDir', 'layout', 'hdri', 'hdriStrength','walkQuality','walkMaps','walkSky'])
+    fields(cfg, 'render', [], ['backend', 'engine', 'samples', 'resolution', 'denoise', 'colabDriveDir', 'layout', 'hdri', 'hdriStrength','walkQuality','walkMaps','walkSky','facadeMap'])
     if (Object.hasOwn(cfg, 'backend')) choice(cfg.backend, 'render.backend', renderBackends)
     if (Object.hasOwn(cfg, 'engine')) choice(cfg.engine, 'render.engine', ['cycles', 'eevee'])
     if (Object.hasOwn(cfg, 'samples')) integer(cfg.samples, 'render.samples', 1, 4096)
@@ -633,6 +637,15 @@ export function validateProject(value,{repair=false}={}) {
     }
     if (Object.hasOwn(cfg,'walkSky')) file(cfg.walkSky,'render.walkSky','hdri')
     if (Object.hasOwn(cfg,'walkQuality')) choice(cfg.walkQuality,'render.walkQuality',['standard','balanced','high'])
+    if (Object.hasOwn(cfg,'facadeMap')) {
+      const row=cfg.facadeMap,at='render.facadeMap'
+      fields(row,at,['light','model','size','range','signature'],[])
+      file(row.light,at+'.light','image')
+      file(row.model,at+'.model','model')
+      if(![1024,2048,4096].includes(row.size)) fail(at+'.size','不支持的光照分辨率')
+      range(row.range,at+'.range',.0001,10000,'')
+      text(row.signature,at+'.signature',32)
+    }
     if (Object.hasOwn(cfg,'walkMaps')) {
       list(cfg.walkMaps,'render.walkMaps',0,128)
       const mapped=new Set()

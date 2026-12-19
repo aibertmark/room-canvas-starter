@@ -103,5 +103,7 @@ colab sessions
 3. 选中快照后，可以把渲染记录中的图存到 Drive，或读取该快照的图片作为 Flow 参考。先在 Google Flow 面板选择项目，填好提示词，再到 Drive 面板生成或精修。gflow MCP 需要本地图片路径，程序仅将选中的图片放进临时目录并在调用结束后清理。成图写回快照的 flow/ 目录。gflow 自身可能保留下载文件。云盘图片不会直接替换模型。
 4. 在光照面板选择全屋或相同项目的房间 ID，选 2K 或 4K 与采样数。Drive 项目按快照中激活的方案计算。Drive 任务独立于普通云队列，不执行普通云队列的价格预算。预览后确认只写入场景 JSON 和任务文件。历史任务可以重新查找。
 5. 准备可信、版本一致的本仓库代码，在 GPU Colab 中切到仓库根目录，运行面板显示的 %run cloud/drive_walk.py 命令并授权挂载。脚本从 /content/drive/MyDrive/RoomCanvas 读素材，在 Colab 临时盘构建场景并执行 Cycles。每间完成后将 PNG、HDR、maps.json 和进度写回云盘。本机不用下载整个场景。一个快照同时仅运行一个任务，失败后重跑同一命令会跳过已登记且仍有文件的房间。完成后刷新在线页面并进入均衡或高画质漫游，停止 Colab 运行时。只运行自己信任的快照和代码。
+6. 上传不限总时长。中断时错误信息会给出快照 ID，MCP 的 drive_save 传 resumeId 可只补传缺少的文件。
+7. 项目启用外立面且任务为全屋时，房间完成后会继续烘焙外立面：外墙、门窗套、屋顶、院墙、露台与栏杆，4096 px、256 采样，使用中性天光与场景太阳。光照图与定位模型写入 assets/ 并登记到 maps.json，独立模型、贴图和四张预览写入 facade/。3D 实景和均衡、高画质漫游在白天使用这份光照，夜晚、灰模与普通画质保持实时照明。按共面关系逐面匹配，匹配不到的面使用实时照明。改动房间轮廓、层高、洞口、隔墙或外立面参数后需要重新烘焙，移动家具不受影响。
 
 网页 POST /api/drive 与 MCP 的 rc_blender_and_render 提供 drive_status、drive_list、drive_save、drive_files、drive_add_image、drive_flow、drive_queue、drive_jobs 和 drive_status_job。上传或提交前先传 dryRun=true 查看内容，执行须传 confirmCloud=true 并关闭 dryRun。driveId 指定快照，job 指定任务。Google 授权只从本地网页发起。

@@ -15,6 +15,15 @@ export function walkSignature(p, room, size=256) {
   return (h>>>0).toString(16)
 }
 
+/** Exterior bakes depend on the shell only. Furniture may move without invalidating them. */
+export function facadeSignature(p) {
+  const data=JSON.stringify(['facade-v1',p.rooms.map(r=>[r.id,r.kind,roomContour(r),roomElevation(r),roomLevel(r),r.height,r.openings,r.openWalls,r.voids]),
+    p.walls,p.facade,p.wallThicknessMm],(key,v)=>['experience','name'].includes(key)?undefined:v)
+  let h=2166136261
+  for(let i=0;i<data.length;i++) h=Math.imul(h^data.charCodeAt(i),16777619)
+  return (h>>>0).toString(16)
+}
+
 export function partitionLength(w) {
   return w.arc ? w.arc.radius*Math.abs(w.arc.sweep)*Math.PI/180 : Math.hypot(w.b[0]-w.a[0],w.b[1]-w.a[1])
 }

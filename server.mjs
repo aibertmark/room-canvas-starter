@@ -351,7 +351,7 @@ export async function savePrivateAsset(name, buffer, { root = here } = {}) {
 
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','surface-field.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
+  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','surface-field.js','facade-light.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ['/vendor/dxf.js','node_modules/@tarikjabiri/dxf/lib/index.mjs'],
   ...['three.module.js', 'three.core.js']
