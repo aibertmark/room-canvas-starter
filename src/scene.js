@@ -6,7 +6,8 @@ import { slidingDoor } from './walk.js'
 export { archParts }
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {fits,cameraSet} from './design.js'
-import {walkSignature} from './geometry.js'
+import {facadeSignature,walkSignature} from './geometry.js'
+import {facadeLight} from './facade-light.js'
 import {visualModel,cabinetView} from './visual.js'
 import {cabinetReview} from './review.js'
 import {modelMaterials} from './models.js'
@@ -520,9 +521,12 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
     geo.translate(-bounds.x, -elev, -bounds.z)
     geo.computeVertexNormals()
-    ceilingKit.add(new THREE.Mesh(geo, palette.facade[material]))
+    const mesh = new THREE.Mesh(geo, palette.facade[material])
+    mesh.userData.roof = true
+    ceilingKit.add(mesh)
   }
 
+  const shell = [slab, ...(isOutdoor ? [floor] : []), ...wallsGroup.children, ...ceilingKit.children.filter(m => m.userData.roof)]
   const furniture = new THREE.Group()
   root.add(furniture)
   const inFurniture = mesh => {
@@ -656,7 +660,7 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
       mesh.material = grey ? (mesh === floor ? palette.slab : mesh.userData.isGlass ? palette.glassGrey : inFurniture(mesh) ? palette.clayItem : palette.clay) : material
     }
   }
-  return { data, bounds, elev, level, root, floor, materials, wallMaterials, meshes, marker, center, section, shade }
+  return { data, bounds, elev, level, root, floor, materials, wallMaterials, meshes, sectionParts, shell, marker, center, section, shade }
 }
 
 function makeRoute(route, radius) {
@@ -1051,6 +1055,11 @@ export function createScene(host, project, {
       customWalls.push({ data: {}, level, height: 0, root: grp, sectionParts: [], meshes, isGlass: false })
     }
   }
+  const facadeRow = source.render?.facadeMap
+  const exterior = facadeRow && facadeRow.signature === facadeSignature(source) ? facadeLight({
+    row: facadeRow, project, rooms, customWalls, ready: redraw,
+    fail: () => onNotice?.('外立面光照未能载入，已使用实时照明。')
+  }) : null
   const receiver = new THREE.Mesh(new THREE.PlaneGeometry(extent * 4, extent * 4), new THREE.ShadowMaterial({ opacity: 0.16 }))
   receiver.position.set(center.x, minY - 0.14, center.z)
   receiver.rotation.x = -Math.PI / 2
@@ -1710,6 +1719,7 @@ export function createScene(host, project, {
     const sunDay = neutral.clone().lerp(lampColor, 0.44)
     scene.background.copy(night).lerp(bgDay, light)
     if (envRT) scene.environmentIntensity = lerp(0.18, lerp(0.49, 0.36, warmFactor), light)
+    exterior?.set(state.mode === 'real' ? light : 0, 1)
     sky.intensity = lerp(1.05, lerp(2.18, 1.82, warmFactor), light)
     sun.color.copy(warm).lerp(sunDay, light)
     sun.intensity = lerp(1.4, lerp(1.98, 1.80, warmFactor), light)
@@ -2225,6 +2235,7 @@ export function createScene(host, project, {
     if (disposed) return
     closeTour?.()
     disposed = true
+    exterior?.dispose()
     cancelAnimationFrame(frame)
     handlers.abort()
     observer.disconnect()
@@ -2335,7 +2346,7 @@ export function createScene(host, project, {
     }
     const finish=()=>{closeTour=null;resize();redraw()}
     try {
-      closeTour=immerse({p:project,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToColor,itemHolders,toggleCabinet,animateCabinets,finish,
+      closeTour=immerse({p:project,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToColor,itemHolders,toggleCabinet,animateCabinets,finish,
         initial:{scheme,commit,quality,walkMaps:(source.render?.walkMaps||[]).filter(entry=>{
           const room=source.rooms.find(r=>r.id===entry.room)
           return room && walkSignature(source,room,entry.bakeSize)===entry.signature

@@ -52,7 +52,8 @@ def write_field(filename, positions, diffuse, ambient, box, room, size):
         coords = np.stack(((p[:, 0]-box["x"])/box["width"],
                            (-p[:, 1]-box["z"])/box["depth"],
                            (p[:, 2]-room.get("elevation", 0))/room["height"]), axis=1)
-        valid = (p[:, 3] > .5) & (coords >= -.001).all(axis=1) & (coords <= 1.001).all(axis=1)
+        # Unbaked texels stay at the origin with full alpha.
+        valid = (p[:, 3] > .5) & (p[:, :3] != 0).any(axis=1) & (coords >= -.001).all(axis=1) & (coords <= 1.001).all(axis=1)
         x, z, h = np.rint(coords[valid].clip(0, 1)*[n-1, n-1, 63]).astype(np.int32).T
         ix = (h*n+z)*n+x
         np.add.at(sums[:, :3], ix, diffuse[sl][valid, :3])
@@ -137,7 +138,12 @@ def bake_surfaces(room, filename, size):
         # Leave part of the direct light to the live sun and switchable fixtures.
         diffuse[:, :3] += .45 * render_pass("DIFFUSE", pass_filter={"DIRECT"})[:, :3]
         ambient = render_pass("AO")[:, 0].copy()
-        positions = render_pass("POSITION")
+        # Blender sums the position pass over samples, so more than one moves every point.
+        samples, scene.cycles.samples = scene.cycles.samples, 1
+        try:
+            positions = render_pass("POSITION")
+        finally:
+            scene.cycles.samples = samples
         write_field(filename, positions, diffuse, ambient, room_bounds(room), room, size)
         bpy.data.images.remove(image)
     finally:

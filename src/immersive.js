@@ -68,7 +68,7 @@ function radar(canvas,nav,l,q,yaw,rotating,stops) {
   c.restore()
 }
 
-export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToColor,itemHolders,toggleCabinet,animateCabinets,finish,initial}) {
+export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToColor,itemHolders,toggleCabinet,animateCabinets,finish,initial}) {
   const nav=navigation(p),stops=liftStops(p),core=p._stair
   const key='rc.walk.2.'+JSON.stringify([p.title,initial.scheme,p.rooms.map(r=>[r.id,r.name,roomLevel(r)])])
   let saved={}
@@ -780,6 +780,7 @@ export function immerse({p,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToC
     }
     horizon.visible=!p.render?.walkSky||night||quality.value==='standard'
     if(now-shadowTime>150) {shadowTime=now;renderer.shadowMap.needsUpdate=true}
+    exterior?.set(night||xr||quality.value==='standard'?0:1,1)
     lighting.draw(rm,daylight,night,xr)
     if(now-lastMap>80) {
       lastMap=now

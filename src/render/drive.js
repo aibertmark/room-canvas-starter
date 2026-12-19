@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os'
 import {pipeline} from 'node:stream/promises'
 import {validateProject,collectProjectAssets} from '../validate.js'
 import {visualModel} from '../visual.js'
-import {walkSignature} from '../geometry.js'
+import {facadeSignature,walkSignature} from '../geometry.js'
 import {flow} from './flow.js'
 
 const key=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -78,7 +78,7 @@ export function storage(prefix=base){
     put:(name,value)=>command(['rcat',path(name)],JSON.stringify(value)),
     upload:(src,name)=>command(['copyto',src,path(name),'--immutable']),
     download:(name,dst)=>command(['copyto',path(name),dst,'--max-transfer','32M']),
-    copy:(dir,names,target)=>command(['copy',dir,path(target),'--files-from-raw','-','--immutable','--no-traverse'],names.join('\n')+'\n'),
+    copy:(dir,names,target)=>command(['copy',dir,path(target),'--files-from-raw','-','--immutable','--no-traverse','--transfers','8'],names.join('\n')+'\n',undefined,{timeout:0}),
     list:async name=>JSON.parse(await command(['lsjson',path(name),'--max-depth','1'])),
     async stream(name,res){
       if(streams>=5)await new Promise(resolve=>pending.push(resolve))
@@ -142,6 +142,11 @@ export async function driveView(value,io=storage()){
       if(!room||row.signature!==walkSignature(project,room,row.bakeSize))throw Error('Drive 光照签名不匹配')
       project.render??={}
       project.render.walkMaps=[...(project.render.walkMaps||[]).filter(m=>m.room!==row.room),row]
+    }
+    if(result.facade){
+      if(result.facade.signature!==facadeSignature(project))throw Error('Drive 外立面光照签名不匹配')
+      project.render??={}
+      project.render.facadeMap=result.facade
     }
     validateProject(project)
   }
@@ -222,12 +227,17 @@ export async function drive(root,a,load,io=storage(),connect){
       bytes+=stat.size
     }
     const summary={title:project.title,rooms:project.rooms.length,files:names.length,bytes}
+    if(a.resumeId)id(a.resumeId)
     if(a.dryRun===true)return summary
     if(a.confirmCloud!==true)throw Error('需确认上传项目和全部引用素材')
     if(io.live&&!await configured())throw Error('请先连接 Google Drive')
-    const driveId=randomUUID(),dir=driveId+'/'
-    if(names.length)await io.copy(folder,names,dir+'assets')
-    await io.put(dir+'project.json',project)
+    // project.json is written last, so a snapshot without it is an interrupted upload.
+    const driveId=a.resumeId||randomUUID(),dir=driveId+'/'
+    if(a.resumeId&&(await io.list(dir)).some(f=>f.Name==='project.json'))throw Error('该快照已上传完成，请新建快照')
+    try{
+      if(names.length)await io.copy(folder,names,dir+'assets')
+      await io.put(dir+'project.json',project)
+    }catch(err){throw Error('上传未完成，可传 resumeId='+driveId+' 续传：'+err.message)}
     return {...summary,driveId,url:'/drive/'+driveId}
   }
   const dir=id(a.driveId)+'/'
@@ -256,13 +266,15 @@ export async function drive(root,a,load,io=storage(),connect){
   if(![2048,4096].includes(size)||!Number.isInteger(samples)||samples<1||samples>128)throw Error('烘焙参数无效')
   const rooms=project.rooms.filter(r=>!a.room||r.id===a.room)
   if(!rooms.length)throw Error('未找到房间')
-  const plan={driveId:a.driveId,revision,size,samples,rooms:rooms.map(r=>r.id)}
+  const shell=!a.room&&!!project.facade
+  const plan={driveId:a.driveId,revision,size,samples,rooms:rooms.map(r=>r.id),...(shell?{facade:true}:{})}
   if(a.dryRun===true)return plan
   if(a.confirmCloud!==true)throw Error('请确认写入 Colab 队列')
   const job=randomUUID()
   const entries=rooms.map((r,i)=>({room:r.id,bakeSize:size,signature:walkSignature(project,r,size),
     light:'walk-'+job+'-'+i+'.png',field:'field-'+job+'-'+i+'.png',probe:'walk-'+job+'-'+i+'.hdr'}))
-  await io.put(dir+'scene-'+job+'.json',{...visualModel(project),_walk:entries,_samples:samples,_size:size})
+  await io.put(dir+'scene-'+job+'.json',{...visualModel(project),_walk:entries,_samples:samples,_size:size,
+    ...(shell?{_shell:{light:'facade-'+job+'.png',model:'facade-'+job+'.glb',signature:facadeSignature(project)}}:{})})
   await io.put(dir+'state-'+job+'.json',{...plan,job,status:'queued',done:0})
   return {...plan,job,status:'queued'}
 }
