@@ -8,6 +8,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 args = sys.argv[sys.argv.index("--")+1:]
 code, out, size, samples, gpu = args[0], Path(args[1]), int(args[2]), int(args[3]), args[4] == "gpu"
 sys.path.insert(0, code)
@@ -33,7 +34,16 @@ named = {o.name for o in scene.objects if o.name.startswith(("RC_Facade_", "RC_R
 pts = [o.matrix_world @ Vector(v) for o in scene.objects if o.name in named or o.name.startswith(("RC_Wall", "RC_Floor_")) for v in o.bound_box]
 lo = Vector([min(p[i] for p in pts) for i in range(3)]); hi = Vector([max(p[i] for p in pts) for i in range(3)])
 mid = (lo+hi)/2; radius = (hi-lo).length/2+1
-# Structure seen from outside: first hit of parallel rays from 24 directions.
+# Structure seen from outside: first hit of parallel rays from 24 directions. One tree over
+# the building alone is far quicker than scene rays, which visit every furniture model.
+owners, points, faces = [], [], []
+for o in scene.objects:
+    if o.type != "MESH" or o.hide_render or not (o.name in arch or o.name in named): continue
+    mesh, base = o.evaluated_get(deps).data, len(points)
+    points.extend(o.matrix_world @ v.co for v in mesh.vertices)
+    for p in mesh.polygons:
+        faces.append([base+i for i in p.vertices]); owners.append(o.name)
+tree = BVHTree.FromPolygons(points, faces)
 seen = set()
 for a in range(8):
     for el in (.05, .5, 1.2):
@@ -41,8 +51,8 @@ for a in range(8):
         q = d.to_track_quat("Z", "Y"); u, v = q @ Vector((1, 0, 0)), q @ Vector((0, 1, 0))
         for i in range(-100, 101):
             for j in range(-100, 101):
-                hit = scene.ray_cast(deps, mid+d*radius*1.5+u*radius*i/100+v*radius*j/100, -d)
-                if hit[0]: seen.add(hit[4].name)
+                face = tree.ray_cast(mid+d*radius*1.5+u*radius*i/100+v*radius*j/100, -d)[2]
+                if face is not None: seen.add(owners[face])
 def exterior(o):
     if o.type != "MESH" or not o.data.polygons or o.hide_render: return False
     if o.name in named: return True
