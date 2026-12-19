@@ -188,7 +188,7 @@ function validateOpenings(openings, room, walls, at) {
       choice(o.top, path + '.top', ['flat', 'arch'])
       if (o.top === 'arch' && o.height < o.width / 2 + .3) fail(path + '.top', '半圆拱需洞高不小于半个洞宽加 0.3 m')
     }
-    if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'left', 'right', 'none'])
+    if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'out-right', 'left', 'right', 'none'])
     if (!byWall.has(o.wall)) byWall.set(o.wall, [])
     const existing = byWall.get(o.wall)
     for (const prev of existing) {
@@ -233,7 +233,7 @@ function validateCustomWallOpenings(openings, wallLen, wallHeight, at) {
       choice(o.top, path + '.top', ['flat', 'arch'])
       if (o.top === 'arch' && o.height < o.width / 2 + .3) fail(path + '.top', '半圆拱需洞高不小于半个洞宽加 0.3 m')
     }
-    if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'left', 'right', 'none'])
+    if (Object.hasOwn(o, 'swing')) choice(o.swing, path + '.swing', ['in', 'out', 'out-right', 'left', 'right', 'none'])
     for (const prev of placed) {
       if (o.offset < prev.offset + prev.width - EPS && prev.offset < o.offset + o.width - EPS) {
         fail(path, '与同一隔墙上的其他开口重叠')

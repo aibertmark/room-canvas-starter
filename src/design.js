@@ -1,3 +1,4 @@
+import {hingeAtEnd, opensOut} from './geometry.js'
 import { wallPieces,slabHoles,partitionLength, largestInscribedRect, roomArea, roomBounds, roomWalls, roomContour, roomLevel, roomElevation, pointInPolygon, pointOnSegment, polygonsOverlap, openingSill, EPS } from './geometry.js'
 import { decomposeDefaultFurniture } from './furnish.js'
 import { isFlat } from './models.js'
@@ -122,10 +123,10 @@ export function fits(room,item) {
 
 export function doorSweep(w, o) {
   if (o.kind !== 'door' || o.swing === 'none' || o.mirror) return []
-  const sign = o.swing === 'right' ? -1 : 1
+  const sign = hingeAtEnd(o) ? -1 : 1
   const start = o.offset + (sign === -1 ? o.width : 0)
   const hinge = w.a.map((x,k)=>x + start*w.dir[k])
-  const normal = o.swing === 'out' ? -1 : 1
+  const normal = opensOut(o) ? -1 : 1
   return [hinge, ...Array.from({length:25},(_,i)=>{
     const t = i*Math.PI/48
     return hinge.map((x,k)=>x+o.width*(sign*Math.cos(t)*w.dir[k]+normal*Math.sin(t)*w.inward[k]))

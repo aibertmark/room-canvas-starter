@@ -1,3 +1,4 @@
+import {hingeAtEnd, opensOut} from './geometry.js'
 import {
   EPS, contourBounds, isSimplePolygon, pointInPolygon, polygonsOverlap, roomArea,
   roomContour, roomElevation, roomLevel, roomsVerticallyOverlap, roomWalls, signedArea
@@ -910,7 +911,8 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
         const sillIn = el('input'); sillIn.type = 'number'; sillIn.step = '0.001'; sillIn.min = '0'; sillIn.max = String(opMaxH); sillIn.value = String(typeof op.sill === 'number' ? op.sill : (op.kind === 'window' ? 0.85 : 0))
         const swingSel = el('select')
         swingSel.add(new Option('内开', 'in'))
-        swingSel.add(new Option('外开', 'out'))
+        swingSel.add(new Option('起点铰链外开', 'out'))
+        swingSel.add(new Option('终点铰链外开', 'out-right'))
         swingSel.add(new Option('起点铰链内开', 'left'))
         swingSel.add(new Option('终点铰链内开', 'right'))
         swingSel.add(new Option('推拉 / 无平开门扇', 'none'))
@@ -1401,8 +1403,8 @@ export function createEditor({ getProject, getRoom, setRoom, getLevel = () => 1,
             onMutate()
           }, 'mini'))
           if (o.kind === 'door') {
-            row.append(btn(o.swing === 'out' ? '外开' : '内开', () => {
-              o.swing = o.swing === 'out' ? 'in' : 'out'
+            row.append(btn(opensOut(o) ? '外开' : '内开', () => {
+              o.swing = hingeAtEnd(o) ? (opensOut(o) ? 'right' : 'out-right') : (opensOut(o) ? 'in' : 'out')
               dirty = true
               onMutate({ rebuildScene: true })
             }, 'mini'))

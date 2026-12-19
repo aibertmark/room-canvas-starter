@@ -3,7 +3,7 @@ import {identify} from './interactions.js'
 // 局部坐标：原点在占地中心的地面，+X 向右，+Y 向上，+Z 为正面。尺寸为米。
 
 /** 地毯、草坪、汀步铺装与错层踏步可以走上去，不参与碰撞与通行判断。 */
-export const isFlat = item => /错层踏步/.test(item.name || '') || (/地毯|\brug\b|草坪|汀步|铺装/i.test(item.name || '') && (item.size?.[1] ?? 1) <= .06)
+export const isFlat = item => /错层踏步|入户平台/.test(item.name || '') || (/地毯|\brug\b|草坪|汀步|铺装/i.test(item.name || '') && (item.size?.[1] ?? 1) <= .06)
 
 function builder() {
   const parts = []
@@ -61,7 +61,32 @@ function screen(b, w, y, z) {
   b.box('screen', w - .02, w * .57 - .02, .004, 0, y + .01, z + .019, .001)
 }
 
+function masonry(b,w,h,d) {
+  b.box('stone',w-.018,h,d-.018)
+  const rows=Math.max(1,Math.round(h/.155)),rise=h/rows
+  for(let i=0;i<rows;i++) {
+    const n=w>.32&&i%2?2:1
+    for(const x of bays(n,w)) b.box(i%3?'travertine':'taupe',w/n-.005,rise-.007,d,x,i*rise,0,.014)
+  }
+}
+
 const models = [
+  [/吊装投影机/, (b,w,h,d)=>{
+    b.cyl('dark',.027,h*.56,0,h*.44)
+    b.box('plaster',w,h*.46,d,0,0,0,.03)
+    b.cyl('dark',h*.17,.025,-w*.22,h*.23,d/2,'z')
+    b.cyl('glass',h*.13,.012,-w*.22,h*.23,d/2+.015,'z')
+    for(const x of bays(7,w*.36)) b.box('dark',.008,h*.23,.006,w*.23+x,h*.12,d/2)
+  }],
+  [/入户平台/, (b,w,h,d)=>{
+    b.box('stone',w,h-.045,d)
+    b.box('travertine',w,.045,d+.02,0,h-.045,.01)
+    b.box('glow',w*.62,.012,.01,0,h-.058,d/2)
+  }],
+  [/庭院压顶矮墙/, (b,w,h,d)=>{
+    b.box('plaster',w,h-.075,d)
+    b.box('travertine',w,.075,d+.04,0,h-.075)
+  }],
   [/地毯|\brug\b/i, (b, w, h, d) => {
     b.box('taupe', w, .01, d, 0, 0, 0, .002)
     b.box('rug', w - .12, .013, d - .12, 0, 0, 0, .002)
@@ -180,7 +205,7 @@ const models = [
     for (const i of times(n - 1, v => v)) {
       const y = rise * (i + 1), z = -d / 2 + run * i
       b.box('plaster', w, y - .045, run, 0, 0, z + run / 2, .001)
-      b.box('wood', w, .045, run + .03, 0, y - .045, z + run / 2 - .015, .004)
+      b.box(h < .6 ? 'travertine' : 'wood', w, .045, run + .03, 0, y - .045, z + run / 2 - .015, .004)
       b.box('glow', w - .16, .012, .008, 0, y - .058, z - .004, .001)
     }
     // 高差 0.6 m 以上时两侧侧装玻璃栏板，顶部古铜扶手，沿踏步坡度分段逼近斜线；入户矮台阶不设。
@@ -195,10 +220,12 @@ const models = [
   }],
   // 意式庭院：草坪、石材汀步、修剪绿篱、盆栽橄榄树、花池与壁泉。
   [/草坪/, (b, w, h, d) => { b.box('moss', w, h, d, 0, 0, 0, .004) }],
-  [/汀步|铺装/, (b, w, h, d) => {
-    b.box('gravel', w, h * .5, d, 0, 0, 0, .002)
+  [/汀步|铺装/, (b, w, h, d, label) => {
+    // 洞石铺装的顶面对应院内完成面，避免厚度叠加到首级踏步。
+    const base = /洞石铺装/.test(label) ? Math.min(0,.002-h) : 0
+    b.box('gravel', w, h * .5, d, 0, base, 0, .002)
     const nx = Math.max(1, Math.round(w / .62)), nz = Math.max(1, Math.round(d / .62))
-    for (const x of bays(nx, w)) for (const z of bays(nz, d)) b.box('travertine', w / nx - .03, h * .5, d / nz - .03, x, h * .5, z, .004)
+    for (const x of bays(nx, w)) for (const z of bays(nz, d)) b.box('travertine', w / nx - .03, h * .5, d / nz - .03, x, base + h * .5, z, .004)
   }],
   [/绿篱/, (b, w, h, d) => {
     b.box('foliage', w, h * .92, d, 0, 0, 0, Math.min(.08, d / 3))
@@ -257,13 +284,19 @@ const models = [
   // 地中海式入户：石柱灯、座凳花池与拱形门廊。
   [/石柱灯|门柱灯/, (b, w, h, d) => {
     const post = h - .52
-    b.box('stone', w, post - .08, d, 0, 0, 0, .01)
-    b.box('travertine', w + .08, .08, d + .08, 0, post - .08, 0, .01)
-    b.box('dark', w * .5, .03, d * .5, 0, post, 0, .004)
-    for (const x of [-1, 1]) for (const z of [-1, 1]) b.box('dark', .025, .36, .025, x * w * .2, post + .03, z * d * .2, .002)
-    b.box('glow', w * .34, .3, d * .34, 0, post + .05, 0, .004)
-    b.box('dark', w * .56, .05, d * .56, 0, post + .39, 0, .006)
-    b.box('dark', w * .2, .08, d * .2, 0, post + .44, 0, .004)
+    masonry(b,w,post-.12,d)
+    b.box('travertine',w+.08,.08,d+.08,0,post-.12)
+    b.box('plaster',w+.02,.04,d+.02,0,post-.04)
+    b.box('dark',w*.4,.045,d*.4,0,post)
+    b.ball('glow',.105,.21,.105,0,post+.19,0)
+    for(let i=0;i<7;i++) {
+      const k=.32+i*.037,y=post+.045+i*.043
+      b.box('glass',w*k,.043,d*k,0,y)
+      for(const x of [-1,1]) for(const z of [-1,1]) b.box('dark',.018,.048,.018,x*w*k/2,y,z*d*k/2)
+      b.box('dark',w*(.68-i*.085),.016,d*(.68-i*.085),0,post+.346+i*.015)
+    }
+    b.cyl('dark',.017,.05,0,post+.45)
+    b.ball('dark',.045,.045,.045,0,post+.5,0)
   }],
   [/座凳花池|花池座凳/, (b, w, h, d) => {
     // 后半为花池，前半为悬挑木座凳，凳下暗藏灯带。+Z 为座凳一侧。
@@ -282,20 +315,23 @@ const models = [
   }],
   // 门廊拆为两根石柱和门顶以上的拱顶，柱子立在门洞两侧，不占门前通道。
   [/门廊石柱/, (b, w, h, d) => {
-    b.box('stone', w, h - .08, d, 0, 0, 0, .006)
+    masonry(b,w,h-.08,d)
     b.box('travertine', w + .06, .08, d + .06, 0, h - .08, 0, .006)
   }],
   [/门廊拱顶|拱廊/, (b, w, h, d) => {
     // 原点在拱脚标高；两端各留一根柱宽，中间为半圆拱腹，顶部木梁加陶土瓦雨棚。
-    const col = Math.min(.24, w * .15), r = (w - col * 2) / 2, n = 18
+    const col = Math.min(.24, w * .15), r = (w - col * 2) / 2, n = 36
     for (const s of [-1, 1]) b.box('travertine', col, h - .28, d, s * (w / 2 - col / 2), 0, 0, .004)
     for (const i of times(n, v => v)) {
       const x = -r + (i + .5) * 2 * r / n, under = Math.sqrt(Math.max(0, r * r - x * x)) * .78
+      b.box('travertine',2*r/n+.002,.115,.065,x,under,d/2+.025,.002)
       b.box('plaster', 2 * r / n + .002, h - .28 - under, d, x, under, 0, .001)
     }
     b.box('travertine', w, .1, d + .04, 0, h - .28, 0, .006)
     b.box('wood', w + .2, .08, .1, 0, h - .18, d / 2 + .12, .006)
-    b.box('accent', w + .3, .1, d + .4, 0, h - .1, .15, .02)
+    b.box('accent', w + .3, .05, d + .4, 0, h - .1, .15, .01)
+    for(const x of bays(Math.ceil(w/.135),w+.28)) b.cyl('accent',.06,d+.4,x,h-.05,.15,'z')
+    b.cyl('glow',.052,.014,0,r*.78-.018,0)
   }],
   [/庭院造景|采光井造景/, (b, w, h, d) => {
     b.box('gravel', w, .06, d, 0, 0, 0, .01)

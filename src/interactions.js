@@ -67,6 +67,8 @@ export function stateFor(item) {
 export function setState(item,current,patch) {
   const type=identify(item)
   const next={...current,...patch}
+  // A saved off scene may have faded the display to zero.
+  if(type==='tv' && patch.power===true && patch.level===undefined && next.level===0) next.level=80
   const canOpen=catalog[type]?.openable||item.interaction?.bindings?.some(b=>b.trigger==='open')
   if(!supported(item)) throw Error('请先为此物件配置设备模板')
   if(next.open&&!canOpen) throw Error(item.name+' 没有开合动作')

@@ -1,3 +1,4 @@
+import {hingeAtEnd, opensOut} from './geometry.js'
 import { DxfWriter,point3d,HatchBoundaryPaths,HatchPolylineBoundary,vertex,pattern } from '@tarikjabiri/dxf'
 import {serviceReport} from './studio.js'
 import { estimate, furnishings, resolveWalls } from './design.js'
@@ -77,6 +78,21 @@ function getEffectiveRoutes(project) {
   return []
 }
 
+// Courtyards can overlap the adjacent storey's vertical band. Prefer the owning
+// floor for local runs, retaining height-based clipping for genuine risers.
+function routeOnLevel(project,rt,level,min,max) {
+  const owner=project.rooms.find(r=>r.id===rt.room)
+  if(owner) {
+    if(roomLevel(owner)===level) return true
+    const rooms=project.rooms.filter(r=>roomLevel(r)===roomLevel(owner))
+    const bottom=Math.min(...rooms.map(roomElevation))-.001
+    const top=Math.max(...rooms.map(r=>roomElevation(r)+r.height))+.001
+    if(rt.points.every(([,y])=>y>=bottom && y<=top)) return false
+  }
+  const heights=rt.points.map(p=>p[1])
+  return Math.min(...heights)<=max && Math.max(...heights)>=min
+}
+
 /** 汇总全屋施工明细表（房间面积、门窗表、水电回路表），供 DXF/SVG 图表与前端预览共用。 */
 export function collectCadSchedules(project, { level = null } = {}) {
   project = resolveWalls(project)
@@ -133,7 +149,7 @@ export function collectCadSchedules(project, { level = null } = {}) {
   const elevMin = rooms.length ? Math.min(...rooms.map(roomElevation)) - 0.25 : -Infinity
   const elevMax = rooms.length ? Math.max(...rooms.map(r => roomElevation(r) + r.height)) + 0.25 : Infinity
   const mepRows = routes
-    .filter(rt => level == null || (rt.points || []).some(p => p[1] >= elevMin && p[1] <= elevMax))
+    .filter(rt => level == null || routeOnLevel(project,rt,level,elevMin,elevMax))
     .map((rt, idx) => {
       const pts = rt.points || []
       let len = 0
@@ -340,19 +356,21 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
             addLine('A-WIND', p1x + cnx * halfT, p1y + cny * halfT, p2x + cnx * halfT, p2y + cny * halfT)
             addLine('A-WIND', p1x + cnx * halfT * 0.5, p1y + cny * halfT * 0.5, p2x + cnx * halfT * 0.5, p2y + cny * halfT * 0.5)
           } else if (o.kind === 'door') {
-            const sign = o.swing === 'out' ? -1 : 1
-            const lx = p1x + cnx * sign * ow
-            const ly = p1y + cny * sign * ow
-            addLine('A-DOOR', p1x, p1y, lx, ly)
+            const sign = opensOut(o) ? -1 : 1
+            const [hx,hy,tx,ty] = hingeAtEnd(o) ? [p2x,p2y,p1x,p1y] : [p1x,p1y,p2x,p2y]
+            const lx = hx + cnx * sign * ow
+            const ly = hy + cny * sign * ow
+            if (o.swing === 'none') addLine('A-DOOR', hx, hy, tx, ty)
+            else addLine('A-DOOR', hx, hy, lx, ly)
             if (o.swing !== 'none') {
-              let aWall = Math.atan2(cuy, cux) * 180 / Math.PI
-              let aLeaf = Math.atan2(ly - p1y, lx - p1x) * 180 / Math.PI
+              let aWall = Math.atan2(ty - hy, tx - hx) * 180 / Math.PI
+              let aLeaf = Math.atan2(ly - hy, lx - hx) * 180 / Math.PI
               const norm = a => ((a % 360) + 360) % 360
               aWall = norm(aWall)
               aLeaf = norm(aLeaf)
               const diff = norm(aLeaf - aWall)
-              if (diff <= 180) arcs.push({ layer: 'A-DOOR', cx: p1x, cy: p1y, r: ow, a1: aWall, a2: aLeaf })
-              else arcs.push({ layer: 'A-DOOR', cx: p1x, cy: p1y, r: ow, a1: aLeaf, a2: aWall })
+              if (diff <= 180) arcs.push({ layer: 'A-DOOR', cx: hx, cy: hy, r: ow, a1: aWall, a2: aLeaf })
+              else arcs.push({ layer: 'A-DOOR', cx: hx, cy: hy, r: ow, a1: aLeaf, a2: aWall })
             }
           } else {
             addLine('A-DOOR', p1x, p1y, p2x, p2y, true)
@@ -443,13 +461,15 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
           addLine('A-WIND', sx, sy, ex, ey)
         } else if (o.kind === 'door') {
           const wMm = e - s
-          const sign = o.swing === 'out' ? -1 : 1
-          addLine('A-DOOR', sx, sy, sx + nx * sign * wMm, sy + ny * sign * wMm)
+          const sign = opensOut(o) ? -1 : 1
+          const [hx,hy,tx,ty] = hingeAtEnd(o) ? [ex,ey,sx,sy] : [sx,sy,ex,ey]
+          if (o.swing === 'none') addLine('A-DOOR', hx, hy, tx, ty)
+          else addLine('A-DOOR', hx, hy, hx + nx * sign * wMm, hy + ny * sign * wMm)
           if (o.swing !== 'none') {
-            const a0 = Math.atan2(ey - sy, ex - sx) * 180 / Math.PI
+            const a0 = Math.atan2(ty - hy, tx - hx) * 180 / Math.PI
             const a1 = Math.atan2(ny * sign, nx * sign) * 180 / Math.PI
             const diff = ((a1 - a0 + 540) % 360) - 180
-            arcs.push({ layer: 'A-DOOR', cx: sx, cy: sy, r: wMm, a1: diff >= 0 ? a0 : a1, a2: diff >= 0 ? a1 : a0 })
+            arcs.push({ layer: 'A-DOOR', cx: hx, cy: hy, r: wMm, a1: diff >= 0 ? a0 : a1, a2: diff >= 0 ? a1 : a0 })
           }
         }
         cur = e
@@ -616,6 +636,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
     const elevMin = Math.min(...floorRooms.map(roomElevation)) - 0.2
     const elevMax = Math.max(...floorRooms.map(r => roomElevation(r) + r.height)) + 0.2
     for (const rt of allRoutes) {
+      if (!routeOnLevel(project,rt,lv,elevMin,elevMax)) continue
       const meta = MEP_META[rt.kind]
       if (!meta) continue
       const pts = rt.points || []
@@ -628,8 +649,6 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
         hit = true
         const [ax, ay] = toCad(a[0], a[2])
         const [bx, by] = toCad(b[0], b[2])
-        if (i === 0) texts.push({ layer:meta.layer,x:ax+140,y:ay+150,h:95,
-          text:(rt.status === 'verified' ? '已核' : rt.status === 'proposed' ? '建议' : '待核')+' · '+rt.name,align:'left' })
         const hDist = Math.hypot(b[0] - a[0], b[2] - a[2])
         const vDist = Math.abs(b[1] - a[1])
         if (hDist > 0.02) {
@@ -669,7 +688,7 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
   const frameX = -padL
   const frameY = -padB
   const frameW = modelW + padL + padR
-  const frameH = modelH + padB + padT
+  const frameH = Math.max(modelH + padB + padT, mepUsed.length ? 8800 + mepUsed.length * 185 : 0)
 
   addRect('A-TITLE', frameX, frameY, frameW, frameH)
   addRect('A-TITLE', frameX + 180, frameY + 180, frameW - 360, frameH - 360)
@@ -690,6 +709,12 @@ function buildSheetPrimitives(project, floorRooms, allRoutes, sheetKind, options
     addRect('A-TITLE', lx, lyTop - 4050, 3600, 4050)
     texts.push({ layer: 'A-TITLE', x: lx + 1800, y: lyTop - 260, h: 220, text: '给排水与强弱电图例', align: 'center' })
     addLine('A-TITLE', lx, lyTop - 480, lx + 3600, lyTop - 480)
+    const rowHeight = Math.max(68,Math.min(235,(frameH - 8200) / Math.max(1,mepUsed.length)))
+    mepUsed.forEach((rt,i)=>{
+      const status=rt.status==='verified'?'已核':rt.status==='proposed'?'建议':'待核'
+      texts.push({layer:MEP_META[rt.kind].layer,x:lx,y:lyTop-4340-i*rowHeight,h:Math.min(125,rowHeight*.68),
+        text:status+' · '+rt.name,align:'left'})
+    })
     const legendOrder = ['water', 'power', 'light', 'network']
     legendOrder.forEach((k, idx) => {
       const m = MEP_META[k]
@@ -1148,7 +1173,7 @@ function buildScheduleSheet(project, options = {}) {
 
   // 3. 配电箱系统与给排水管路明细表
   y -= 240
-  texts.push({ layer: 'A-TITLE', x: 520, y, h: 210, text: `三、配电箱系统回路、线径空开与给排水明细（装机 ${brk.totalInstalledKw}kW · 计算负荷 ${brk.demandKw}kW · 推荐：${brk.recommendedMain}）`, align: 'left' })
+  texts.push({ layer: 'A-TITLE', x: 520, y, h: 210, text: `三、配电箱系统回路、线径空开与给排水明细（试算待核 · 装机 ${brk.totalInstalledKw}kW · 计算负荷 ${brk.demandKw}kW · 推荐：${brk.recommendedMain}）`, align: 'left' })
   y -= 320
   addLine(460, y + 140, w - 460, y + 140)
   texts.push({ layer: 'A-TITLE', x: 520, y, h: 150, text: '编号     回路名称                          线缆/管径规格              空开/阀门配置          负荷      估长', align: 'left' })

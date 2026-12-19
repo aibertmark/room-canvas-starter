@@ -46,7 +46,7 @@ const many = (item, note, max = 128) => z.array(item).min(1).max(max).describe(n
 const roomKey = text(80, '房间 ID，或唯一的房间名')
 const levelKey = int(-5, 50, '楼层编号，B1 为 -1，首层为 1，不含 0')
 const mm = (note, min = 0, max = 100000) => number(min, max, note + '，毫米')
-const swing = choice(['in', 'out', 'left', 'right', 'none'], '开启方式')
+const swing = choice(['in', 'out', 'out-right', 'left', 'right', 'none'], '开启方式')
 const openingKind = choice(['door', 'window', 'archway'], '门、窗或无扇门洞')
 const themeIds = styleThemes.map(t => t.id)
 const theme = choice(themeIds, styleThemes.map(t => t.id + ' ' + t.label).join('，'))

@@ -197,7 +197,7 @@ export function auditFloorplanData(extracted, { materials = null } = {}) {
         height: oh
       }
       if (sill > 0) cleanOpening.sill = sill
-      if (oKind === 'door') cleanOpening.swing = ['in', 'out', 'none'].includes(o.swing) ? o.swing : 'in'
+      if (oKind === 'door') cleanOpening.swing = ['in', 'out', 'out-right', 'left', 'right', 'none'].includes(o.swing) ? o.swing : 'in'
       prevList.push(cleanOpening)
       byWall.set(wIdx, prevList)
       roomObj.openings.push(cleanOpening)

@@ -84,3 +84,13 @@ test('generateCadSvg 与 collectCadSchedules 生成完整矢量施工蓝图、�
   const richBoq = generateBoqCsv(richProj)
   assert.ok(richBoq.includes('单面特色背景墙') && richBoq.includes('未计量') && richBoq.includes('软装家具与 3D 模型采购清单'))
 })
+
+test('跨层标高重叠时本层分支不串层，贯穿竖管仍显示',()=>{
+  const p=exampleProject()
+  const base={...p.rooms[0],x:0,z:0,elevation:0,height:3,level:1}
+  p.rooms=[base,{...base,id:'upper',level:2,elevation:3.2}]
+  p.routes=['local','riser'].map((id,i)=>({room:'upper',id,name:id,kind:'water',
+    points:[[1,3.2,1],[1,i?1:4,1]]}))
+  assert.deepEqual(collectCadSchedules(p,{level:1}).mep.map(r=>r.id),['riser'])
+  assert.deepEqual(collectCadSchedules(p,{level:2}).mep.map(r=>r.id),['local','riser'])
+})

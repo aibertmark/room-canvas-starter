@@ -740,3 +740,6 @@ export function holesFit(r) {
   return holes.every((h,i)=>pointStrictlyInside(...h[0],perimeter) && !touches(h,perimeter)
     && holes.slice(0,i).every(p=>!polygonsOverlap(h,p)&&!touches(h,p)))
 }
+
+export const hingeAtEnd = o => o.swing === 'right' || o.swing === 'out-right'
+export const opensOut = o => o.swing === 'out' || o.swing === 'out-right'

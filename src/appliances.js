@@ -294,6 +294,20 @@ export function deviceBank({p,itemHolders,saved,act,texture}) {
       dispose.push(()=>{if(prev) node.userData.use=prev;else delete node.userData.use})
     }
     setUse(holder,catalog[type].openable?'open':'power')
+    if(type==='tv' && /影音投影墙/.test(item.name)) {
+      const screens=[...records.values()].filter(v=>v.room===room && /影音投影墙/.test(v.item.name))
+      if(screens.length===1) for(const unit of p.items) {
+        const mount=itemHolders.get(unit.id)?.holder
+        if(unit.room===room.id && /吊装投影机/.test(unit.name) && mount && !records.has(unit.id)) {
+          setUse(mount,'power')
+          const lens=new T.PointLight(0xdbeaff,0,1)
+          lens.position.set(-unit.size[0]*.22,unit.size[1]*.23,unit.size[2]/2+.04)
+          mount.add(lens)
+          updates.push(()=>{lens.intensity=state.power?state.level*.005:0})
+          dispose.push(()=>lens.removeFromParent())
+        }
+      }
+    }
     const animated=model.userData.device
     if(animated?.update) {
       updates.push((dt,now)=>animated.update(state,r.f,dt,now))
@@ -351,7 +365,9 @@ export function deviceBank({p,itemHolders,saved,act,texture}) {
     })
     if(type==='lamp'||type==='custom'&&!bindings.length) {
       const lamp=new T.PointLight('#ffe0ae',0,3)
-      lamp.position.y=(item.size?.[1]||1)*.85
+      const glow=item._model?.find(v=>v.material==='glow')
+      if(glow) lamp.position.set(...glow.center)
+      else lamp.position.y=(item.size?.[1]||1)*.85
       model.add(lamp)
       updates.push(()=>{lamp.visible=state.power;lamp.intensity=state.level*.045})
       dispose.push(()=>lamp.removeFromParent())
@@ -383,7 +399,7 @@ export function deviceBank({p,itemHolders,saved,act,texture}) {
       v.loop=true;v.muted=true;v.playsInline=true
       r.film=new T.VideoTexture(v);r.film.colorSpace=T.SRGBColorSpace
       v.src=URL.createObjectURL(file)
-      try {await v.play();r.state.power=true}catch(e){release(r);throw e}
+      try {await v.play();Object.assign(r.state,setState(r.item,r.state,{power:true}))}catch(e){release(r);throw e}
     },
     update(dt,now) {
       let changed=false

@@ -1,3 +1,4 @@
+import {hingeAtEnd, opensOut} from './geometry.js'
 import { stairCore, stairPlan } from './stair.js'
 import { isFlat } from './models.js'
 import { furnishings, fits } from './design.js'
@@ -116,8 +117,8 @@ function drawOpenings(layer, room, originX, originY, left, top, scale, size) {
     } else if (o.kind === 'door') {
       if (o.swing === 'none') continue
       const r = o.width * scale
-      const dirSign = o.swing === 'out' ? -1 : 1
-      const [hx,hy,ex,ey] = o.swing === 'right' ? [p2x,p2y,p1x,p1y] : [p1x,p1y,p2x,p2y]
+      const dirSign = opensOut(o) ? -1 : 1
+      const [hx,hy,ex,ey] = hingeAtEnd(o) ? [p2x,p2y,p1x,p1y] : [p1x,p1y,p2x,p2y]
       const lx = hx + nx * dirSign * r, ly = hy + nz * dirSign * r
       const sweep = (ex-hx)*(ly-hy) - (ey-hy)*(lx-hx) >= 0 ? 1 : 0
       add(layer, 'line', { x1:hx, y1:hy, x2:lx, y2:ly, stroke:accent, 'stroke-width':1.8 })
@@ -678,15 +679,16 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
             })
           } else if (o.kind === 'door') {
             const r = o.width * view.scale
-            const dirSign = o.swing === 'out' ? -1 : 1
-            const lx = p1x + nx * dirSign * r
-            const ly = p1y + nz * dirSign * r
-            const cross = (p2x - p1x) * (ly - p1y) - (p2y - p1y) * (lx - p1x)
+            const dirSign = opensOut(o) ? -1 : 1
+            const [hx,hy,tx,ty] = hingeAtEnd(o) ? [p2x,p2y,p1x,p1y] : [p1x,p1y,p2x,p2y]
+            const lx = hx + nx * dirSign * r
+            const ly = hy + nz * dirSign * r
+            const cross = (tx - hx) * (ly - hy) - (ty - hy) * (lx - hx)
             const sweep = cross >= 0 ? 1 : 0
-            add(g, 'line', { x1: p1x, y1: p1y, x2: lx, y2: ly, stroke: accent, 'stroke-width': 1.8, 'pointer-events': 'none' })
+            add(g, 'line', { x1: hx, y1: hy, x2: lx, y2: ly, stroke: accent, 'stroke-width': 1.8, 'pointer-events': 'none' })
             if (o.swing !== 'none') {
               add(g, 'path', {
-                d: `M${p2x} ${p2y} A${r} ${r} 0 0 ${sweep} ${lx} ${ly}`,
+                d: `M${tx} ${ty} A${r} ${r} 0 0 ${sweep} ${lx} ${ly}`,
                 fill: 'none', stroke: accent, 'stroke-width': 1.1, 'stroke-dasharray': '3 2.5', opacity: 0.78, 'pointer-events': 'none'
               })
             }
