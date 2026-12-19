@@ -93,3 +93,15 @@ colab sessions
 1. 在本地 Google Drive 同步盘中创建一个目录（例如 `RoomCanvas`），将本地路径填入「渲染 → Colab + Google Drive 队列」。
 2. 在网页点击「开始渲染效果图」，任务与打包好的 `.blend` 会自动写入 `<目录>/queue/`。
 3. 在浏览器打开 Google Colab（选择 GPU 运行时），运行 [cloud/colab_drive_runner.py](../cloud/colab_drive_runner.py) 即可自动批量渲染并将结果 PNG 写回 `done/`，本地网页自动检测并展示到画廊。
+
+## Google Drive 在线快照
+
+打开本地查看器的「渲染 → Google Drive」，检查连接。首次使用可点击「授权 Google Drive」，在 Google 页面选择账号并确认。应用使用 [rclone 的 Google Drive 后端](https://rclone.org/drive/)，默认远端名为 roomcanvas。授权保存在本机 rclone 配置内。为读回 Colab 创建的文件，内置授权请求 Drive 读写范围。请仅连接可信账号，可使用独立的项目账号。已有远端可在启动网页与 MCP 前设置 RC_DRIVE_REMOTE，RC_RCLONE 可指定可执行文件。所有客户端与 Colab 必须指向同一账号的「我的云端硬盘」根目录。
+
+1. 先保存本地设计。点「预览保存到 Drive」查看引用文件数量和体积。确认后创建独立的 RoomCanvas/<快照 ID>/project.json 和 assets/。只传设计引用的素材，包含比较方案、图纸、HDR 和已有烘焙文件。不会上传凭据、未引用素材、全部历史、备份或本地工作 blend。新快照不删除旧文件。
+2. 刷新云端项目并选择快照。点击「在线打开快照」进入独立的本机只读端口。也可以用主查看器地址加 /drive/<快照 ID> 打开。只读服务按项目引用清单流式返回数据，禁止写入，不把云端素材镜像到 private。浏览器会传输可见场景所需的模型与贴图，复杂场景仍会使用网络、内存、显存与系统临时空间。端口空闲 30 分钟后关闭，可从主查看器重新进入。请保留原始文件直至完成云端验收。
+3. 选中快照后，可以把渲染记录中的图存到 Drive，或读取该快照的图片作为 Flow 参考。先在 Google Flow 面板选择项目，填好提示词，再到 Drive 面板生成或精修。gflow MCP 需要本地图片路径，程序仅将选中的图片放进临时目录并在调用结束后清理。成图写回快照的 flow/ 目录。gflow 自身可能保留下载文件。云盘图片不会直接替换模型。
+4. 在光照面板选择全屋或相同项目的房间 ID，选 2K 或 4K 与采样数。Drive 项目按快照中激活的方案计算。Drive 任务独立于普通云队列，不执行普通云队列的价格预算。预览后确认只写入场景 JSON 和任务文件。历史任务可以重新查找。
+5. 准备可信、版本一致的本仓库代码，在 GPU Colab 中切到仓库根目录，运行面板显示的 %run cloud/drive_walk.py 命令并授权挂载。脚本从 /content/drive/MyDrive/RoomCanvas 读素材，在 Colab 临时盘构建场景并执行 Cycles。每间完成后将 PNG、HDR、maps.json 和进度写回云盘。本机不用下载整个场景。一个快照同时仅运行一个任务，失败后重跑同一命令会跳过已登记且仍有文件的房间。完成后刷新在线页面并进入均衡或高画质漫游，停止 Colab 运行时。只运行自己信任的快照和代码。
+
+网页 POST /api/drive 与 MCP 的 rc_blender_and_render 提供 drive_status、drive_list、drive_save、drive_files、drive_add_image、drive_flow、drive_queue、drive_jobs 和 drive_status_job。上传或提交前先传 dryRun=true 查看内容，执行须传 confirmCloud=true 并关闭 dryRun。driveId 指定快照，job 指定任务。Google 授权只从本地网页发起。

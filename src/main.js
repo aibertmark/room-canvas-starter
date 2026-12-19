@@ -850,6 +850,128 @@ function start({ project: initial, source, readOnly, revision }) {
     parent.append(box)
   }
 
+  const cloudDrive={id:'',jobs:[],snapshots:[],images:[],image:'',note:'',job:'',busy:false}
+  function drivePanel(panel){
+    const d=cloudDrive
+    const box=el('section','','detail edit-form')
+    const select=el('select')
+    select.setAttribute('aria-label','Drive 快照')
+    select.add(new Option('选择云端项目快照',''))
+    for(const row of d.snapshots)select.add(new Option(new Date(row.modified).toLocaleString()+' · '+row.driveId.slice(0,8),row.driveId))
+    select.value=d.id
+    select.onchange=()=>{Object.assign(d,{id:select.value,jobs:[],images:[],image:'',job:'',note:''});render()}
+    box.append(el('h3','Google Drive · 在线项目'),el('p','保存已落盘的方案与引用素材。在线查看只读，按需加载。'),
+      button('检查 Drive 连接',()=>driveCall('drive_status')),
+      button('授权 Google Drive',()=>driveCall('drive_connect')),
+      button('预览保存到 Drive',()=>driveCall('drive_save')),
+      button('刷新云端项目',()=>driveCall('drive_list')),select)
+    if(d.id){
+      const open=el('a','在线打开快照')
+      open.href='/drive/'+d.id
+      open.target='_blank'
+      open.rel='noopener'
+      const image=el('select')
+      image.setAttribute('aria-label','Drive 图片')
+      image.add(new Option('选择参考图或精修底图',''))
+      for(const row of d.images)image.add(new Option(row.file,row.file))
+      image.value=d.image
+      image.onchange=()=>{d.image=image.value;render()}
+      box.append(open,el('p','使用下方光照分辨率、房间与采样数，在 Drive 写入 Colab 任务。'),
+        button('预览 Drive 烘焙队列',()=>driveCall('drive_queue')),
+        button('查看历史任务',()=>driveCall('drive_jobs')),
+        button('读取 Drive 图片',()=>driveCall('drive_files')),image)
+      if(d.image){
+        const preview=el('img')
+        preview.alt=d.image
+        preview.src='/drive-image/'+d.id+'/'+d.image
+        preview.style.width='100%'
+        box.append(preview,button('用 Flow 精修并回存',()=>driveCall('drive_flow','refine')))
+      }
+      box.append(button('按 Flow 面板设置生成并回存',()=>driveCall('drive_flow',flowState.purpose)))
+      if(d.jobs.length){
+        const jobs=el('select')
+        jobs.setAttribute('aria-label','Drive 任务')
+        for(const r of d.jobs)jobs.add(new Option(new Date(r.modified).toLocaleString()+' · '+r.job.slice(0,8),r.job))
+        jobs.value=d.job
+        jobs.onchange=()=>{d.job=jobs.value;render()}
+        box.append(jobs)
+      }
+      if(d.job){
+        const cmd=el('textarea')
+        cmd.readOnly=true
+        cmd.value='%run cloud/drive_walk.py '+d.id+' '+d.job
+        box.append(el('p','在已打开可信仓库的 Colab GPU 笔记本运行'),cmd,
+          button('查询 Drive 任务',()=>driveCall('drive_status_job')))
+      }
+    }
+    box.append(el('p',d.note))
+    panel.append(box)
+  }
+  async function driveCall(action,value){
+    const d=cloudDrive
+    if(d.busy)return
+    const driveId=d.id
+    const call=async extra=>{
+      const res=await fetch('/api/drive',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action,driveId,...extra})})
+      const data=await res.json()
+      if(data.error)throw Error(data.error)
+      return data.result
+    }
+    d.busy=true
+    d.note='正在访问 Drive…'
+    render()
+    try{
+      if(action==='drive_status'||action==='drive_connect'){
+        if(action==='drive_connect'&&!confirm('将打开 Google 授权页面。rclone 需要 Drive 读写权限以访问 Colab 生成的文件。继续吗？')){d.note='已取消';return}
+        const r=await call({confirmCloud:action==='drive_connect'})
+        d.note=r.ready?'Drive 已连接':'尚未授权，请点击授权 Google Drive'
+      }else if(action==='drive_list'){
+        d.snapshots=await call()
+        d.note='共 '+d.snapshots.length+' 个快照'
+      }else if(action==='drive_jobs'){
+        d.jobs=await call()
+        d.job=d.jobs[0]?.job||''
+        d.note='共 '+d.jobs.length+' 个任务'
+      }else if(action==='drive_files'){
+        d.images=await call()
+        d.note='云端图片 '+d.images.length+' 张'
+      }else if(action==='drive_status_job'){
+        const r=await call({job:d.job})
+        d.note=r.status+' · '+r.done+'/'+r.rooms.length
+      }else{
+        const params=action==='drive_flow'?{purpose:value,flowProject:flowState.project,prompt:flowState.prompt,
+          ...(value==='refine'?{sourceFile:d.image}:{referenceAssets:d.image?[d.image]:[]})}:
+          action==='drive_queue'?{bakeSize:bakePrefs.bakeSize,room:bakePrefs.room,samples:bakePrefs.samples}:
+          action==='drive_add_image'?{sourceFile:value}:{}
+        const r=await call({...params,dryRun:true})
+        const prompt=action==='drive_save'?'将已保存的完整项目和 '+r.files+' 个引用文件上传到 Google Drive，约 '+(r.bytes/1048576).toFixed(1)+' MB':
+          action==='drive_queue'?'将 '+r.rooms.length+' 间的 '+r.size+' px 烘焙计划写入 Drive，需另行在 Colab 执行':
+          action==='drive_flow'?'使用 Flow 生成一张并写回 Drive，可能计费。图片 '+(r.reference_images.join('、')||'无')+' · '+r.prompt:
+          '将底图 '+r.file+' 上传到 Drive'
+        d.note='尚未提交'
+        if(!confirm(prompt+'。确认继续吗？'))return
+        d.note='处理中，请保持页面打开…'
+        render()
+        const result=await call({...params,confirmCloud:true})
+        if(action==='drive_save'){
+          d.snapshots.unshift({...result,modified:new Date().toISOString()})
+          Object.assign(d,{id:result.driveId,job:'',jobs:[],images:[],image:'',note:'已保存快照'})
+        }else if(action==='drive_queue'){
+          d.job=result.job
+          d.jobs.unshift({job:d.job,modified:new Date().toISOString()})
+          d.note='计划已写入，尚未启动 GPU'
+        }else{
+          d.images.unshift(result)
+          d.image=result.file
+          d.note='图片已保存到 Drive'
+        }
+      }
+    }catch(err){d.note=err.message;notify(err.message,true)}
+    finally{d.busy=false;render()}
+  }
+
+
   const flowState={projects:[],project:'',purpose:'art',prompt:'意式轻奢，温润石材与胡桃木，克制的金属细节，自然光',items:[],busy:false,note:''}
   function flowPanel(panel){
     const f=flowState
@@ -1147,7 +1269,7 @@ function start({ project: initial, source, readOnly, revision }) {
     )
     panel.append(form)
     renderCloudConfigSection(panel)
-    if(!readOnly) {renderWalkCloud(panel);flowPanel(panel)}
+    if(!readOnly) {drivePanel(panel);renderWalkCloud(panel);flowPanel(panel)}
 
     // AI 照片级写实精修模块（以 Blender 3D 透视底图锁定 1:1 户型结构 + 风格参考图精修材质与光影）
     panel.append(el('h3', 'AI 照片级写实精修（锁定 1:1 户型）'))
@@ -1269,6 +1391,7 @@ function start({ project: initial, source, readOnly, revision }) {
           $('#picture').showModal()
         }
         card.append(img)
+        if(!readOnly&&job.outputFile&&cloudDrive.id)card.append(button('底图存到 Drive',()=>driveCall('drive_add_image',job.outputFile)))
         if(!readOnly&&job.outputFile)card.append(button('Flow 精修此图',()=>runFlow('flow_image',job.outputFile)))
         if (job.backend !== 'ai-enhance') {
           const enhBtn = button(aiBusy ? 'AI 写实精修中…' : 'AI 照片级写实精修（按此视角出实景）', () => runAiEnhance(job), 'primary')

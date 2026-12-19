@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
+import { drive } from '../src/render/drive.js'
 import { flow } from '../src/render/flow.js'
 import { walkJobs } from '../src/render/walk-jobs.js'
 import { walkSignature } from '../src/geometry.js'
@@ -936,6 +937,13 @@ export function createTools(store) {
     }
   })
 
+  const driveAction=action=>args=>{
+    store.writable()
+    return drive(store.root,{...args,action},async()=>{
+      const {source,full}=await store.view()
+      return {source,project:full}
+    })
+  }
   define('rc_blender_and_render', {
     title: 'Blender 与渲染', annotations: { ...writeHint, openWorldHint: true },
     description: '由当前启用方案生成 Blender 场景或 GLB，并调度本机 Metal、Modal、RunPod、Colab 渲染。渲染异步执行，用 jobs 查询。渲染期间需保持本 MCP Server 运行。',
@@ -943,6 +951,7 @@ export function createTools(store) {
       parallel:int(1,8,'并行房间数').optional(), retries:int(0,3,'自动重试次数').optional(),
       bakeSize:int(256,4096,'256 地面预览、2048 默认、4096 超清').refine(n=>[256,2048,4096].includes(n)).optional(),
       purpose:choice(['art','reference','refine'],'装饰画、设计参考、效果图精修').optional(),
+      driveId:text(36,'Drive 快照 ID').optional(),
       flowProject:text(120,'Google Flow 项目 ID').optional(),
       seconds:int(30,3600,'单房间最长秒数').optional(), force:flag('重算已有结果').optional(),
       rate:int(1,1000000,'每 GPU 小时估算美分').optional(), budget:int(1,100000000,'累计预算美分').optional(),
@@ -959,6 +968,15 @@ export function createTools(store) {
     },
     actions: {
       status: { about: '查询 Blender 与全部渲染后端。', run: async () => ({ blender: await getBlenderStatus({ root: store.root }).then(({ binary, ...s }) => s), backends: (await store.renders.listBackends()).map(({ id, name, kind, available, reason }) => ({ id, name, kind, available, reason })) }) },
+      drive_status:{about:'只读检查 Drive 授权。',run:driveAction('drive_status')},
+      drive_list:{about:'列出快照及只读预览路径。',run:driveAction('drive_list')},
+      drive_save:{about:'保存当前项目和引用素材到新 Drive 快照。先 dryRun，上传需 confirmCloud。',may:['dryRun','confirmCloud'],run:driveAction('drive_save')},
+      drive_files:{about:'列出快照内可供 Flow 使用的图片。',need:['driveId'],run:driveAction('drive_files')},
+      drive_add_image:{about:'上传指定渲染底图到 Drive 快照。',need:['driveId','sourceFile'],may:['dryRun','confirmCloud'],run:driveAction('drive_add_image')},
+      drive_flow:{about:'用 Drive 中的图片调用 Flow，结果写回 Drive。',need:['driveId','flowProject','purpose','prompt'],may:['sourceFile','referenceAssets','dryRun','confirmCloud'],run:driveAction('drive_flow')},
+      drive_queue:{about:'将烘焙任务写入 Drive，在 Colab 执行 drive_walk.py。',need:['driveId'],may:['room','samples','bakeSize','dryRun','confirmCloud'],run:driveAction('drive_queue')},
+      drive_jobs:{about:'列出快照中的 Colab 任务。',need:['driveId'],run:driveAction('drive_jobs')},
+      drive_status_job:{about:'查询 Drive 烘焙任务。',need:['driveId','job'],run:driveAction('drive_status_job')},
       flow_status:{about:'只读查询 Google Flow 登录、生成能力和项目列表。',run:()=>{store.writable();return flow(store.root,{action:'flow_status'})}},
       flow_gallery:{about:'查看已导入的 Flow 图片。',run:()=>{store.writable();return flow(store.root,{action:'flow_gallery'})}},
       flow_image:{about:'Google Flow 生成一张图片并导入本地。精修需要 sourceFile。先 dryRun，用户明确同意可能计费后传 confirmCloud。',need:['flowProject','purpose','prompt'],may:['sourceFile','referenceAssets','dryRun','confirmCloud'],run:a=>{store.writable();return flow(store.root,{...a,action:'flow_image'})}},

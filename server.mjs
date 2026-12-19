@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import {drive,driveView,storage} from './src/render/drive.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -366,8 +367,17 @@ const modules = new Map([
   ['/vendor/addons/utils/BufferGeometryUtils.js', 'node_modules/three/examples/jsm/utils/BufferGeometryUtils.js']
 ])
 
-export async function createViewer({ root = here, example = false } = {}) {
-  let current = await loadProject({ root, example })
+export async function createViewer({ root = here, example = false, driveId, driveIO=storage() } = {}) {
+  if(driveId)example=true
+  const load=()=>driveId?driveView(driveId,driveIO):loadProject({root,example})
+  let current = await load()
+  const viewers=new Map()
+  let idle
+  function refreshIdle(){
+    clearTimeout(idle)
+    idle=setTimeout(()=>server.close(),30*60*1000)
+    idle.unref()
+  }
   const uploaded = new Set()
   const renderManager = createRenderManager({ root })
   const html = await readFile(path.join(here, 'index.html'), 'utf8')
@@ -436,7 +446,7 @@ export async function createViewer({ root = here, example = false } = {}) {
   const readsCurrent = new Set(['/api/project/calibrate', '/api/cad/export', '/api/baseline', '/api/projects/save-as',
     '/api/mep/plan', '/api/furniture/plan'])
 
-  return createServer(async (req, res) => {
+  const server=createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
@@ -452,6 +462,51 @@ export async function createViewer({ root = here, example = false } = {}) {
         (req.headers.origin && req.headers.origin !== 'http://' + local) ||
         ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return send(403, 'Forbidden')
     const url = req.url.split('?')[0]
+
+    if(driveId){
+      refreshIdle()
+      if(req.method!=='GET'&&req.method!=='HEAD')return send(405,'Read only')
+      if(!modules.has(url)&&!['/','/api/project','/api/events'].includes(url)&&!url.startsWith('/assets/'))return send(404,'Not found')
+      if(url.startsWith('/assets/')){
+        const name=url.slice(8)
+        if(!current.assets.has(name))return send(404,'Not found')
+        res.setHeader('Content-Type',mime[path.extname(name).toLowerCase()]||'application/octet-stream')
+        if(req.method==='HEAD')return res.end()
+        try{return await current.stream(name,res)}catch{if(!res.headersSent&&!res.destroyed)return send(502,'Drive unavailable');res.destroy();return}
+      }
+    }
+    if(!example&&req.method==='GET'&&url.startsWith('/drive/')){
+      try{
+        const id=url.slice(7)
+        if(!/^[a-f0-9-]{36}$/.test(id))throw Error('无效快照')
+        if(!viewers.has(id)){
+          if(viewers.size>=8)throw Error('请关闭闲置查看器')
+          const child=await createViewer({root,driveId:id,driveIO})
+          await new Promise((resolve,reject)=>child.once('error',reject).listen(0,host,resolve))
+          child.once('close',()=>viewers.delete(id))
+          viewers.set(id,child)
+        }
+        res.writeHead(302,{Location:'http://'+host+':'+viewers.get(id).address().port+'/'})
+        return res.end()
+      }catch{return send(502,'无法打开 Drive 项目，请检查授权、项目和素材清单')}
+    }
+    if(!example&&req.method==='GET'&&url.startsWith('/drive-image/')){
+      const [, ,id,name]=url.split('/')
+      try{
+        const rows=await drive(root,{action:'drive_files',driveId:id},load,driveIO)
+        if(!rows.some(r=>r.file===name))return send(404,'Not found')
+        res.setHeader('Content-Type',mime[path.extname(name).toLowerCase()])
+        return await driveIO.stream(rows.find(r=>r.file===name).path,res)
+      }catch{if(!res.headersSent&&!res.destroyed)return send(502,'Drive unavailable');res.destroy();return}
+    }
+    if(!example&&req.method==='POST'&&url==='/api/drive'){
+      try{
+        if(req.headers['content-type']?.split(';')[0]!=='application/json')throw Error('需要 JSON')
+        const a=JSON.parse((await readBuffer(req,16384)).toString('utf8'))
+        const result=await drive(root,a,load,driveIO)
+        return send(200,JSON.stringify({result}),'.json')
+      }catch(err){return send(400,JSON.stringify({error:err.message}),'.json')}
+    }
 
     if (req.method === 'GET' && url === '/api/events') {
       // 204 tells EventSource to stop reconnecting. The fictional samples never change.
@@ -953,7 +1008,7 @@ export async function createViewer({ root = here, example = false } = {}) {
     if (url === '/api/project') {
         if (example) res.setHeader('X-Room-Read-Only','1')
       try {
-        current = await loadProject({ root, example })
+        current = await load()
         res.setHeader('X-Room-Revision', current.revision)
         return send(200, JSON.stringify({ project: current.project, source: current.source }), '.json')
       } catch (err) {
@@ -982,6 +1037,9 @@ export async function createViewer({ root = here, example = false } = {}) {
     } catch { /* No local paths in responses. */ }
     send(404, 'Not found')
   })
+  if(driveId)refreshIdle()
+  server.once('close',()=>{clearTimeout(idle);for(const child of viewers.values())child.close()})
+  return server
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
