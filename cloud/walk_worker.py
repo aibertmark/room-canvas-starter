@@ -27,5 +27,17 @@ def handle(data):
         subprocess.run(['/opt/blender/blender', '-b', '--factory-startup', '--disable-autoexec',
                         str(scene), '--python-exit-code', '1', '-P', '/opt/rc/bake_walk.py',
                         '--', 'worker', room, str(result)], check=True,
-                       timeout=min(840, max(1, int(data['seconds']))))
-        return json.loads(result.read_text())
+                       timeout=min(3600, max(1, int(data['seconds']))))
+        meta = json.loads(result.read_text())
+        prefix = data['resultKey']
+        if not re.fullmatch(r'rc-walk/[a-f0-9-]{36}', prefix):
+            raise ValueError('Invalid result key')
+        s3 = boto3.client('s3')
+        for name, ext in [('light', '.png'), ('probe', '.hdr'), ('field', '.field.png')]:
+            if name == 'field' and meta['size'] == 256:
+                continue
+            content = result.with_suffix(ext).read_bytes()
+            meta[name] = hashlib.sha256(content).hexdigest()
+            s3.put_object(Bucket=os.environ['RC_BAKE_BUCKET'], Key=prefix+'/'+name,
+                          Body=content, ServerSideEncryption='AES256')
+        return meta

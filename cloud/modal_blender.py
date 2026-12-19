@@ -39,7 +39,7 @@ app = modal.App("room-canvas-blender-render", image=image)
 
 @app.function(
     gpu="L4",
-    timeout=900,
+    timeout=3800,
     secrets=[modal.Secret.from_name("room-canvas-render")],
 )
 @modal.fastapi_endpoint(method="POST")

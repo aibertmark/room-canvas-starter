@@ -850,7 +850,93 @@ function start({ project: initial, source, readOnly, revision }) {
     parent.append(box)
   }
 
-  const bakePrefs = {backend:'colab-cli',room:'',rate:'',budget:'',seconds:600,parallel:1,samples:16,retries:1}
+  const flowState={projects:[],project:'',purpose:'art',prompt:'意式轻奢，温润石材与胡桃木，克制的金属细节，自然光',items:[],busy:false,note:''}
+  function flowPanel(panel){
+    const f=flowState
+    const box=el('section','','detail edit-form')
+    box.append(el('h3','Google Flow'),el('p','装饰画与设计参考可直接生成。精修可从下方已完成的渲染图发起。'))
+    const projectSelect=el('select')
+    projectSelect.setAttribute('aria-label','Flow 项目')
+    projectSelect.add(new Option('选择 Flow 项目',''))
+    for(const p of f.projects)projectSelect.add(new Option(p.title||p.id,p.id))
+    projectSelect.value=f.project
+    projectSelect.onchange=()=>{f.project=projectSelect.value}
+    const purpose=el('select')
+    purpose.setAttribute('aria-label','Flow 用途')
+    purpose.add(new Option('装饰画 · 1:1','art'))
+    purpose.add(new Option('设计参考 · 16:9','reference'))
+    purpose.value=f.purpose
+    purpose.onchange=()=>{f.purpose=purpose.value}
+    const prompt=el('textarea')
+    prompt.setAttribute('aria-label','Flow 提示词')
+    prompt.value=f.prompt
+    prompt.maxLength=1000
+    prompt.oninput=()=>{f.prompt=prompt.value}
+    box.append(button('检查 Flow 连接',()=>runFlow('flow_status')),projectSelect,purpose,prompt,
+      button('预览生成请求',()=>runFlow('flow_image')),button('查看已导入图片',()=>runFlow('flow_gallery')),
+      el('p',f.note))
+    for(const row of f.items.slice(0,12)){
+      const link=el('a')
+      link.href=row.url
+      link.target='_blank'
+      link.rel='noopener'
+      const img=el('img')
+      img.alt=row.file
+      img.src=row.url
+      img.loading='lazy'
+      img.style.width='100%'
+      link.append(img)
+      box.append(link,button('用作风格参考',()=>{
+        const refs=aiEnhanceOpts.referenceAssetFiles
+        if(refs.includes(row.file))return
+        if(refs.length>=3)return notify('最多添加 3 张参考图')
+        refs.push(row.file)
+        aiEnhanceOpts.style='from-reference'
+        render()
+      }))
+    }
+    panel.append(box)
+  }
+  async function runFlow(action,sourceFile){
+    const f=flowState
+    if(f.busy)return notify('Flow 正在处理中')
+    const post=async body=>{
+      const res=await fetch('/api/render/flow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+      const {result,error}=await res.json()
+      if(error)throw Error(error)
+      return result
+    }
+    f.busy=true
+    f.note='正在连接 Google Flow…'
+    render()
+    try{
+      if(action==='flow_status'){
+        const r=await post({action})
+        f.projects=r.projects
+        if(!f.projects.some(p=>p.id===f.project))f.project=''
+        f.note=!r.authenticated?'请先登录 Flow':r.enabled?'已连接，请选择项目':'已连接，生成工具未开放'
+      }else if(action==='flow_gallery'){
+        f.items=await post({action})
+        f.note='本地共有 '+f.items.length+' 张 Flow 图片'
+      }else{
+        const input={action,purpose:sourceFile?'refine':f.purpose,sourceFile,flowProject:f.project,
+          prompt:f.prompt,referenceAssets:[...aiEnhanceOpts.referenceAssetFiles]}
+        const request=await post({...input,dryRun:true})
+        f.note='尚未提交'
+        const title=f.projects.find(p=>p.id===f.project)?.title||f.project
+        if(!confirm(['Google Flow · '+title+' · '+request.aspect,request.prompt,
+          '上传文件 '+(request.reference_images.join('、')||'无'),'生成 1 张图片可能消耗额度，确认提交？'].join('\\n')))return
+        f.note='正在生成，请保持页面打开…'
+        render()
+        const row=await post({...input,confirmCloud:true})
+        f.items.unshift(row)
+        f.note='已导入本地素材库 · '+row.file
+      }
+    }catch(err){f.note=err.message;notify(err.message,true)}
+    finally{f.busy=false;render()}
+  }
+
+  const bakePrefs = {bakeSize:2048,backend:'colab-cli',room:'',rate:'',budget:'',seconds:600,parallel:1,samples:16,retries:1}
   function renderWalkCloud(panel) {
     const box = el('section','','detail edit-form')
     const out = el('div')
@@ -862,11 +948,12 @@ function start({ project: initial, source, readOnly, revision }) {
       if(options) for(const [value,text] of options) input.add(new Option(text,value))
       else input.type='number'
       input.value=bakePrefs[key]
-      input.oninput=()=>{bakePrefs[key]=options?input.value:Number(input.value)}
+      input.oninput=()=>{bakePrefs[key]=options&&key!=='bakeSize'?input.value:Number(input.value)}
       label.append(input)
       box.append(label)
     }
     field('backend','平台',[['colab-cli','Colab CLI'],['modal','Modal'],['runpod','RunPod']])
+    field('bakeSize','光照分辨率',[[2048,'2K · 全表面'],[4096,'4K · 全表面'],[256,'256 · 地面预览']])
     field('room','范围',[['','全屋'],...project.rooms.map(r=>[r.id,r.name||r.id])])
     for(const [key,title] of Object.entries({rate:'每小时美分',budget:'累计预算（美分）',seconds:'每间秒数',parallel:'并行数',samples:'采样数',retries:'重试次数'})) field(key,title)
     async function call(body) {
@@ -878,7 +965,7 @@ function start({ project: initial, source, readOnly, revision }) {
         out.replaceChildren()
         if(body.action==='check') out.textContent=(result.ready?'就绪 · ':'未就绪 · ')+result.message+(result.local?'':' · 请检查 Blender')
         else if(body.dryRun) {
-          out.textContent='待处理 '+result.tasks.length+' 间，跳过 '+result.skipped+' 间，首轮预计 '+result.firstPass+' 美分。预算仅限制派发。'
+          out.textContent=result.bakeSize+' px · 待处理 '+result.tasks.length+' 间，跳过 '+result.skipped+' 间，首轮预计 '+result.firstPass+' 美分。预算仅限制派发。'
           if(result.tasks.length) out.append(button('确认提交云任务',()=>{
             if(confirm('将上传完整场景并可能计费。累计派发预算 '+body.budget+' 美分，实际账单可能更高。继续吗？')) call({...body,dryRun:false,confirmCloud:true})
           }))
@@ -1060,7 +1147,7 @@ function start({ project: initial, source, readOnly, revision }) {
     )
     panel.append(form)
     renderCloudConfigSection(panel)
-    if(!readOnly) renderWalkCloud(panel)
+    if(!readOnly) {renderWalkCloud(panel);flowPanel(panel)}
 
     // AI 照片级写实精修模块（以 Blender 3D 透视底图锁定 1:1 户型结构 + 风格参考图精修材质与光影）
     panel.append(el('h3', 'AI 照片级写实精修（锁定 1:1 户型）'))
@@ -1182,6 +1269,7 @@ function start({ project: initial, source, readOnly, revision }) {
           $('#picture').showModal()
         }
         card.append(img)
+        if(!readOnly&&job.outputFile)card.append(button('Flow 精修此图',()=>runFlow('flow_image',job.outputFile)))
         if (job.backend !== 'ai-enhance') {
           const enhBtn = button(aiBusy ? 'AI 写实精修中…' : 'AI 照片级写实精修（按此视角出实景）', () => runAiEnhance(job), 'primary')
           enhBtn.disabled = aiBusy

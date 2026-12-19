@@ -2329,7 +2329,7 @@ export function createScene(host, project, {
       closeTour=immerse({p:project,rooms,scene,renderer,canvas,id,sky,sun,lamp,kelvinToColor,itemHolders,toggleCabinet,animateCabinets,finish,
         initial:{scheme,commit,quality,walkMaps:(source.render?.walkMaps||[]).filter(entry=>{
           const room=source.rooms.find(r=>r.id===entry.room)
-          return room && walkSignature(source,room)===entry.signature
+          return room && walkSignature(source,room,entry.bakeSize)===entry.signature
         }),night:state.lighting==='night',kelvin:state.kelvin}})
     } catch(err) {finish();onNotice?.(err.message);console.error(err)}
   }

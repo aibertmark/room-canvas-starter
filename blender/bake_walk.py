@@ -1,4 +1,4 @@
-"""Bake per-room indirect irradiance and linear reflection panoramas in a disposable scene."""
+"""Bake static surface lighting, soft shadows and HDR probes in a disposable scene."""
 import json
 import math
 from pathlib import Path
@@ -10,7 +10,150 @@ sys.path.insert(0, str(Path(__file__).parent))
 from build_scene import build_from_project, room_bounds, room_contour, point_in_polygon_rc
 
 
-def bake_floor(obj, box, filename):
+
+def receivers(room):
+    """Select static triangles in world coordinates. Include custom partitions."""
+    from mathutils import Vector
+    b = room_bounds(room)
+    y = room.get("elevation", 0)
+    for obj in list(bpy.context.scene.objects):
+        if obj.type != "MESH" or obj.hide_render or not obj.data.polygons:
+            continue
+        anchor = obj
+        while anchor.parent:
+            anchor = anchor.parent
+        if anchor.get("rc_room_id"):
+            if anchor["rc_room_id"] == room["id"]:
+                yield obj
+            continue
+        points = [obj.matrix_world @ Vector(v) for v in obj.bound_box]
+        # Reject floors and ceilings belonging to another storey.
+        if obj.name.startswith(("RC_Floor_", "RC_Ceiling_")):
+            if obj.name in ("RC_Floor_"+room["id"], "RC_Ceiling_"+room["id"]):
+                yield obj
+            continue
+        if (max(p.z for p in points) <= y+.002 or min(p.z for p in points) >= y+room["height"]-.002
+                or max(p.x for p in points) < b["x"]-.12 or min(p.x for p in points) > b["x"]+b["width"]+.12
+                or max(-p.y for p in points) < b["z"]-.12 or min(-p.y for p in points) > b["z"]+b["depth"]+.12):
+            continue
+        yield obj
+
+
+def write_field(filename, positions, diffuse, ambient, box, room, size):
+    """Splat UV samples into 64 height slices. RGB encodes sqrt(irradiance/4), A encodes AO."""
+    import numpy as np
+    import struct
+    import zlib
+    n = size // 8
+    sums = np.zeros((64*n*n, 5), dtype=np.float32)
+    for i in range(0, len(positions), 262144):
+        sl = slice(i, i+262144)
+        p = positions[sl]
+        coords = np.stack(((p[:, 0]-box["x"])/box["width"],
+                           (-p[:, 1]-box["z"])/box["depth"],
+                           (p[:, 2]-room.get("elevation", 0))/room["height"]), axis=1)
+        valid = (p[:, 3] > .5) & (coords >= -.001).all(axis=1) & (coords <= 1.001).all(axis=1)
+        x, z, h = np.rint(coords[valid].clip(0, 1)*[n-1, n-1, 63]).astype(np.int32).T
+        ix = (h*n+z)*n+x
+        np.add.at(sums[:, :3], ix, diffuse[sl][valid, :3])
+        np.add.at(sums[:, 3], ix, ambient[sl][valid])
+        np.add.at(sums[:, 4], ix, 1)
+    if not sums[:, 4].any():
+        raise ValueError("Empty irradiance field")
+    sums[:, :4] /= np.maximum(sums[:, 4:], 1)
+    grid = sums.reshape(64, n, n, 5)
+    # Pad only into empty cells, without wrapping at tile edges.
+    for axis in (0, 1, 2):
+        for step in (1, -1):
+            a = np.moveaxis(grid, axis, 0)[::step]
+            empty = a[1:, :, :, 4] == 0
+            a[1:][empty] = a[:-1][empty]
+    grid[..., :3] = np.sqrt(np.clip(grid[..., :3]*.25, 0, 1))
+    grid[..., 3] = np.where(grid[..., 4] > 0, np.clip(grid[..., 3], 0, 1)*.75+.25, 0)
+    rgba = (grid[..., :4]*255+.5).astype('uint8').reshape(8, 8, n, n, 4)
+    rows = rgba.transpose(0, 2, 1, 3, 4).reshape(size, size*4)
+    def chunk(tag, data):
+        return struct.pack(">I", len(data))+tag+data+struct.pack(">I", zlib.crc32(tag+data))
+    raw = b"".join(b"\0"+row.tobytes() for row in rows)
+    filename.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+                         +chunk(b"IDAT", zlib.compress(raw, 3))+chunk(b"IEND", b""))
+
+
+def bake_surfaces(room, filename, size):
+    """Unwrap evaluated static geometry, keeping active render UVs and original materials."""
+    import numpy as np
+    scene = bpy.context.scene
+    deps = bpy.context.evaluated_depsgraph_get()
+    originals = list(receivers(room))
+    copies, targets = [], {}
+    bpy.ops.object.select_all(action="DESELECT")
+    try:
+        for obj in originals:
+            mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(deps), depsgraph=deps)
+            mesh.transform(obj.matrix_world)
+            if obj.matrix_world.to_3x3().determinant() < 0:
+                mesh.flip_normals()
+            if not mesh.uv_layers:
+                mesh.uv_layers.new(name="UVMap")
+            mesh.uv_layers.new(name="RC_Light", do_init=False)
+            mesh.uv_layers.active = mesh.uv_layers["RC_Light"]
+            if not mesh.materials:
+                mesh.materials.append(None)
+            for i, original in enumerate(list(mesh.materials)):
+                if original not in targets:
+                    mat = original.copy() if original else bpy.data.materials.new("RC receiver")
+                    mat.use_nodes = True
+                    targets[original] = mat
+                mesh.materials[i] = targets[original]
+            temp = bpy.data.objects.new("RC_receiver", mesh)
+            scene.collection.objects.link(temp)
+            copies.append(temp)
+            temp.select_set(True)
+            obj.hide_render = True
+        bpy.context.view_layer.objects.active = copies[0]
+        if len(copies) > 1:
+            bpy.ops.object.join()
+        obj = bpy.context.object
+        obj.data.uv_layers.active = obj.data.uv_layers["RC_Light"]
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project(angle_limit=math.radians(65), island_margin=.001, scale_to_bounds=True)
+        bpy.ops.object.mode_set(mode="OBJECT")
+        image = bpy.data.images.new("RC atlas", width=size, height=size, float_buffer=True, alpha=True)
+        image.colorspace_settings.name = "Non-Color"
+        for mat in targets.values():
+            nodes = mat.node_tree.nodes
+            tex = nodes.new("ShaderNodeTexImage")
+            tex.image = image
+            nodes.active = tex
+
+        def render_pass(kind, **kwargs):
+            bpy.ops.object.bake(type=kind, margin=0, use_clear=True, uv_layer="RC_Light", **kwargs)
+            values = np.empty(size*size*4, dtype=np.float32)
+            image.pixels.foreach_get(values)
+            return values.reshape(-1, 4)
+
+        diffuse = render_pass("DIFFUSE", pass_filter={"INDIRECT"})
+        # Leave part of the direct light to the live sun and switchable fixtures.
+        diffuse[:, :3] += .45 * render_pass("DIFFUSE", pass_filter={"DIRECT"})[:, :3]
+        ambient = render_pass("AO")[:, 0].copy()
+        positions = render_pass("POSITION")
+        write_field(filename, positions, diffuse, ambient, room_bounds(room), room, size)
+        bpy.data.images.remove(image)
+    finally:
+        if bpy.context.mode == "EDIT_MESH":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for obj in originals:
+            obj.hide_render = False
+        if copies:
+            mesh = copies[0].data
+            bpy.data.objects.remove(copies[0], do_unlink=True)
+            bpy.data.meshes.remove(mesh)
+        for mat in targets.values():
+            bpy.data.materials.remove(mat)
+
+
+def bake_floor(obj, box, filename, size):
     mesh = obj.data
     uv = mesh.uv_layers.new(name="WalkLight")
     mesh.uv_layers.active = uv
@@ -22,7 +165,7 @@ def bake_floor(obj, box, filename):
     white = bpy.data.materials.new("Bake diffuse receiver")
     white.use_nodes = True
     mesh.materials[0] = white
-    image = bpy.data.images.new("Indirect", width=256, height=256, float_buffer=True)
+    image = bpy.data.images.new("Indirect", width=size, height=size, float_buffer=True)
     node = white.node_tree.nodes.new("ShaderNodeTexImage")
     node.image = image
     white.node_tree.nodes.active = node
@@ -30,6 +173,16 @@ def bake_floor(obj, box, filename):
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
     bpy.ops.object.bake(type="DIFFUSE", pass_filter={"INDIRECT"}, margin=4, uv_layer=uv.name)
+    if size > 256:
+        import numpy as np
+        indirect = np.empty(size*size*4, dtype=np.float32)
+        image.pixels.foreach_get(indirect)
+        bpy.ops.object.bake(type="DIFFUSE", pass_filter={"DIRECT"}, margin=4, uv_layer=uv.name)
+        direct = np.empty_like(indirect)
+        image.pixels.foreach_get(direct)
+        indirect.reshape(-1, 4)[:, :3] += .45 * direct.reshape(-1, 4)[:, :3]
+        image.pixels.foreach_set(indirect)
+        image.update()
     image.filepath_raw = str(filename)
     image.file_format = "PNG"
     image.save()
@@ -62,9 +215,18 @@ def main(source, pack=False):
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.samples = data["_samples"]
-    scene.cycles.max_bounces = 5
+    size = data.get("_size", 256)
+    if size not in (256, 2048, 4096):
+        raise ValueError("Invalid bake size")
+    scene["rc_size"] = size
+    scene.cycles.max_bounces = 8
+    scene.cycles.diffuse_bounces = 4
     scene.cycles.use_denoising = True
-    scene.render.resolution_x, scene.render.resolution_y = 512, 256
+    if size > 256:
+        for lamp in scene.objects:
+            if lamp.type == "LIGHT" and lamp.data.type == "SUN":
+                lamp.data.angle = max(lamp.data.angle, math.radians(2))
+    scene.render.resolution_x, scene.render.resolution_y = max(512, size), max(256, size//2)
     scene.render.resolution_percentage = 100
     scene.render.film_transparent = False
     if not scene.camera:
@@ -82,14 +244,15 @@ def main(source, pack=False):
         room = next(r for r in data["rooms"] if r["id"] == entry["room"])
         box = room_bounds(room)
         floor = bpy.data.objects["RC_Floor_" + room["id"]]
-        bake_floor(floor, box, source.parent / "assets" / entry["light"])
+        bake_floor(floor, box, source.parent / "assets" / entry["light"], size)
+        if size > 256:
+            bake_surfaces(room, source.parent / "assets" / entry["field"], size)
         capture(scene, room, box, source.parent / "assets" / entry["probe"])
 
 
 if __name__ == "__main__":
     args = sys.argv[sys.argv.index("--")+1:]
     if args[0] == "worker":
-        import base64
         from render_scene import configure_cycles_device
         _, key, output = args
         scene = bpy.context.scene
@@ -100,10 +263,10 @@ if __name__ == "__main__":
         target = Path(output)
         light, probe = target.with_suffix(".png"), target.with_suffix(".hdr")
         box = room_bounds(room)
-        bake_floor(bpy.data.objects["RC_Floor_" + key], box, light)
+        bake_floor(bpy.data.objects["RC_Floor_" + key], box, light, scene["rc_size"])
+        if scene["rc_size"] > 256:
+            bake_surfaces(room, target.with_suffix(".field.png"), scene["rc_size"])
         capture(scene, room, box, probe)
-        target.write_text(json.dumps(dict(room=key, device=device,
-            light=base64.b64encode(light.read_bytes()).decode(),
-            probe=base64.b64encode(probe.read_bytes()).decode())))
+        target.write_text(json.dumps(dict(room=key, device=device, size=scene["rc_size"])))
     else:
         main(Path(args[0]), "pack" in args)

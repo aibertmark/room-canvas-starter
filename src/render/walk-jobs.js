@@ -17,14 +17,21 @@ function fingerprint(p){
   const {walkMaps,walkQuality,...render}=p.render||{}
   return createHash('sha256').update(JSON.stringify({...p,version:2,render,experience:undefined})).digest('hex')
 }
-export function decode(room,result){
+export function decode(room,result,size=256){
   if(result?.room!==room)throw Error('房间不匹配')
   const light=Buffer.from(result.light,'base64'),probe=Buffer.from(result.probe,'base64')
-  if(light.length<64||light.length>1048576||probe.length<512||probe.length>2097152||
-    light.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||light.readUInt32BE(16)!==256||light.readUInt32BE(20)!==256||
-    light.subarray(-8).toString('hex')!=='49454e44ae426082'||
-    !/^#\?RADIANCE\n[^\0]*?\n-Y 256 \+X 512\n/.test(probe.subarray(0,512).toString('latin1')))throw Error('贴图无效')
-  return {light,probe}
+  const field=size>256?Buffer.from(result.field,'base64'):null
+  function png(buf){
+    return buf.length>=64&&buf.length<=size*size*5+65536&&
+      buf.subarray(0,8).toString('hex')==='89504e470d0a1a0a'&&
+      buf.readUInt32BE(16)===size&&buf.readUInt32BE(20)===size&&
+      buf.subarray(-8).toString('hex')==='49454e44ae426082'
+  }
+  const w=Math.max(512,size)
+  if(!png(light)||(field&&!png(field))||probe.length<512||probe.length>w*w*3+65536||
+    !probe.subarray(0,512).toString('latin1').startsWith('#?RADIANCE\n')||
+    !probe.subarray(0,512).toString('latin1').includes('\n-Y '+(w/2)+' +X '+w+'\n'))throw Error('贴图无效')
+  return field?{light,probe,field}:{light,probe}
 }
 
 export function walkJobs(store,setup=prepare){
@@ -42,11 +49,12 @@ export function walkJobs(store,setup=prepare){
     return (await Promise.all(names.filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)).map(n=>get(n.slice(0,-5))))).sort((a,b)=>b.created-a.created)
   }
   async function attach(j,t,result,signal){
-    const maps=decode(t.room,result),base='cloud'+j.samples+'-'+randomUUID()
+    const maps=decode(t.room,result,j.bakeSize),base='cloud'+j.samples+'-'+randomUUID()
     const row={room:t.room,signature:t.signature,light:base+'.png',probe:base+'.hdr'}
     const files=[]
     try{
-      for(const key of ['light','probe']){
+      if(maps.field) Object.assign(row,{field:base+'-field.png',bakeSize:j.bakeSize})
+      for(const key of Object.keys(maps)){
         const path=join(assets,row[key])
         await writeFile(path,maps[key],{flag:'wx',mode:0o600})
         files.push(path)
@@ -64,17 +72,19 @@ export function walkJobs(store,setup=prepare){
     if(a.scheme!==undefined&&!['A','B'].includes(a.scheme))throw Error('方案无效')
     const {source,project:p,scheme}=await store.view(a.scheme)
     if(source!=='private')throw Error('需要已保存项目')
-    const j={id:randomUUID(),pid:process.pid,created:Date.now(),scheme,backend:a.backend||'colab-cli',
-      samples:range(a.samples??16,1,128),seconds:range(a.seconds??600,30,840),parallel:range(a.parallel??1,1,8),
+    const bakeSize=a.bakeSize??2048
+    if(![256,2048,4096].includes(bakeSize))throw Error('无效光照尺寸')
+    const j={bakeSize,id:randomUUID(),pid:process.pid,created:Date.now(),scheme,backend:a.backend||'colab-cli',
+      samples:range(a.samples??16,1,128),seconds:range(a.seconds??600,30,3600),parallel:range(a.parallel??1,1,8),
       retries:range(a.retries??1,0,3),rate:range(a.rate,1,1000000),budget:range(a.budget,1,100000000),
       reserved:parent?.reserved||0,parent:parent?.id,scene:fingerprint(p),tasks:[],skipped:0,done:0}
     if(parent&&parent.scene!==j.scene)throw Error('场景已变化，请重新估算')
     const rooms=p.rooms.filter(r=>parent?parent.tasks.some(t=>t.room===r.id&&t.state!=='ready'):!a.room||a.room===r.id)
     if(!rooms.length)throw Error('没有符合条件的房间')
     for(const r of rooms){
-      const signature=walkSignature(p,r)
+      const signature=walkSignature(p,r,bakeSize)
       const old=p.render?.walkMaps?.find(m=>m.room===r.id)
-      if(!a.force&&old?.signature===signature&&old.light.startsWith('cloud'+j.samples+'-')&&
+      if(!a.force&&(old?.bakeSize??256)===bakeSize&&(bakeSize===256||old?.field&&await exists(join(assets,old.field)))&&old?.signature===signature&&old.light.startsWith('cloud'+j.samples+'-')&&
           await exists(join(assets,old.light))&&await exists(join(assets,old.probe))){j.skipped++;continue}
       j.tasks.push({room:r.id,signature,attempts:0,state:'pending'})
     }
@@ -175,7 +185,7 @@ export function walkJobs(store,setup=prepare){
     }
     if(a.action==='resume'){
       if(active(job.state))throw Error('任务仍在运行')
-      return start({...job,force:true,budget:a.budget??job.budget,dryRun:a.dryRun,confirmCloud:a.confirmCloud},job)
+      return start({...job,bakeSize:job.bakeSize??256,force:true,budget:a.budget??job.budget,dryRun:a.dryRun,confirmCloud:a.confirmCloud},job)
     }
     throw Error('未知操作')
   }

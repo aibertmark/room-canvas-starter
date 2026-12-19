@@ -50,6 +50,21 @@ def main():
                         "--python-exit-code", "1", "-P", "/content/bake_walk.py", "--",
                         "worker", os.environ["RC_ROOM"], "/content/result.json"],
                        timeout=int(os.environ["RC_SECONDS"]), check=True)
+        import json
+        with open("/content/result.json") as f:
+            meta = json.load(f)
+        for name, ext in [('light', '.png'), ('probe', '.hdr'), ('field', '.field.png')]:
+            if name == 'field' and meta['size'] == 256:
+                continue
+            with open('/content/result'+ext, 'rb') as f:
+                content = f.read()
+            meta[name] = hashlib.sha256(content).hexdigest()
+            for i in range(0, len(content), 4*1024*1024):
+                with open('/content/'+name+'-'+str(i//4194304), 'wb') as f:
+                    f.write(content[i:i+4194304])
+            meta[name+'Bytes'] = len(content)
+        with open("/content/result.json", "w") as f:
+            json.dump(meta, f)
         return
     cmd = [
         blender, "-b", "/content/scene.blend",

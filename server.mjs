@@ -71,7 +71,8 @@ async function checkAsset(folder, name) {
   const file = path.join(directory, name)
   const ext = path.extname(name).toLowerCase()
   const limit = ext === '.glb' || ext === '.gltf' ? maxModelBytes : maxAssetBytes
-  await ordinary(file, false, limit)
+  const hd=/^(?:cloud\d+|walk|field)-[a-f0-9-]+(?:-field)?\.(png|hdr)$/.test(name)
+  await ordinary(file, false, hd?96*1024*1024:limit)
   return file
 }
 
@@ -349,7 +350,7 @@ export async function savePrivateAsset(name, buffer, { root = here } = {}) {
 
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
+  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','surface-field.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ['/vendor/dxf.js','node_modules/@tarikjabiri/dxf/lib/index.mjs'],
   ...['three.module.js', 'three.core.js']
@@ -650,6 +651,18 @@ export async function createViewer({ root = here, example = false } = {}) {
       } catch (err) {
         return send(err.status || 400, JSON.stringify({ error: err.message || '保存云端配置失败。' }), '.json')
       }
+    }
+
+    if (req.method === 'POST' && url === '/api/render/flow') {
+      if (example) return send(405, JSON.stringify({error:'示例只读'}), '.json')
+      try {
+        if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw Error('需要 JSON')
+        const input=JSON.parse((await readBuffer(req,16384)).toString('utf8'))
+        const {flow}=await import('./src/render/flow.js')
+        const result=await flow(root,input)
+        for(const entry of Array.isArray(result)?result:[result])if(entry.file)uploaded.add(entry.file)
+        return send(200,JSON.stringify({result}),'.json')
+      } catch(err) { return send(400,JSON.stringify({error:err.message}),'.json') }
     }
 
     if (req.method === 'POST' && url === '/api/render/walk') {

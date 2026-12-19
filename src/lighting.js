@@ -1,3 +1,4 @@
+import {bindField} from './surface-field.js'
 import * as T from 'three'
 import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js'
 import {RenderPass} from 'three/addons/postprocessing/RenderPass.js'
@@ -246,10 +247,16 @@ export function walkLighting({renderer,scene,camera,quality,settings,entries,mes
   const background=scene.background,backgroundPower=scene.backgroundIntensity,rotation=scene.backgroundRotation.y
   let panorama
   if(settings.walkSky) texture(settings.walkSky,true).then(map=>{panorama=map})
-  let generation=0,indirect,probe,direct
+  let generation=0,indirect,probe,direct,field
   function change(room,next) {
     const token=++generation
+    // Bound HD memory to the current room plus the persistent panorama.
+    for(const [name,pending] of textures) if(name!==settings.walkSky){
+      textures.delete(name)
+      pending.then(map=>map?.dispose())
+    }
     restoreFloor?.()
+    field?.dispose();field=null
     restoreFloor=null
     scene.environment=original
     indirect=probe=direct=null
@@ -267,9 +274,17 @@ export function walkLighting({renderer,scene,camera,quality,settings,entries,mes
     const file=row?.probe||settings.hdri
     if(!file) return
     quality.dataset.lighting='loading'
-    Promise.all([texture(file,true),texture(row?.light,false)]).then(([env,map])=>{
+    Promise.all([texture(file,true),texture(row?.light,false),texture(row?.field,false)]).then(([env,map,volume])=>{
       if(closed||token!==generation) return
       probe=env
+      if(volume&&volume.image.width===row.bakeSize&&volume.image.height===row.bakeSize){
+        volume.flipY=false
+        volume.colorSpace=T.NoColorSpace
+        volume.generateMipmaps=false
+        volume.minFilter=T.LinearFilter
+        volume.needsUpdate=true
+        field=bindField(scene,room,volume,row.bakeSize)
+      }
       if(map){
         const geo=room.floor.geometry
         if(!geo.attributes.uv1){
@@ -284,8 +299,8 @@ export function walkLighting({renderer,scene,camera,quality,settings,entries,mes
         mat.lightMap=indirect=map
         mat.needsUpdate=true
       }
-      quality.dataset.lighting=env&&map?'baked':env?'environment':'live'
-      quality.title=env&&map?'已加载房间反射和间接光':'实时照明'
+      quality.dataset.lighting=field&&env&&map?'surfaces':env&&map?'baked':env?'environment':'live'
+      quality.title=field?'已加载全表面光照与接触阴影':env&&map?'已加载房间反射和间接光':'实时照明'
     })
   }
 
@@ -302,6 +317,7 @@ export function walkLighting({renderer,scene,camera,quality,settings,entries,mes
       scene.backgroundIntensity=scene.background===background?backgroundPower:.72
       scene.backgroundRotation.y=scene.background===background?rotation:1.2
       if(scene.background===background) background.setHex(night?0x1a2937:0xc6deeb)
+      field?.update(daylight)
       if(probe) {
         scene.environment=probe
         const gain=maps.has(room.data.id)?1:settings.hdriStrength??1
@@ -329,6 +345,7 @@ export function walkLighting({renderer,scene,camera,quality,settings,entries,mes
     dispose(){
       closed=true
       restoreFloor?.()
+      field?.dispose();field=null
       finishes(false)
       post?.dispose()
       scene.environment=original

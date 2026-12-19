@@ -252,6 +252,7 @@ export function collectProjectAssets(project) {
   for (const row of project.render?.walkMaps || []) {
     names.add(row.light)
     names.add(row.probe)
+    if(row.field) names.add(row.field)
   }
   for (const r of project.rooms || []) if (r.drawing) names.add(r.drawing)
   for (const item of project.items || []) if (item.asset) names.add(item.asset)
@@ -637,7 +638,11 @@ export function validateProject(value,{repair=false}={}) {
       const mapped=new Set()
       for (const [i,row] of cfg.walkMaps.entries()) {
         const at='render.walkMaps['+i+']'
-        fields(row,at,['room','light','probe','signature'])
+        fields(row,at,['room','light','probe','signature'],['field','bakeSize'])
+        if(row.field!==undefined||row.bakeSize!==undefined){
+          if(![2048,4096].includes(row.bakeSize)) fail(at,'不支持的光照分辨率')
+          file(row.field,at+'.field','image')
+        }
         text(row.room,at+'.room',64)
         text(row.signature,at+'.signature',32)
         if (mapped.has(row.room)) fail(at,'重复的光照房间')

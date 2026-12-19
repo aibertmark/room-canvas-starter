@@ -3,9 +3,10 @@ export const EPS = 1e-8
 
 // Geometry and finishes invalidate static lighting. Live switches and camera
 // motion must not invalidate it. Compute before visualModel adds derived parts.
-export function walkSignature(p, room) {
+export function walkSignature(p, room, size=256) {
   const data = JSON.stringify([roomContour(room), roomElevation(room), room.height,
     room.finishes, room.openings, room.openWalls, room.voids, room.ceiling,
+    ...(size===256?[]:['field-v1',size,p.rooms,p.items,p.lighting,p.kelvin,p.stair,p.wallThicknessMm]),
     p.items?.filter(i=>i.room===room.id), p.walls, p.facade, p.render?.layout,
     p.render?.hdri, p.render?.hdriStrength, p.materials],
     (key,v)=>['experience','cabinetState','unitPrice','spec'].includes(key)?undefined:v)

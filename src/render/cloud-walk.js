@@ -3,7 +3,7 @@ import {promisify} from 'node:util'
 import {join} from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
 import {createReadStream} from 'node:fs'
-import {readFile,writeFile,unlink} from 'node:fs/promises'
+import {readFile,writeFile,unlink,stat} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
 import {findBlenderBinary} from '../blender.js'
 import {visualModel} from '../visual.js'
@@ -64,7 +64,18 @@ export async function dispatch(cfg,backend,payload,signal){
   }
 }
 
-async function colab(cfg,scene,room,seconds,signal){
+export async function collectResult(meta,room,size,download){
+  if(meta?.room!==room||meta.size!==size)throw Error('云端结果不匹配')
+  const result={room}
+  for(const key of size===256?['light','probe']:['light','probe','field']){
+    const bytes=await download(key)
+    if(createHash('sha256').update(bytes).digest('hex')!==meta[key])throw Error('下载校验失败')
+    result[key]=bytes
+  }
+  return result
+}
+
+async function colab(cfg,scene,room,seconds,signal,size){
   const cli=await findColabBinary()
   const name='rc_'+randomUUID().slice(0,8)
   const run=(cmd,...args)=>exec(cli.binary,['--auth='+cfg.colabAuth,cmd,'-s',name,...args],
@@ -85,11 +96,28 @@ async function colab(cfg,scene,room,seconds,signal){
       '--env','RC_DIGEST='+sha.digest('hex'),'--env','RC_SECONDS='+seconds,'-f',join(repo,'cloud/colab_render_worker.py'))
     await unlink(tmp)
     await run('download','/content/result.json',tmp)
-    return JSON.parse(await readFile(tmp,'utf8'))
+    const meta=JSON.parse(await readFile(tmp,'utf8'))
+    return await collectResult(meta,room,size,async key=>{
+      const length=rangeBytes(meta[key+'Bytes'])
+      const chunks=[]
+      for(let i=0;i<Math.ceil(length/4194304);i++){
+        await unlink(tmp)
+        await run('download','/content/'+key+'-'+i,tmp)
+        const bytes=await readFile(tmp)
+        if(bytes.length!==Math.min(4194304,length-i*4194304))throw Error('下载不完整')
+        chunks.push(bytes)
+      }
+      return Buffer.concat(chunks)
+    })
   }finally{
     await unlink(tmp).catch(()=>{})
     await run('stop').catch(()=>{throw Object.assign(Error('检查 Colab 会话 '+name),{session:name})})
   }
+}
+
+function rangeBytes(n){
+  if(!Number.isSafeInteger(n)||n<1||n>96*1024*1024)throw Error('结果尺寸无效')
+  return n
 }
 
 export async function prepare(root,p,job,signal){
@@ -106,7 +134,7 @@ export async function prepare(root,p,job,signal){
     if(uploaded)await exec('aws',['s3','rm',uri],{timeout:60000})
   }
   try{
-    await writeFile(base+'.json',JSON.stringify({...visualModel(p),_samples:job.samples,_walk:job.tasks.map(t=>t.room)}),{flag:'wx',mode:0o600})
+    await writeFile(base+'.json',JSON.stringify({...visualModel(p),_size:job.bakeSize,_samples:job.samples,_walk:job.tasks.map(t=>t.room)}),{flag:'wx',mode:0o600})
     await exec(blender.binary,['-b','--factory-startup','--disable-autoexec','--python-exit-code','1','-P',
       join(repo,'blender/bake_walk.py'),'--',base+'.json','pack'],{signal,timeout:900000,maxBuffer:33554432})
     if(job.backend!=='colab-cli'){
@@ -116,8 +144,24 @@ export async function prepare(root,p,job,signal){
       uploaded=true
       await exec('aws',['s3','cp',scene,uri,'--sse','AES256','--only-show-errors'],{signal,timeout:900000})
     }
-    return {close,run:(room,abort)=>job.backend==='colab-cli'?colab(cfg,scene,room,job.seconds,abort):
-      dispatch(cfg,job.backend,{room,walkKey,digest,seconds:job.seconds},abort)}
+    return {close,async run(room,abort){
+      if(job.backend==='colab-cli')return colab(cfg,scene,room,job.seconds,abort,job.bakeSize)
+      const resultKey='rc-walk/'+randomUUID()
+      const remote='s3://'+process.env.RC_BAKE_BUCKET+'/'+resultKey+'/'
+      const tmp=base+'-'+randomUUID()
+      try{
+        const meta=await dispatch(cfg,job.backend,{room,walkKey,digest,seconds:job.seconds,resultKey},abort)
+        return await collectResult(meta,room,job.bakeSize,async key=>{
+          await exec('aws',['s3','cp',remote+key,tmp,'--only-show-errors'],{signal:abort,timeout:180000})
+          rangeBytes((await stat(tmp)).size)
+          return readFile(tmp)
+        })
+      }finally{
+        await unlink(tmp).catch(()=>{})
+        await exec('aws',['s3','rm',remote,'--recursive','--only-show-errors'],{timeout:60000})
+          .catch(()=>{job.warning='请检查临时存储对象'})
+      }
+    }}
   }catch{
     await close().catch(()=>{job.warning='请检查临时存储对象'})
     throw Error('场景打包或上传失败')
