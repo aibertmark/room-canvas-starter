@@ -642,7 +642,7 @@ def door_leaves(o, u0, u1, y0, y1):
                     ("frame", a + stile, b - stile, y0, y0 + stile, 0.03, off),
                     ("frame", a + stile, b - stile, y1 - stile, y1, 0.03, off)]
         return out
-    at = u0 + 0.09 if o.get("swing") == "right" else u1 - 0.09
+    at = u0 + 0.09 if o.get("swing") in ("right", "out-right") else u1 - 0.09
     return [("walnut", u0, u1, y0 + 0.008, y1, 0.04, 0.0),
             ("brass", at - 0.07, at + 0.07, 0.98, 1.015, 0.12, 0.0)]
 
@@ -1639,6 +1639,15 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
             um = (u0 + u1) * 0.5
             px, pz = ax + ux * um - uz * shift, az + uz * um + ux * shift
             create_box(f"RC_CustomWall_{cw['id']}_{tag}", px, -pz, welev + z0 + sh * 0.5, sw, th, sh, angle_z, mat_use, target_col)
+        if not cw.get("openings") and cw.get("name", "").startswith("铁艺栏杆"):
+            cw_box("base", 0, length, 0, .06, wt, wmat)
+            count = max(1, math.ceil(length / .12))
+            for i in range(count):
+                u = (i + .5) * length / count
+                cw_box(f"bar{i}", u - .01, u + .01, .06, wh - .04, .02, palette["frame"])
+            cw_box("rail", 0, length, wh - .04, wh, .05, palette["frame"])
+            continue
+
 
         cw_ops = sorted(cw.get("openings", []), key=lambda x: float(x.get("offset", 0.0)))
         cursor = 0.0

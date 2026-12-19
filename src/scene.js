@@ -1,3 +1,4 @@
+import {hingeAtEnd, opensOut} from './geometry.js'
 import {applianceModel,builtInMotion,builtInEffects} from './appliances.js'
 import { immerse } from './immersive.js'
 import { archParts, facadeDefaults } from './facade.js'
@@ -270,7 +271,7 @@ function ironLeaves(mat, u0, u1, y0, y1) {
 // 门扇按关闭状态生成后绕铰链旋转：内开转向本房间，外开转向另一侧，right 铰链在终点。
 function openLeaves(o, leaves, u0, u1) {
   if (o.leaf === 'iron' || slidingDoor(o)) return leaves
-  const s = o.swing === 'out' ? -1 : 1, right = o.swing === 'right', uh = right ? u1 : u0, q = right ? -1 : 1
+  const s = opensOut(o) ? -1 : 1, right = hingeAtEnd(o), uh = right ? u1 : u0, q = right ? -1 : 1
   const r = (u1 - u0) / 2
   return leaves.flatMap(l => {
     const d1 = Math.abs(l.u0 - uh), d2 = Math.abs(l.u1 - uh), lo = Math.min(d1, d2), hi = Math.max(d1, d2), uc = uh + q * (l.th / 2 + .01)
@@ -298,7 +299,7 @@ function doorLeaves(palette, o, u0, u1, y0, y1) {
     ])
   }
   // 铰链在起点（in/out/left）时拉手靠终点，right 反之。
-  const at = o.swing === 'right' ? u0 + .09 : u1 - .09
+  const at = hingeAtEnd(o) ? u0 + .09 : u1 - .09
   return [
     { mat: palette.door, u0, u1, y0: y0 + .008, y1, th: .04, off: 0 },
     { mat: palette.handle, u0: at - .07, u1: at + .07, y0: .98, y1: 1.015, th: .12, off: 0 }
@@ -992,7 +993,15 @@ export function createScene(host, project, {
       }
       cursor = end
     }
-    if (cursor < len - 1e-4) {
+    if (!cwOpenings.length && /^铁艺栏杆/.test(w.name)) {
+      addSeg(mat,0,len,0,.06,thick)
+      const n=Math.max(1,Math.ceil(len/.12))
+      for(let i=0;i<n;i++) {
+        const u=(i+.5)*len/n
+        addSeg(palette.frame,u-.01,u+.01,.06,h-.04,.02)
+      }
+      addSeg(palette.frame,0,len,h-.04,h,.05)
+    } else if (cursor < len - 1e-4) {
       addSeg(mat, cursor, len, 0, h, effThick, true, isGlass)
       addBase(cursor, len)
     }

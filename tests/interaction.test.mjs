@@ -145,3 +145,24 @@ test('烟灶联动：点火时同房间烟机自动开启，熄火不关烟机�
   assert.deepEqual(linkedDevices(items,hob,{level:50}),[])
   assert.deepEqual(linkedDevices(items,hood,{power:true}),[])
 })
+
+test('关机场景亮度为零时可从投影机恢复画面，手动亮度保留',()=>{
+  const item={id:'screen',room:'cinema',name:'影音投影墙',size:[3,2,.3],interaction:{type:'tv',power:false,level:0}}
+  item._model=itemModel(item)
+  const mount={id:'projector',room:item.room,name:'吊装投影机',size:[.35,.32,.3]}
+  const p={rooms:[{id:item.room}],items:[item,mount]}
+  const model=procedural(item),holder=new T.Group(),lens=new T.Group()
+  const itemHolders=new Map([[item.id,{holder,model}],[mount.id,{holder:lens}]])
+  const bank=deviceBank({p,itemHolders,texture:new T.Texture(),act:(_,key)=>bank.patch(bank.records.get(key.slice(5)),{power:true})})
+  const r=bank.records.get(item.id)
+  bank.update(.1,0)
+  lens.userData.use()
+  bank.update(.1,1)
+  assert.equal(r.state.level,80)
+  assert.ok(model.children.some(c=>c.material?.map&&c.material.color.r>0))
+  bank.patch(r,{level:35,power:false})
+  bank.patch(r,{power:true})
+  assert.equal(r.state.level,35)
+  bank.dispose()
+  assert.equal(lens.userData.use,undefined)
+})

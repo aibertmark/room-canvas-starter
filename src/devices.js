@@ -98,12 +98,12 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
         const x=-w/2+w*(i+.5)/n,top=spring+Math.sqrt(Math.max(0,r*r-x*x))
         box(g,w/n+.001,top,.043,x,top/2+.01,0,0x986b4b)
       }
-      for(const sign of [-1,1]) box(g,.14,.035,.085,w*(v.o.swing==='right'?-.34:.34),1,sign*.055,0xc29a56)
+      for(const sign of [-1,1]) box(g,.14,.035,.085,w*.34,1,sign*.055,0xc29a56)
     } else {
       box(g,w,h,.043,0,h/2+.01,0,0x986b4b)
       for(const sign of [-1,1]) {
         box(g,w*.82,h*.8,.008,0,h*.54,sign*.023,0x83593e)
-        box(g,.14,.035,.085,w*(v.o.swing==='right'?-.34:.34),1,sign*.055,0xc29a56)
+        box(g,.14,.035,.085,w*.34,1,sign*.055,0xc29a56)
       }
     }
     target(g,v.r,v.id,'房门')

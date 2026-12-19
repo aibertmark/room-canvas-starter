@@ -22,6 +22,7 @@ const allowed = new Set([
   'cloud/drive_walk.py',
   'tests/drive.test.mjs',
   'tests/drive-auth.test.mjs',
+  'tests/entry.test.mjs',
   'tests/hd-flow.test.mjs',
   'src/render/walk-jobs.js',
   'src/render/cloud-walk.js',

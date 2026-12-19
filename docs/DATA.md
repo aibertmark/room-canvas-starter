@@ -72,7 +72,7 @@ private/
 | --- | --- | --- |
 | 房间 | `contour` | 可选，3 至 64 个 `[x, z]` 顶点组成的非自交多边形（单位米，不限矩形/L 型，支持 U 型、斜墙与任意异形空间）。提供时可省略 `x`/`z`/`width`/`depth` |
 | 房间 | `level` / `elevation` | 可选，多层/别墅支持：`level` 为楼层编号（`-5` 至 `50`，不含 `0`，如 `-1` 表示 B1、`2` 表示 2F）；`elevation` 为该房间底面世界标高（`-30` 至 `200` 米，默认 `0`）。上下楼层及双层挑空按垂直区间自动判重 |
-| 房间 | `openings` | 可选，墙体开口数组（最多 64 个）。每项含 `id`、`kind`（`door`/`window`/`archway`）、`wall`（墙段下标）、`offset`、`width`、`height`，可选 `sill`、`swing`（`in`/`out`/`left`/`right`/`none`），窗另可选 `glass`（`clear`/`frosted`），门窗另可选 `top`（`flat` 平顶、`arch` 半圆拱，半径为洞宽一半，洞高须不小于半个洞宽加 0.3 m），门另可选 `leaf`（`wood` 木门、`iron` 铁艺对开、`glass` 玻璃推拉；省略时无平开门扇或宽 1.55 m 以上为玻璃推拉，其余为木门） |
+| 房间 | `openings` | 可选，墙体开口数组（最多 64 个）。每项含 `id`、`kind`（`door`/`window`/`archway`）、`wall`（墙段下标）、`offset`、`width`、`height`，可选 `sill`、`swing`（`in`/`out`/`left`/`right`/`out-right`（沿墙段终点侧铰链，向外开启）/`none`），窗另可选 `glass`（`clear`/`frosted`），门窗另可选 `top`（`flat` 平顶、`arch` 半圆拱，半径为洞宽一半，洞高须不小于半个洞宽加 0.3 m），门另可选 `leaf`（`wood` 木门、`iron` 铁艺对开、`glass` 玻璃推拉；省略时无平开门扇或宽 1.55 m 以上为玻璃推拉，其余为木门） |
 | 项目 | `items` | 可选，独立家具/三维模型清单（最多 512 件）。每项含 `id`、`name`、`room`、`position`（房间局部米制坐标），可选 `asset`（`.glb`/`.gltf` 单文件名，最大 64 MiB）、`rotation`、`scale`、`size`、`source`（`blenderkit`/`polyhaven`/`local`/`procedural`）、`sourceId` |
 | 项目 | `cameras` | 可选，渲染机位清单（最多 64 个）。每项含 `id`、`name`、`position`、`target`，可选 `room`、`fov`（15–120°） |
 | 项目 | `floorplan` | 可选，平面底图与比例尺校准对象：`file`（支持 PNG/JPG/JPEG/WebP/PDF/DXF）、`pixelsPerMeter`，可选 `origin`、`rotation`、`opacity`、`widthPx`、`heightPx` |

@@ -1,3 +1,4 @@
+import {hingeAtEnd, opensOut} from './geometry.js'
 import {isFlat} from './models.js'
 import {roomLevel,roomElevation,roomContour,roomBounds,roomWalls,slabHoles,openingSill,pointInPolygon} from './geometry.js'
 
@@ -84,19 +85,20 @@ export function navigation(p) {
   const doors=openings.filter(v=>v.o.kind==='door')
   // 错层踏步当作坡道：沿模型 +Z 方向从所在房间地面升高 size[1]，高端向外延伸一段接上层楼面。
   for(const it of p.items||[]) {
-    if(!/错层踏步/.test(it.name||'')) continue
+    if(!/错层踏步|入户平台/.test(it.name||'')) continue
     const r=p.rooms.find(v=>v.id===it.room)
     if(!r) continue
     const b=roomBounds(r),[w,h,d]=(it.size||[1,1,1]).map((v,i)=>v*(it.scale?.[i]??1))
     ramps.push({name:it.name,level:roomLevel(r),center:[b.x+it.position[0],b.z+it.position[2]],yaw:it.rotation?.[1]||0,
-      width:w,depth:d,low:roomElevation(r)+it.position[1],rise:h,reach:.35})
+      width:w,depth:d,low:roomElevation(r)+it.position[1],rise:h,reach:.35,
+      platform:/入户平台/.test(it.name)})
   }
   // 坡道局部坐标：u 横向，v 沿上坡方向，从低端 0 到高端 depth。
   const onRamp=(q,l)=>{
     for(const v of ramps) if(v.level===l) {
       const dx=q[0]-v.center[0],dz=q[1]-v.center[1],c=Math.cos(v.yaw),s=Math.sin(v.yaw)
       const u=dx*c-dz*s,t=dx*s+dz*c+v.depth/2
-      if(Math.abs(u)<=v.width/2&&t>=0&&t<=v.depth+v.reach) return {ramp:v,u,t}
+      if(Math.abs(u)<=v.width/2&&t>=0&&t<=v.depth+(v.platform?0:v.reach)) return {ramp:v,u,t}
     }
     return null
   }
@@ -104,7 +106,7 @@ export function navigation(p) {
   /** 某点脚下的标高：在踏步上按位置插值，否则取所在房间地面。 */
   function floor(q,l) {
     const hit=onRamp(q,l)
-    if(hit) return hit.ramp.low+hit.ramp.rise*clamp(hit.t/hit.ramp.depth,0,1)
+    if(hit) return hit.ramp.low+hit.ramp.rise*(hit.ramp.platform?1:clamp(hit.t/hit.ramp.depth,0,1))
     const r=inRoom(q,l)
     return r?roomElevation(r):null
   }
@@ -155,10 +157,10 @@ export function navigation(p) {
 /** 默认推拉：指定玻璃门扇，或未指定木门/铁艺时无平开门扇或宽 1.55 m 以上。 */
 export const slidingDoor=o=>o.leaf==='glass'||(!['wood','iron'].includes(o.leaf)&&(o.swing==='none'||o.width>=1.55))
 export function doorSegment(v,f) {
-  const {o,w}=v,sign=o.swing==='right'?-1:1
+  const {o,w}=v,sign=hingeAtEnd(o)?-1:1
   const u=o.offset+(sign<0?o.width:0)
   if(v.sliding) return [0,1].map(k=>along(w,o.offset+o.width*(k+f)))
-  return [along(w,u),along(w,u+sign*o.width*Math.cos(f*Math.PI/2),(o.swing==='out'?-1:1)*o.width*Math.sin(f*Math.PI/2))]
+  return [along(w,u),along(w,u+sign*o.width*Math.cos(f*Math.PI/2),(opensOut(o)?-1:1)*o.width*Math.sin(f*Math.PI/2))]
 }
 
 // Grid path for the guided tour. No direct interpolation through blocked cells.
