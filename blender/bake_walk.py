@@ -39,11 +39,53 @@ def receivers(room):
         yield obj
 
 
-def write_field(filename, positions, diffuse, ambient, box, room, size):
-    """Splat UV samples into 64 height slices. RGB encodes sqrt(irradiance/4), A encodes AO."""
+def fill_field(values, weight, smooth=6, reach=6):
+    """Smooth sparse samples and close the gaps between them. Cells far from any surface stay empty."""
+    import numpy as np
+    def blur(a):
+        for axis in (0, 1, 2):
+            edge = np.zeros_like(a.take([0], axis))
+            pad = np.concatenate((edge, a, edge), axis)
+            n = pad.shape[axis]
+            a = (pad.take(range(0, n-2), axis)+2*pad.take(range(1, n-1), axis)+pad.take(range(2, n), axis))*.25
+        return a
+    total, known = values*weight[..., None], weight.astype(np.float32)
+    for _ in range(smooth):
+        total, known = blur(total), blur(known)
+    mask = known > 1e-6
+    out = np.where(mask[..., None], total/np.maximum(known, 1e-6)[..., None], 0)
+    for _ in range(reach):
+        near = blur(mask.astype(np.float32))
+        fresh = ~mask & (near > 0)
+        if not fresh.any():
+            break
+        total = blur(out*mask[..., None])
+        out[fresh] = total[fresh]/near[fresh][:, None]
+        mask |= fresh
+    return out, mask
+
+
+def pack_field(filename, values, mask, size):
+    """Encode 64 x n x n x (RGB irradiance, AO) as the tiled PNG the viewer reads."""
     import numpy as np
     import struct
     import zlib
+    n = size // 8
+    grid = np.empty((64, n, n, 4), dtype=np.float32)
+    grid[..., :3] = np.sqrt(np.clip(values[..., :3]*.25, 0, 1))
+    grid[..., 3] = np.where(mask, np.clip(values[..., 3], 0, 1)*.75+.25, 0)
+    rgba = (grid*255+.5).astype('uint8').reshape(8, 8, n, n, 4)
+    rows = rgba.transpose(0, 2, 1, 3, 4).reshape(size, size*4)
+    def chunk(tag, data):
+        return struct.pack(">I", len(data))+tag+data+struct.pack(">I", zlib.crc32(tag+data))
+    raw = b"".join(b"\0"+row.tobytes() for row in rows)
+    filename.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+                         +chunk(b"IDAT", zlib.compress(raw, 3))+chunk(b"IEND", b""))
+
+
+def write_field(filename, positions, diffuse, ambient, box, room, size):
+    """Splat UV samples into 64 height slices. RGB encodes sqrt(irradiance/4), A encodes AO."""
+    import numpy as np
     n = size // 8
     sums = np.zeros((64*n*n, 5), dtype=np.float32)
     for i in range(0, len(positions), 262144):
@@ -52,8 +94,8 @@ def write_field(filename, positions, diffuse, ambient, box, room, size):
         coords = np.stack(((p[:, 0]-box["x"])/box["width"],
                            (-p[:, 1]-box["z"])/box["depth"],
                            (p[:, 2]-room.get("elevation", 0))/room["height"]), axis=1)
-        # Unbaked texels stay at the origin with full alpha.
-        valid = (p[:, 3] > .5) & (p[:, :3] != 0).any(axis=1) & (coords >= -.001).all(axis=1) & (coords <= 1.001).all(axis=1)
+        # Unbaked texels stay at the origin with full alpha. Faces buried in furniture see no sky at all.
+        valid = (p[:, 3] > .5) & (p[:, :3] != 0).any(axis=1) & (ambient[sl] > 0) & (coords >= -.001).all(axis=1) & (coords <= 1.001).all(axis=1)
         x, z, h = np.rint(coords[valid].clip(0, 1)*[n-1, n-1, 63]).astype(np.int32).T
         ix = (h*n+z)*n+x
         np.add.at(sums[:, :3], ix, diffuse[sl][valid, :3])
@@ -63,21 +105,8 @@ def write_field(filename, positions, diffuse, ambient, box, room, size):
         raise ValueError("Empty irradiance field")
     sums[:, :4] /= np.maximum(sums[:, 4:], 1)
     grid = sums.reshape(64, n, n, 5)
-    # Pad only into empty cells, without wrapping at tile edges.
-    for axis in (0, 1, 2):
-        for step in (1, -1):
-            a = np.moveaxis(grid, axis, 0)[::step]
-            empty = a[1:, :, :, 4] == 0
-            a[1:][empty] = a[:-1][empty]
-    grid[..., :3] = np.sqrt(np.clip(grid[..., :3]*.25, 0, 1))
-    grid[..., 3] = np.where(grid[..., 4] > 0, np.clip(grid[..., 3], 0, 1)*.75+.25, 0)
-    rgba = (grid[..., :4]*255+.5).astype('uint8').reshape(8, 8, n, n, 4)
-    rows = rgba.transpose(0, 2, 1, 3, 4).reshape(size, size*4)
-    def chunk(tag, data):
-        return struct.pack(">I", len(data))+tag+data+struct.pack(">I", zlib.crc32(tag+data))
-    raw = b"".join(b"\0"+row.tobytes() for row in rows)
-    filename.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
-                         +chunk(b"IDAT", zlib.compress(raw, 3))+chunk(b"IEND", b""))
+    values, mask = fill_field(grid[..., :4], grid[..., 4])
+    pack_field(filename, values, mask, size)
 
 
 def bake_surfaces(room, filename, size):
