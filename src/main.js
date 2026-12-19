@@ -850,7 +850,7 @@ function start({ project: initial, source, readOnly, revision }) {
     parent.append(box)
   }
 
-  const cloudDrive={id:'',jobs:[],snapshots:[],images:[],image:'',note:'',job:'',busy:false}
+  const cloudDrive={id:'',jobs:[],snapshots:[],images:[],image:'',note:'',job:'',busy:false,connecting:false,turn:0}
   function drivePanel(panel){
     const d=cloudDrive
     const box=el('section','','detail edit-form')
@@ -862,7 +862,7 @@ function start({ project: initial, source, readOnly, revision }) {
     select.onchange=()=>{Object.assign(d,{id:select.value,jobs:[],images:[],image:'',job:'',note:''});render()}
     box.append(el('h3','Google Drive · 在线项目'),el('p','保存已落盘的方案与引用素材。在线查看只读，按需加载。'),
       button('检查 Drive 连接',()=>driveCall('drive_status')),
-      button('授权 Google Drive',()=>driveCall('drive_connect')),
+      button(d.connecting?'重新打开授权页':'授权 Google Drive',()=>driveCall('drive_connect')),
       button('预览保存到 Drive',()=>driveCall('drive_save')),
       button('刷新云端项目',()=>driveCall('drive_list')),select)
     if(d.id){
@@ -909,7 +909,10 @@ function start({ project: initial, source, readOnly, revision }) {
   }
   async function driveCall(action,value){
     const d=cloudDrive
-    if(d.busy)return
+    const connect=action==='drive_connect'
+    if(d.busy&&!(connect&&d.connecting))return
+    if(connect&&!confirm('将打开 Google 授权页面。rclone 需要 Drive 读写权限以访问 Colab 生成的文件。继续吗？'))return
+    const turn=++d.turn
     const driveId=d.id
     const call=async extra=>{
       const res=await fetch('/api/drive',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -919,12 +922,13 @@ function start({ project: initial, source, readOnly, revision }) {
       return data.result
     }
     d.busy=true
-    d.note='正在访问 Drive…'
+    d.connecting=connect
+    d.note=connect?'请在打开的 Google 页面完成授权，5 分钟内有效。误关页面可再次点击授权按钮。':'正在访问 Drive…'
     render()
     try{
-      if(action==='drive_status'||action==='drive_connect'){
-        if(action==='drive_connect'&&!confirm('将打开 Google 授权页面。rclone 需要 Drive 读写权限以访问 Colab 生成的文件。继续吗？')){d.note='已取消';return}
-        const r=await call({confirmCloud:action==='drive_connect'})
+      if(action==='drive_status'||connect){
+        const r=await call({confirmCloud:connect})
+        if(turn!==d.turn)return
         d.note=r.ready?'Drive 已连接':'尚未授权，请点击授权 Google Drive'
       }else if(action==='drive_list'){
         d.snapshots=await call()
@@ -967,8 +971,8 @@ function start({ project: initial, source, readOnly, revision }) {
           d.note='图片已保存到 Drive'
         }
       }
-    }catch(err){d.note=err.message;notify(err.message,true)}
-    finally{d.busy=false;render()}
+    }catch(err){if(turn===d.turn){d.note=err.message;notify(err.message,true)}}
+    finally{if(turn===d.turn){d.busy=d.connecting=false;render()}}
   }
 
 

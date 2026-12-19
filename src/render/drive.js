@@ -21,12 +21,36 @@ function id(value){
   if(typeof value!=='string'||!key.test(value))throw Error('Drive 快照 ID 无效')
   return value
 }
-async function command(args,input,output){
-  const proc=spawn(binary,args,{stdio:['pipe','pipe','ignore'],timeout:1800000})
+// Network failures come first: rclone also reports them while refreshing a token.
+const reasons=[
+  [/no such host|i\/o timeout|connection (refused|reset)|network is unreachable|TLS handshake|context deadline exceeded|proxyconnect/i,'无法连接 Google，请检查网络或代理'],
+  [/address already in use|failed to start auth webserver/i,'授权端口被占用，请先结束其他 rclone 授权窗口'],
+  [/access_denied/i,'Google 授权被拒绝，请重新授权并点击允许'],
+  [/insufficient ?(authentication scopes|permission)/i,'Google Drive 权限不足，请重新授权'],
+  [/empty token|invalid_grant|couldn't fetch token|token expired|config reconnect|invalid credentials|\b401\b/i,'Google Drive 授权未完成或已失效，请点击「授权 Google Drive」重新授权'],
+  [/storageQuotaExceeded|storage quota/i,'Google Drive 空间不足'],
+  [/rateLimitExceeded|quota exceeded/i,'Google Drive 请求过于频繁，请稍后重试'],
+  [/(directory|object|file) not found/i,'Drive 中找不到所需文件']
+]
+export function driveError(log){
+  const lines=log.split('\n').map(s=>s.trim()).filter(Boolean)
+  const line=lines.findLast(s=>/CRITICAL|ERROR|Failed|error/.test(s))||lines.at(-1)||''
+  const detail=line.replace(/^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d /,'')
+    .replace(/https?:\/\/\S+/g,'[链接]')
+    .replace(/ya29\.[\w.-]+|1\/\/[\w-]+|((?:access_token|refresh_token|client_secret|code|state)["']?\s*[:=]\s*["']?)[^\s"',&}]+/gi,(_,k)=>(k||'')+'[已隐藏]')
+    .slice(0,240)
+  const reason=reasons.find(([test])=>test.test(log))?.[1]||'Drive 访问失败'
+  return Error(reason+(detail?'（rclone：'+detail+'）':''))
+}
+async function command(args,input,output,{timeout=1800000,started}={}){
+  const proc=spawn(binary,args,{stdio:['pipe','pipe','pipe'],timeout})
+  let log=''
+  proc.stderr.setEncoding('utf8').on('data',part=>{log=(log+part).slice(-8192)})
   const exit=new Promise((resolve,reject)=>{
     proc.once('error',()=>reject(Error('无法启动 rclone')))
-    proc.once('close',code=>code===0?resolve():reject(Error('Drive 访问失败，请检查授权、空间和文件')))
+    proc.once('close',code=>code===0?resolve():reject(driveError(log)))
   })
+  started?.(proc)
   proc.stdin.on('error',()=>{})
   proc.stdin.end(input)
   try{
@@ -72,6 +96,35 @@ async function configured(){
   const found=names.split('\n').find(line=>line.startsWith(remote+':'))
   if(found&&!found.trim().match(/:\s+drive$/))throw Error('同名远端不是 Google Drive，请检查 RC_DRIVE_REMOTE')
   return !!found
+}
+
+// rclone waits on one fixed local port, so a new attempt must replace the previous one.
+let signing
+async function authorize(){
+  const previous=signing
+  const attempt=signing={cancelled:false}
+  if(previous){
+    previous.cancelled=true
+    previous.proc?.kill()
+    await previous.done
+  }
+  attempt.done=(async()=>{
+    // `create` leaves the remote behind when sign-in is abandoned. `update` signs in again and keeps its options.
+    const args=await configured()
+      ?['config','update',remote,'config_is_local=true','config_refresh_token=true']
+      :['config','create',remote,'drive','scope=drive','config_is_local=true']
+    if(attempt.cancelled)throw Error('cancelled')
+    const limit=300000,begun=Date.now()
+    try{await command(args,undefined,undefined,{timeout:limit,started:proc=>{attempt.proc=proc}})}
+    catch(err){
+      if(Date.now()-begun>=limit)throw Error('等待 Google 授权超时，请重新点击「授权 Google Drive」')
+      throw err
+    }
+  })().then(()=>null,err=>err)
+  const err=await attempt.done
+  if(signing===attempt)signing=undefined
+  if(attempt.cancelled)throw Error('已改用新的授权请求')
+  if(err)throw err
 }
 
 export async function driveView(value,io=storage()){
@@ -147,7 +200,7 @@ export async function drive(root,a,load,io=storage(),connect){
   }
   if(a.action==='drive_connect'){
     if(a.confirmCloud!==true)throw Error('请确认打开 Google 授权页')
-    if(!await configured())await command(['config','create',remote,'drive','scope','drive','config_is_local','true'])
+    await authorize()
     return drive(root,{action:'drive_status'},load)
   }
   if(io.live&&a.action!=='drive_save'&&!await configured())throw Error('请先连接 Google Drive')

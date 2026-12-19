@@ -96,7 +96,7 @@ colab sessions
 
 ## Google Drive 在线快照
 
-打开本地查看器的「渲染 → Google Drive」，检查连接。首次使用可点击「授权 Google Drive」，在 Google 页面选择账号并确认。应用使用 [rclone 的 Google Drive 后端](https://rclone.org/drive/)，默认远端名为 roomcanvas。授权保存在本机 rclone 配置内。为读回 Colab 创建的文件，内置授权请求 Drive 读写范围。请仅连接可信账号，可使用独立的项目账号。已有远端可在启动网页与 MCP 前设置 RC_DRIVE_REMOTE，RC_RCLONE 可指定可执行文件。所有客户端与 Colab 必须指向同一账号的「我的云端硬盘」根目录。
+打开本地查看器的「渲染 → Google Drive」，检查连接。首次使用可点击「授权 Google Drive」，在 Google 页面选择账号并确认。授权中断、失效或要更换账号时，再次点击同一按钮即可重新授权，原有远端设置会保留。应用使用 [rclone 的 Google Drive 后端](https://rclone.org/drive/)，默认远端名为 roomcanvas。授权保存在本机 rclone 配置内。为读回 Colab 创建的文件，内置授权请求 Drive 读写范围。请仅连接可信账号，可使用独立的项目账号。已有远端可在启动网页与 MCP 前设置 RC_DRIVE_REMOTE，RC_RCLONE 可指定可执行文件。所有客户端与 Colab 必须指向同一账号的「我的云端硬盘」根目录。
 
 1. 先保存本地设计。点「预览保存到 Drive」查看引用文件数量和体积。确认后创建独立的 RoomCanvas/<快照 ID>/project.json 和 assets/。只传设计引用的素材，包含比较方案、图纸、HDR 和已有烘焙文件。不会上传凭据、未引用素材、全部历史、备份或本地工作 blend。新快照不删除旧文件。
 2. 刷新云端项目并选择快照。点击「在线打开快照」进入独立的本机只读端口。也可以用主查看器地址加 /drive/<快照 ID> 打开。只读服务按项目引用清单流式返回数据，禁止写入，不把云端素材镜像到 private。浏览器会传输可见场景所需的模型与贴图，复杂场景仍会使用网络、内存、显存与系统临时空间。端口空闲 30 分钟后关闭，可从主查看器重新进入。请保留原始文件直至完成云端验收。
