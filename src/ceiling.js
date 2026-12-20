@@ -1,4 +1,4 @@
-import { contourWalls, roomBounds, roomContour, roomElevation } from './geometry.js'
+import { EPS, contourWalls, roomBounds, roomContour, roomElevation } from './geometry.js'
 
 // 悬浮边吊：沿墙一圈下挂的平板，内沿翻边挡住灯带，光向上洗亮中部天花。见光不见灯。
 export const ceilingDefaults = { type: 'floating', width: .38, drop: .2 }
@@ -12,6 +12,28 @@ export function inset(contour, distance) {
   })
 }
 
+/** 凸多边形减去矩形洞口，返回余下的凸多边形。顶点为 [x, y, z, alpha]，切点处按比例插值。 */
+function outside(polygon, q) {
+  const rest = []
+  for (const [axis, limit, sign] of [[0, q.x, 1], [0, q.x + q.width, -1], [2, q.z, 1], [2, q.z + q.depth, -1]]) {
+    const out = [], inner = []
+    polygon.forEach((p, i) => {
+      const n = polygon[(i + 1) % polygon.length], a = (p[axis] - limit) * sign, b = (n[axis] - limit) * sign
+      if (a <= EPS) out.push(p)
+      if (a >= -EPS) inner.push(p)
+      if (Math.abs(a) > EPS && Math.abs(b) > EPS && a * b < 0) {
+        const cut = p.map((v, k) => v + (n[k] - v) * a / (a - b))
+        out.push(cut)
+        inner.push(cut)
+      }
+    })
+    if (out.length > 2) rest.push(out)
+    if (inner.length < 3) return rest
+    polygon = inner
+  }
+  return rest
+}
+
 /** 返回全局坐标三角面 [{ material, positions, alphas? }]。wash 为实时预览用的光晕渐变。 */
 export function ceilingParts(room, thickness = .09) {
   const c = room.ceiling
@@ -22,12 +44,9 @@ export function ceilingParts(room, thickness = .09) {
   const holes = room._ceilingHoles || []
   const blocked = points => holes.some(q => points.some(([x, z]) => x > q.x - .04 && x < q.x + q.width + .04 && z > q.z - .04 && z < q.z + q.depth + .04))
   const out = {}
-  const quad = (material, p, alphas) => {
-    const part = out[material] ||= { material, positions: [], ...(alphas ? { alphas: [] } : {}) }
-    for (const i of [0, 1, 2, 0, 2, 3]) {
-      part.positions.push(...p[i])
-      if (alphas) part.alphas.push(alphas[i])
-    }
+  const quad = (material, p) => {
+    const part = out[material] ||= { material, positions: [] }
+    for (const i of [0, 1, 2, 0, 2, 3]) part.positions.push(...p[i])
   }
   const ring = d => inset(contour, thickness + d)
   const reach = Math.min(.85, short - width - .05)
@@ -38,11 +57,21 @@ export function ceilingParts(room, thickness = .09) {
     const on = (name, t) => [0, 1].map(k => rings[name][i][k] + (rings[name][j][k] - rings[name][i][k]) * t)
     for (let s = 0; s < pieces; s++) {
       const [t0, t1] = [s / pieces, (s + 1) / pieces]
-      const strip = (material, from, to, y0, y1, alphas) => {
+      const strip = (material, from, to, y0, y1) => {
         const [a, d, e, f] = [on(from, t0), on(to, t0), on(to, t1), on(from, t1)]
         if (blocked([a, d, e, f])) return false
-        quad(material, [[a[0], y0, a[1]], [d[0], y1, d[1]], [e[0], y1, e[1]], [f[0], y0, f[1]]], alphas)
+        quad(material, [[a[0], y0, a[1]], [d[0], y1, d[1]], [e[0], y1, e[1]], [f[0], y0, f[1]]])
         return true
+      }
+      // 光晕斜穿洞口时沿洞边裁切。整格取舍会留下锯齿。
+      const wash = (from, to, near, far) => {
+        let polygons = [[[on(from, t0), near], [on(to, t0), far], [on(to, t1), far], [on(from, t1), near]].map(([p, alpha]) => [p[0], h - .006, p[1], alpha])]
+        for (const q of holes) polygons = polygons.flatMap(p => outside(p, q))
+        const part = out.wash ||= { material: 'wash', positions: [], alphas: [] }
+        for (const p of polygons) for (let k = 1; k < p.length - 1; k++) for (const v of [p[0], p[k], p[k + 1]]) {
+          part.positions.push(v[0], v[1], v[2])
+          part.alphas.push(v[3])
+        }
       }
       if (strip('plaster', 'outer', 'inner', bottom, bottom)) {
         strip('plaster', 'outer', 'lip', top, top)
@@ -52,8 +81,8 @@ export function ceilingParts(room, thickness = .09) {
         strip('plaster', 'lip', 'inner', top + .035, top + .035)
         strip('led', 'led0', 'led1', top + .004, top + .004)
       }
-      strip('wash', 'wash0', 'wash1', h - .006, h - .006, [.95, .42, .42, .95])
-      strip('wash', 'wash1', 'wash2', h - .006, h - .006, [.42, 0, 0, .42])
+      wash('wash0', 'wash1', .95, .42)
+      wash('wash1', 'wash2', .42, 0)
     }
   }
   return Object.values(out)

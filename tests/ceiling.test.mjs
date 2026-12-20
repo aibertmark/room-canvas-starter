@@ -34,3 +34,24 @@ test('边吊避开楼梯洞口与已去除的墙，平顶房间不生成', () =>
   project.rooms[0].ceiling.drop = 3
   assert.throws(() => validateProject(project), /drop/)
 })
+
+test('光晕沿洞边裁切，不留锯齿', () => {
+  const area = r => { const { positions: p } = ceilingParts(r).find(v => v.material === 'wash'); let n = 0
+    for (let i = 0; i < p.length; i += 9) n += Math.abs((p[i + 3] - p[i]) * (p[i + 8] - p[i + 2]) - (p[i + 6] - p[i]) * (p[i + 5] - p[i + 2])) / 2
+    return n }
+  const hole = { x: 4.6, z: .3, width: .5, depth: .6 }, cut = ceilingParts(room({ _ceilingHoles: [hole] })).find(v => v.material === 'wash')
+  assert.equal(cut.alphas.length, cut.positions.length / 3)
+  assert.ok(cut.alphas.every(a => a >= 0 && a <= .95))
+  // Removing exactly the overlap proves that no whole cell is dropped or kept.
+  const { positions: p } = ceilingParts(room()).find(v => v.material === 'wash')
+  const clip = (poly, axis, limit, sign) => poly.flatMap((a, i) => { const b = poly[(i + 1) % poly.length], u = (a[axis] - limit) * sign, v = (b[axis] - limit) * sign
+    return [...(u >= 0 ? [a] : []), ...(u * v < 0 ? [a.map((c, k) => c + (b[k] - c) * u / (u - v))] : [])] })
+  let overlap = 0
+  for (let i = 0; i < p.length; i += 9) {
+    let t = [[p[i], p[i + 2]], [p[i + 3], p[i + 5]], [p[i + 6], p[i + 8]]]
+    for (const c of [[0, hole.x, 1], [0, hole.x + hole.width, -1], [1, hole.z, 1], [1, hole.z + hole.depth, -1]]) t = clip(t, ...c)
+    overlap += Math.abs(t.reduce((n, a, k) => { const b = t[(k + 1) % t.length]; return n + a[0] * b[1] - b[0] * a[1] }, 0)) / 2
+  }
+  assert.ok(overlap > .05)
+  assert.ok(Math.abs(area(room()) - area(room({ _ceilingHoles: [hole] })) - overlap) < 1e-6)
+})
