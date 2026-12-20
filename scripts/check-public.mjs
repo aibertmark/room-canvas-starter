@@ -54,6 +54,7 @@ const allowed = new Set([
   'blender/bake_facade.py',
   'tests/facade-light.test.mjs',
   'tests/field-fill.test.mjs',
+  'tests/reflection-depth.test.mjs',
   'src/design.js',
   'src/review.js',
   'src/detail.js',
