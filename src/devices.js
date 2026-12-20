@@ -74,7 +74,18 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
   }
   // 场景里的静态门扇由下面可开合的门扇代替，退出时恢复。
   const walkable=new Set(nav.doors.map(v=>v.o.id))
-  scene.traverse(m=>{if(m.isMesh&&walkable.has(m.userData.doorId)&&m.visible) {hidden.push(m);m.visible=false}})
+  const flush=new Map()
+  scene.traverse(m=>{if(m.isMesh&&walkable.has(m.userData.doorId)&&m.visible) {
+    hidden.push(m);m.visible=false
+    flush.set(m.userData.doorId,[...(flush.get(m.userData.doorId)||[]),m])
+  }})
+  // 实板电梯的静态门同样换成可开合的弧形门。
+  scene.traverse(m=>{if(m.userData.liftDoor&&m.visible) {hidden.push(m);m.visible=false}})
+  // 门 ID 只在房间内唯一，按位置认领本扇门的静态门扇。
+  const flushLeaf=v=>{
+    const at=new T.Vector3(),found=(flush.get(v.o.id)||[]).map(m=>{m.getWorldPosition(at);return {m,d:Math.hypot(at.x-v.center[0],at.z-v.center[1]),dy:Math.abs(at.y-roomElevation(v.r)-v.o.height/2)}})
+    return found.filter(x=>x.d<.3&&x.dy<.5).sort((a,b)=>a.d-b.d)[0]?.m
+  }
   for(const v of nav.doors) {
     v.sliding=doors[v.id+'slide']??slidingDoor(v.o)
     const y=roomElevation(v.r),g=group(root,v.left,y)
@@ -86,6 +97,17 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       for(const yy of [.07,h/2,h-.04]) box(g,w-.09,.05,.03,0,yy+.01,0,iron)
       const n=Math.max(3,Math.round(w/.12))
       for(let i=1;i<n;i++) box(g,.018,h-.1,.02,-w/2+w*i/n,h/2+.01,0,iron)
+    } else if(v.o.leaf==='hidden') {
+      const still=flushLeaf(v),[a,b]=doorSegment(v,0)
+      const at=still?.getWorldPosition(new T.Vector3())
+      // 门扇偏到墙面一侧，沿用墙面材质与纹理位置。
+      const dx=(b[0]-a[0])/v.o.width,dz=(b[1]-a[1])/v.o.width
+      const off=at?(at.x-v.center[0])*-dz+(at.z-v.center[1])*dx:0
+      const leaf=new T.Mesh(still?still.geometry.clone():new T.BoxGeometry(w,1,.04),still?still.material:new T.MeshStandardMaterial({color:0x6b4a33,roughness:.6}))
+      leaf.scale.y=still?still.scale.y:h
+      leaf.position.set(0,leaf.scale.y/2+.003,off)
+      leaf.castShadow=leaf.receiveShadow=true
+      g.add(leaf)
     } else if(slidingDoor(v.o)) {
       const pane=box(g,w,h,.012,0,h/2+.01,0,0xc0e1ed)
       pane.material.transparent=true;pane.material.opacity=.22;pane.castShadow=false
@@ -264,7 +286,8 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       const half=Math.PI/4
       for(const sign of [-1,1]) {
         const pivot=group(cab,[0,0])
-        const leaf=shell(pivot,R+.012,2.08,1.04,sign>0?0:-half,half,0x9d8974)
+        const leaf=shell(pivot,R+.012,2.08,1.04,sign>0?0:-half,half,shaft==='bronze-panel'?0x8c6244:0x9d8974)
+        if(shaft==='bronze-panel') leaf.children[0].material.emissive.setHex(0x1c1008)
         animate(()=>s.open,f=>pivot.rotation.y=sign*f*(half+.04))
         target(leaf.children[0],room,'lift','电梯')
         leaf.children[1].userData.use=leaf.children[0].userData.use

@@ -583,6 +583,7 @@ def build_mesh_parts(named_parts, wood, palette, collection):
     materials = {
         "wood": wood, "plaster": palette["trim"], "marble": palette["marble"], "metal": palette["brass"],
         "dark": palette["frame"], "glass": palette["glass"], "led": palette["cove_led"],
+        "bronze": palette["brass"], "amber": palette["brass"], "liftdoor": palette["brass"],
     }
     for prefix, part in named_parts:
         if part["material"] != "wash":
@@ -816,6 +817,12 @@ def build_room_geometry(room, mats, palette, col_arch, col_openings):
                 put_segment(f"RC_WinL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill + bar, side, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_WinR_{rid}_{o['id']}", palette["frame"], end - bar, end, sill + bar, side, frame_t, t * 0.5, col_openings)
                 put_segment(f"RC_Glass_{rid}_{o['id']}", palette["frosted" if o.get("glass") == "frosted" else "glass"], off + bar, end - bar, sill + bar, top - bar, 0.012, t * 0.5, col_openings)
+                opening_count += int(not o.get("mirror"))
+            elif kind_o == "door" and o.get("leaf") == "hidden":
+                # 隐形门：无框无拉手，饰面同墙面，与记录它的一侧齐平。
+                if not o.get("mirror"):
+                    th, gap = min(0.04, t), 0.003
+                    put_segment(f"RC_DoorLeaf_{rid}_{o['id']}_0", seg_wall_mat, off + gap, end - gap, sill + gap, top - gap, th, t - th * 0.5, col_openings)
                 opening_count += int(not o.get("mirror"))
             elif kind_o == "door":
                 put_segment(f"RC_DoorL_{rid}_{o['id']}", palette["frame"], off, off + bar, sill, side if arch else top, frame_t, t * 0.5, col_openings)
@@ -1682,6 +1689,8 @@ def build_from_project(project_path: str, output_blend: str, export_glb: str = N
                 cw_box(f"wf_l{oi}", s, s + bar, sill + bar, side, ft, palette["frame"], col_openings)
                 cw_box(f"wf_r{oi}", e - bar, e, sill + bar, side, ft, palette["frame"], col_openings)
                 cw_box(f"wg{oi}", s + bar, e - bar, sill + bar, top - bar, 0.014, palette["frosted" if op.get("glass") == "frosted" else "glass"], col_openings)
+            elif op.get("kind") == "door" and op.get("leaf") == "hidden":
+                cw_box(f"leaf{oi}_0", s + 0.003, e - 0.003, sill + 0.003, top - 0.003, eff_t, wmat, col_openings)
             elif op.get("kind") == "door":
                 cw_box(f"df_l{oi}", s, s + bar, sill, side if arch else top, ft, palette["frame"], col_openings)
                 cw_box(f"df_r{oi}", e - bar, e, sill, side if arch else top, ft, palette["frame"], col_openings)

@@ -48,9 +48,11 @@ export function stairCore(project) {
   const rElev = .5, rIn = rElev + .05
   // Travel angle s runs 0 → 2π from the open edge through the up side, the back, and the down side.
   const at = (s, r) => local(r * Math.cos(s), -dir * r * Math.sin(s))
+  // 弧形玻璃梯的外沿是圆弧，其余款式铺满矩形梯井。
+  const round = layout.stairStyle === 'curved_glass' ? Math.min(half, depth - edge) - .02 : Infinity
   const reach = s => {
     const u = Math.cos(s), v = Math.abs(Math.sin(s))
-    return Math.min(u > 1e-9 ? edge / u : u < -1e-9 ? (edge - depth) / u : Infinity, v > 1e-9 ? half / v : Infinity)
+    return Math.min(round, u > 1e-9 ? edge / u : u < -1e-9 ? (edge - depth) / u : Infinity, v > 1e-9 ? half / v : Infinity)
   }
   const corner = (u, v) => { const a = Math.atan2(v, u); return a < 0 ? a + TAU : a }
   const corners = [corner(edge, half), corner(edge - depth, half), corner(edge - depth, -half), corner(edge, -half)]
@@ -69,14 +71,16 @@ export function stairCore(project) {
     const room = project.rooms.find(r => r.id === f.room)
     return !containsWell(room, rect) || !pointInPolygon(x, z, roomContour(room))
   }) && containsWell(project.rooms.find(r => r.id === floors[index].room), rect)
-  return { walled, rect, center: [cx, cz], facing, upSide: sideOf(-dir), dir, edge, depth, half, local, rElev, rIn, floors, flights, at, reach, samples,
+  return { walled, round, rect, center: [cx, cz], facing, upSide: sideOf(-dir), dir, edge, depth, half, local, rElev, rIn, floors, flights, at, reach, samples,
     style: { stair: layout.stairStyle || 'curved_smooth', elevator: layout.elevatorStyle || 'bronze-cylinder', rail: layout.railStyle || 'glass_bronze', tread: layout.stairTread || 'wood', led: layout.ledTreads !== false } }
 }
 
 /** 按楼层返回构件 [{ level, room, parts: [{ material, positions }] }]。positions 为三角面顶点。 */
 export function stairParts(core) {
   const { dir, edge, depth, half, local, rElev, rIn, floors, flights, at, reach, samples, style } = core
-  const metal = style.elevator === 'black-cylinder' ? 'dark' : 'metal'
+  const curved = style.stair === 'curved_glass', panel = style.elevator === 'bronze-panel'
+  const metal = style.elevator === 'black-cylinder' ? 'dark' : curved || panel ? 'bronze' : 'metal'
+  const body = curved ? style.tread : 'plaster'
   return floors.map((floor, index) => {
     const buckets = new Map()
     const wash = { material: 'wash', positions: [], alphas: [] }
@@ -110,7 +114,8 @@ export function stairParts(core) {
         for (const side of [-1, 1]) quad(material, v(a, side, low), v(b, side, low), v(b, side, high), v(a, side, high))
         quad(material, v(a, -1, high), v(b, -1, high), v(b, 1, high), v(a, 1, high))
         quad(material, v(a, -1, low), v(a, 1, low), v(b, 1, low), v(b, -1, low))
-        for (const p of [a, b]) quad(material, v(p, -1, low), v(p, 1, low), v(p, 1, high), v(p, -1, high))
+        // 连续玻璃只封两端，否则每段接缝都会透出竖线。
+        for (const p of material === 'glass' ? [i === 1 && a, i === points.length - 1 && b].filter(Boolean) : [a, b]) quad(material, v(p, -1, low), v(p, 1, low), v(p, 1, high), v(p, -1, high))
       }
     }
     const post = (x, z, y, height, r = .024) => {
@@ -122,7 +127,7 @@ export function stairParts(core) {
     }
     // Handrail with its light tucked underneath.
     const rail = points => {
-      ribbon('wood', points, .058, railHeight - .042, railHeight)
+      ribbon(curved ? 'bronze' : 'wood', points, .058, railHeight - .042, railHeight)
       ribbon(metal, points, .034, railHeight - .06, railHeight - .042)
       if (style.led) ribbon('led', points, .01, railHeight - .063, railHeight - .06)
     }
@@ -146,7 +151,7 @@ export function stairParts(core) {
         sector(style.tread, list, () => rIn, reach, () => top, () => top - .045)
         // The tread overhangs its riser. A lip at the nosing hides the strip, only the riser lights up.
         const face = angles[i] + nosing, end = Math.min(angles[i + 1] + nosing, angles.at(-1))
-        if (style.stair !== 'floating_cantilever') sector('plaster', samples(face, end), () => rIn, reach, () => top - .046, s => Math.max(base - .13, Math.min(top - .06, slope(s) - .15)))
+        if (style.stair !== 'floating_cantilever') sector(body, samples(face, end), () => rIn, reach, () => top - .046, s => Math.max(base - .13, Math.min(top - .06, slope(s) - .15)))
         if (style.led) {
           sector(style.tread, [angles[i], angles[i] + .008], () => rIn, reach, () => top - .045, () => top - .064)
           sector('led', [angles[i] + .014, angles[i] + .028], () => rIn + .04, s => reach(s) - .04, () => top - .046, () => top - .053)
@@ -156,9 +161,24 @@ export function stairParts(core) {
           if (i) glow([[ax, low, az], [bx, low, bz], [dx1, low, dz1], [cx1, low, cz1]], [.5, .5, 0, 0])
         }
       }
+      // 弧形玻璃梯：圆弧外侧板托住踏步，内外两道弧形玻璃扶手。
+      if (curved) {
+        const along = r => {
+          const out = []
+          for (let i = 0; i < angles.length - 1; i++) for (const s of samples(angles[i], angles[i + 1])) {
+            const q = r(s)
+            if (q * Math.cos(s) <= edge - .02) { const [x, z] = at(s, q); out.push([x, line(i)(s), z]) }
+          }
+          return out
+        }
+        const outer = along(() => core.round - .02)
+        ribbon(style.tread, outer, .035, -.26, .05)
+        guard(along(() => core.round - .05))
+        guard(along(() => rIn + .03))
+      }
       // Handrail follows the nosing line just inside the well edge.
       const runs = []
-      for (let i = 0; i < angles.length - 1; i++) for (const s of samples(angles[i], angles[i + 1])) {
+      if (!curved) for (let i = 0; i < angles.length - 1; i++) for (const s of samples(angles[i], angles[i + 1])) {
         const y = line(i)(s), r = reach(s), u = r * Math.cos(s), v = -dir * r * Math.sin(s)
         if (u > edge - .02) continue
         const lu = Math.max(edge - depth + .08, Math.min(edge - .05, u)), lv = Math.max(.08 - half, Math.min(half - .08, v))
@@ -200,10 +220,22 @@ export function stairParts(core) {
       const square = style.elevator === 'square-glass'
       const around = square ? Array.from({ length: 5 }, (_, i) => Math.PI / 4 + i * Math.PI / 2) : Array.from({ length: 37 }, (_, i) => i * TAU / 36)
       const r = () => rElev
-      sector('glass', around, () => rElev - .012, r, () => y1, () => y0)
+      if (panel) {
+        // 古铜实板井筒：门洞两侧立梃、门楣横带，上下为透光铜板。
+        const arc = (a, b, n = 12) => Array.from({ length: n + 1 }, (_, i) => a + (b - a) * i / n), q = Math.PI / 4
+        sector('bronze', arc(q, TAU - q, 36), () => rElev - .02, r, () => y1, () => y0)
+        sector('amber', arc(-q, q), () => rElev - .015, r, () => y1, () => y0 + 2.16)
+        sector('liftdoor', arc(-q, q), () => rElev - .015, r, () => y0 + 2.08, () => y0)
+        for (const s of [-1, 1]) {
+          sector('bronze', arc(s * q - .13, s * q + .13, 4), () => rElev, () => rElev + .035, () => y1, () => y0)
+          sector('bronze', arc(s * q * 1.9 - .05, s * q * 1.9 + .05, 3), () => rElev, () => rElev + .02, () => y1, () => y0)
+        }
+        sector('bronze', around, () => rElev, () => rElev + .045, () => y0 + 2.5, () => y0 + 2.36)
+        sector('led', arc(-q * .8, q * .8), () => rElev + .002, () => rElev + .012, () => y0 + 2.355, () => y0 + 2.335)
+      } else sector('glass', around, () => rElev - .012, r, () => y1, () => y0)
       sector(metal, around, () => rElev - .03, () => rElev + .03, () => y0 + .1, () => y0)
       sector(metal, around, () => rElev - .03, () => rElev + .03, () => y1, () => y1 - .16)
-      for (let k = 0; k < 4; k++) { const [x, z] = at(Math.PI / 4 + k * Math.PI / 2, rElev + .005); post(x, z, y0, y1 - y0) }
+      if (!panel) for (let k = 0; k < 4; k++) { const [x, z] = at(Math.PI / 4 + k * Math.PI / 2, rElev + .005); post(x, z, y0, y1 - y0) }
       // Landing door on the open edge.
       const door = square ? [-Math.PI / 4, Math.PI / 4] : Array.from({ length: 9 }, (_, i) => -Math.PI / 4 + i * Math.PI / 16)
       sector(metal, door, () => rElev - .02, () => rElev + .03, () => y0 + 2.16, () => y0 + 2.08)
@@ -237,9 +269,9 @@ export function stairPlan(core, level) {
 }
 
 export const stairOptions = {
-  stairStyle: ['楼梯款式', [['curved_smooth', '平滑弧底'], ['floating_cantilever', '悬浮踏步']], 'curved_smooth'],
+  stairStyle: ['楼梯款式', [['curved_smooth', '平滑弧底'], ['floating_cantilever', '悬浮踏步'], ['curved_glass', '弧形玻璃木梯']], 'curved_smooth'],
   stairTread: ['踏步材质', [['wood', '木饰面'], ['marble', '浅色奢石'], ['dark', '深色金属']], 'wood'],
-  elevatorStyle: ['电梯款式', [['bronze-cylinder', '古铜圆筒'], ['black-cylinder', '黑框圆筒'], ['square-glass', '方形玻璃'], ['none', '只要楼梯']], 'bronze-cylinder'],
+  elevatorStyle: ['电梯款式', [['bronze-cylinder', '古铜圆筒'], ['bronze-panel', '古铜实板圆筒'], ['black-cylinder', '黑框圆筒'], ['square-glass', '方形玻璃'], ['none', '只要楼梯']], 'bronze-cylinder'],
   railStyle: ['护栏款式', [['glass_bronze', '玻璃 + 扶手'], ['solid_plaster', '实体弧板'], ['minimal_metal', '细金属栏杆']], 'glass_bronze']
 }
 

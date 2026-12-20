@@ -1530,6 +1530,7 @@ function start({ project: initial, source, readOnly, revision }) {
 
     const elevSel = el('select')
     elevSel.add(new Option('拉丝古铜圆柱全景玻璃梯（样例同款）', 'bronze-cylinder'))
+    elevSel.add(new Option('古铜实板圆筒电梯', 'bronze-panel'))
     elevSel.add(new Option('极窄黑金四柱方形玻璃梯', 'square-glass'))
     elevSel.value = lay.elevatorStyle || 'bronze-cylinder'
     elevSel.onchange = () => { ensureLayout().elevatorStyle = elevSel.value }
@@ -2136,11 +2137,13 @@ function start({ project: initial, source, readOnly, revision }) {
       el('small', '支持随时切换平滑弧底旋转楼梯、悬浮踏步梯、折跑梯，以及居中嵌套的弧形观光电梯款式，跨楼层同步生效：'),
       makeSel('楼梯结构样式', 'stairStyle', [
         ['curved_smooth', '平滑弧底旋转楼梯（无 T 形锯齿）'],
+        ['curved_glass', '弧形玻璃扶手全木踏步梯'],
         ['floating_cantilever', '极简悬浮悬挑踏步梯'],
         ['straight_l', '现代平滑底 L 型折跑梯']
       ], 'curved_smooth'),
       makeSel('居中观光电梯款式', 'elevatorStyle', [
         ['bronze-cylinder', '拉丝古铜弧形观光电梯（居中嵌套）'],
+        ['bronze-panel', '古铜实板圆筒电梯'],
         ['black-cylinder', '极窄黑框弧形观光电梯'],
         ['square-glass', '方形全景玻璃电梯'],
         ['none', '不放电梯（纯旋转楼梯中庭）']

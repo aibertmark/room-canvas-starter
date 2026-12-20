@@ -350,7 +350,7 @@ export function createTools(store) {
       room: roomKey.optional(), partition: text(48, '独立隔墙 ID，与 room 二选一').optional(), opening: text(48, '门窗 ID').optional(), id: text(48, '新门窗 ID').optional(),
       kind: openingKind.optional(), wall: int(0, 63, '房间墙下标').optional(), offset: number(0, 1000, '距墙段起点').optional(), width: number(.2, 20, '洞宽').optional(), height: number(.2, 20, '洞高').optional(),
       sill: number(0, 20, '离地高，窗默认 0.9，其余为 0').optional(), swing: swing.optional(), glass: choice(['clear', 'frosted'], '窗玻璃，透明或磨砂').optional(),
-      leaf: choice(['wood', 'iron', 'glass'], '门扇样式：木门、铁艺或玻璃推拉门；省略时宽门与推拉门为玻璃，其余为木门').optional(), top: choice(['flat', 'arch'], '洞口顶部：平顶或半圆拱（半径为洞宽一半）').optional(), clear: clear(['sill', 'swing', 'glass', 'leaf', 'top']).optional(), ...common
+      leaf: choice(['wood', 'iron', 'glass', 'hidden'], '门扇样式：木门、铁艺、玻璃推拉门或隐形门（无框无拉手，饰面同所在墙面并与记录该门的一侧齐平）；省略时宽门与推拉门为玻璃，其余为木门').optional(), top: choice(['flat', 'arch'], '洞口顶部：平顶或半圆拱（半径为洞宽一半）').optional(), clear: clear(['sill', 'swing', 'glass', 'leaf', 'top']).optional(), ...common
     },
     actions: {
       add: { about: '新增。', need: ['kind', 'offset', 'width', 'height'], may: ['room', 'partition', 'wall', 'sill', 'swing', 'glass', 'leaf', 'top', 'id'], run: args => edit(args, p => {
