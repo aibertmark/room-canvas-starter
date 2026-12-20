@@ -126,6 +126,13 @@ export function roomLighting(room) {
   }
 }
 
+/** SSRPass ships a 16-bit depth buffer. At facade distance that is about 10 cm per step, so walls show through their cladding. */
+export function reflectionPass(options) {
+  const pass=new SSRPass(options)
+  pass.beautyRenderTarget.depthTexture.type=T.UnsignedIntType
+  return pass
+}
+
 export function ambientPass(renderer,scene,camera,reflect=false) {
   const composer=new EffectComposer(renderer)
   composer.setPixelRatio(1)
@@ -135,7 +142,7 @@ export function ambientPass(renderer,scene,camera,reflect=false) {
     if(obj.isMesh && m?.isMeshStandardMaterial && !m.transparent &&
       (m.metalness>.45 || m.roughness<.36 || (obj.userData.rcFloorRoomId && m.normalMap))) selects.push(obj)
   })
-  const render=reflect ? new SSRPass({renderer,scene,camera,selects}) : new RenderPass(scene,camera)
+  const render=reflect ? reflectionPass({renderer,scene,camera,selects}) : new RenderPass(scene,camera)
   if(reflect) Object.assign(render,{opacity:.23,maxDistance:4,thickness:.09,resolutionScale:.5})
   const fxaa=new ShaderPass(FXAAShader)
   const ao=new SSAOPass(scene,camera,1,1,12),output=new OutputPass()
