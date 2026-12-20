@@ -39,8 +39,49 @@ def receivers(room):
         yield obj
 
 
-def fill_field(values, weight, smooth=6, reach=6):
-    """Smooth sparse samples and close the gaps between them. Cells far from any surface stay empty."""
+def denoise_field(values, mask, spacing, reach=.12, light=.3, contact=.2):
+    """Average sampling noise over equal distances in every direction.
+
+    Only cells with similar light and similar contact shadow are averaged. That keeps shadow
+    edges and stops a hidden surface from tinting the wall in front of it. A bright or dark speck
+    has hardly any similar neighbours, so it takes the average of the surface around it.
+    """
+    import numpy as np
+    def spread(a):
+        for axis, cell in enumerate(spacing):
+            # Three box filters approximate a Gaussian with a standard deviation of reach metres.
+            length = a.shape[axis]
+            half = min(int(round(reach/cell)), length-1)
+            i = np.arange(length)
+            for _ in range(3 if half else 0):
+                total = np.concatenate((np.zeros_like(a.take([0], axis), dtype=np.float64), np.cumsum(a, axis, dtype=np.float64)), axis)
+                a = ((total.take(np.minimum(i+half+1, length), axis)-total.take(np.maximum(i-half, 0), axis))/(2*half+1)).astype(np.float32)
+        return a
+    # Compare in the encoded range, where equal steps look alike.
+    flat = np.where(mask[..., None], values, 0).astype(np.float32)
+    flat[..., :3] = np.sqrt(np.clip(flat[..., :3]*.25, 0, 1))
+    out = np.zeros_like(flat)
+    tone = flat[..., :3].mean(-1)
+    for b in range(int(np.ceil(1/contact))+1):
+        surface = np.clip(1-np.abs(flat[..., 3]/contact-b), 0, 1)*mask
+        if not surface.any():
+            continue
+        around = np.maximum(spread(surface), 1e-9)
+        plain = np.stack([spread(surface*flat[..., k])/around for k in range(4)], -1)
+        for a in range(int(np.ceil(1/light))+1):
+            near = surface*np.clip(1-np.abs(tone/light-a), 0, 1)
+            if not near.any():
+                continue
+            total = np.maximum(spread(near), 1e-9)
+            trust = np.clip((total/around-.1)/.15, 0, 1)
+            for k in range(4):
+                out[..., k] += near*(trust*spread(near*flat[..., k])/total+(1-trust)*plain[..., k])
+    out[..., :3] = 4*out[..., :3]**2
+    return out
+
+
+def fill_field(values, mask, reach=12):
+    """Close the gaps between samples without changing them. Cells far from any surface stay empty."""
     import numpy as np
     def blur(a):
         for axis in (0, 1, 2):
@@ -49,17 +90,14 @@ def fill_field(values, weight, smooth=6, reach=6):
             n = pad.shape[axis]
             a = (pad.take(range(0, n-2), axis)+2*pad.take(range(1, n-1), axis)+pad.take(range(2, n), axis))*.25
         return a
-    total, known = values*weight[..., None], weight.astype(np.float32)
-    for _ in range(smooth):
-        total, known = blur(total), blur(known)
-    mask = known > 1e-6
-    out = np.where(mask[..., None], total/np.maximum(known, 1e-6)[..., None], 0)
+    mask = mask.copy()
+    out = np.where(mask[..., None], values, 0)
     for _ in range(reach):
         near = blur(mask.astype(np.float32))
         fresh = ~mask & (near > 0)
         if not fresh.any():
             break
-        total = blur(out*mask[..., None])
+        total = blur(out)
         out[fresh] = total[fresh]/near[fresh][:, None]
         mask |= fresh
     return out, mask
@@ -107,7 +145,9 @@ def write_field(filename, positions, diffuse, ambient, box, room, size):
         raise ValueError("Empty irradiance field")
     sums[:, :4] /= np.maximum(sums[:, 4:], 1)
     grid = sums.reshape(64, n, n, 5)
-    values, mask = fill_field(grid[..., :4], grid[..., 4])
+    spacing = (room["height"]/63, box["depth"]/(n-1), box["width"]/(n-1))
+    mask = grid[..., 4] > 0
+    values, mask = fill_field(denoise_field(grid[..., :4], mask, spacing), mask)
     pack_field(filename, values, mask, size)
 
 
