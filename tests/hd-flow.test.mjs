@@ -90,15 +90,35 @@ test('full surface previews leave the store unchanged and invalidate across room
   assert.equal(await readFile(join(root,'private/project.json'),'utf8'),raw)
 })
 
-test('surface binding preserves material hooks on exit',()=>{
-  const scene=new T.Scene(),m=new T.MeshStandardMaterial(),old=m.onBeforeCompile
-  scene.add(new T.Mesh(new T.BoxGeometry(),m))
-  const binding=bindField(scene,{bounds:{x:0,z:0,width:4,depth:5},elev:2,data:{height:3},materials:{}},new T.Texture(),2048)
-  const shader={fragmentShader:'#include <aomap_fragment>',uniforms:{}}
-  m.onBeforeCompile(shader)
-  binding.update(.5)
-  assert.equal(shader.uniforms.rcPower.value,.5)
-  assert.equal(shader.uniforms.rcTile.value,256)
-  binding.dispose()
-  assert.equal(m.onBeforeCompile,old)
+test('changing rooms updates surface light in programs three.js has already compiled',()=>{
+  const scene=new T.Scene(),m=new T.MeshStandardMaterial(),floor=new T.MeshStandardMaterial()
+  let hooks=0
+  m.onBeforeCompile=()=>{hooks++}
+  scene.add(new T.Mesh(new T.BoxGeometry(),m),new T.Mesh(new T.BoxGeometry(),floor))
+  const room=(x,floorMat)=>({bounds:{x,z:0,width:4,depth:5},elev:2,data:{height:3},materials:{floor:floorMat}})
+  const compile=mat=>{const s={fragmentShader:'#include <aomap_fragment>',uniforms:{}};mat.onBeforeCompile(s);return s}
+  const a=new T.Texture(),b=new T.Texture()
+  const first=bindField(scene,room(0),a,2048)
+  // Three.js compiles once, then keeps these uniforms for as long as the cache key is unchanged.
+  const {uniforms}=compile(m),ground=compile(floor).uniforms,key=m.customProgramCacheKey()
+  assert.equal(hooks,1)
+  first.update(.5)
+  assert.equal(uniforms.rcPower.value,.5)
+  assert.equal(uniforms.rcTile.value,256)
+  assert.equal(uniforms.rcField.value,a)
+  first.dispose()
+  assert.equal(uniforms.rcOn.value,0)
+  assert.equal(uniforms.rcField.value,null)
+  const second=bindField(scene,room(7,floor),b,4096)
+  assert.equal(m.customProgramCacheKey(),key)
+  assert.equal(uniforms.rcOn.value,1)
+  assert.equal(uniforms.rcField.value,b)
+  assert.equal(uniforms.rcTile.value,512)
+  assert.equal(uniforms.rcOrigin.value.x,7)
+  assert.deepEqual([uniforms.rcFloor.value,ground.rcFloor.value],[0,1])
+  // A late clean-up of the previous room must not switch off the current one.
+  first.dispose()
+  assert.equal(uniforms.rcOn.value,1)
+  second.dispose()
+  assert.equal(uniforms.rcOn.value,0)
 })
