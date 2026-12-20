@@ -111,6 +111,7 @@ test('门扇样式决定推拉：玻璃为推拉，木门与铁艺即使很宽�
   assert.equal(slidingDoor({width:.9,swing:'in',leaf:'glass'}),true)
   assert.equal(slidingDoor({width:2,swing:'in',leaf:'iron'}),false)
   assert.equal(slidingDoor({width:2,swing:'none',leaf:'wood'}),false)
+  assert.equal(slidingDoor({width:2,swing:'in',leaf:'hidden'}),false)
 })
 
 test('半圆拱顶：拱脚在洞顶下半个洞宽，补墙条贴合圆弧',async()=>{

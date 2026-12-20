@@ -2,7 +2,7 @@ import {hingeAtEnd, opensOut} from './geometry.js'
 import {applianceModel,builtInMotion,builtInEffects} from './appliances.js'
 import { immerse } from './immersive.js'
 import { archParts, facadeDefaults } from './facade.js'
-import { slidingDoor } from './walk.js'
+import { hiddenGap, slidingDoor } from './walk.js'
 export { archParts }
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {fits,cameraSet} from './design.js'
@@ -487,6 +487,10 @@ function buildRoom(data, surfaces, palette, roomItems, loadModel, onDynamicMesh,
         wallBox(palette.frame, f1 - bar, f1, fy0 + bar, side, frameThick, t / 2)
         const glassPane=wallBox(o.glass === 'frosted' ? palette.frosted : palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, t / 2, true, true)
         if(glassPane) glassPane.userData.windowId=o.id
+      } else if (o.kind === 'door' && o.leaf === 'hidden') {
+        // 隐形门与记录它的一侧墙面齐平，总览中也保持关闭。
+        const th = Math.min(.04, t), m = o.mirror ? null : wallBox(wMat, o.offset + hiddenGap, end - hiddenGap, sill + hiddenGap, top - hiddenGap, th, t - th / 2)
+        if (m) m.userData.doorId = o.id
       } else if (o.kind === 'door') {
         wallBox(palette.frame, f0, f0 + bar, fy0, arch ? side : fy1, frameThick, t / 2)
         wallBox(palette.frame, f1 - bar, f1, fy0, arch ? side : fy1, frameThick, t / 2)
@@ -936,6 +940,10 @@ export function createScene(host, project, {
       const sw = u1 - u0, sh = y1 - y0
       if (sw <= 1e-4 || sh <= 1e-4) return null
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(sw, 1, th), mMat)
+      if (mMat === mat && !isGlass) {
+        const uv = mesh.geometry.attributes.uv
+        for (let i = 0; i < uv.count; i++) uv.setXY(i, (u0 + uv.getX(i) * sw) / 2, (y0 + uv.getY(i) * sh) / 2)
+      }
       mesh.scale.y = sh
       mesh.position.set((u0 + u1) / 2 - len / 2, y0 + sh / 2, 0)
       mesh.castShadow = !glassFlag
@@ -986,6 +994,9 @@ export function createScene(host, project, {
         addSeg(palette.frame, f0, f0 + bar, fy0 + bar, side, frameThick, true, false)
         addSeg(palette.frame, f1 - bar, f1, fy0 + bar, side, frameThick, true, false)
         addSeg(o.glass === 'frosted' ? palette.frosted : palette.glass, f0 + bar, f1 - bar, fy0 + bar, fy1 - bar, 0.012, true, true)
+      } else if (o.kind === 'door' && o.leaf === 'hidden') {
+        const m = addSeg(mat, start + hiddenGap, end - hiddenGap, sill + hiddenGap, top - hiddenGap, effThick)
+        if (m) m.userData.doorId = o.id
       } else if (o.kind === 'door') {
         addSeg(palette.frame, f0, f0 + bar, fy0, arch ? side : fy1, frameThick, true, false)
         addSeg(palette.frame, f1 - bar, f1, fy0, arch ? side : fy1, frameThick, true, false)
@@ -1028,6 +1039,9 @@ export function createScene(host, project, {
     marble: new THREE.MeshStandardMaterial({ color: 0xece5d9, roughness: 0.24, metalness: 0.04, side: THREE.DoubleSide }),
     dark: new THREE.MeshStandardMaterial({ color: 0x242220, roughness: 0.34, metalness: 0.65, side: THREE.DoubleSide }),
     led: new THREE.MeshStandardMaterial({ color: 0xfff0d4, emissive: 0xffc67c, emissiveIntensity: 1.25, side: THREE.DoubleSide }),
+    bronze: new THREE.MeshStandardMaterial({ color: 0x8a6544, roughness: 0.36, metalness: 0.42, side: THREE.DoubleSide }),
+    amber: new THREE.MeshStandardMaterial({ color: 0x8c6244, emissive: 0x5c3418, emissiveIntensity: 0.28, roughness: 0.34, metalness: 0.4, side: THREE.DoubleSide }),
+    liftdoor: new THREE.MeshStandardMaterial({ color: 0x8c6244, emissive: 0x5c3418, emissiveIntensity: 0.28, roughness: 0.34, metalness: 0.4, side: THREE.DoubleSide }),
     glass: new THREE.MeshStandardMaterial({ color: 0xe2d9cc, roughness: 0.06, metalness: 0.14, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide })
   } : null
   if (stairMaterials) {
@@ -1046,6 +1060,7 @@ export function createScene(host, project, {
         geo.computeVertexNormals()
         const mesh = new THREE.Mesh(geo, stairMaterials[material])
         mesh.userData.isGlass = material === 'glass'
+        if (material === 'liftdoor') mesh.userData.liftDoor = true
         mesh.castShadow = mesh.receiveShadow = material !== 'glass'
         grp.add(mesh)
         meshes.push([mesh, mesh.material])

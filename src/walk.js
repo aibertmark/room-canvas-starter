@@ -154,8 +154,10 @@ export function navigation(p) {
   const nav={zones,lines,boxes,openings,doors,ramps,inRoom,floor,clear,spawn,move,showSamples:true}
   return nav
 }
+/** 隐形门：无框无拉手，门扇沿用墙面饰面，四周只留细缝。 */
+export const hiddenGap=.003
 /** 默认推拉：指定玻璃门扇，或未指定木门/铁艺时无平开门扇或宽 1.55 m 以上。 */
-export const slidingDoor=o=>o.leaf==='glass'||(!['wood','iron'].includes(o.leaf)&&(o.swing==='none'||o.width>=1.55))
+export const slidingDoor=o=>o.leaf==='glass'||(!['wood','iron','hidden'].includes(o.leaf)&&(o.swing==='none'||o.width>=1.55))
 export function doorSegment(v,f) {
   const {o,w}=v,sign=hingeAtEnd(o)?-1:1
   const u=o.offset+(sign<0?o.width:0)

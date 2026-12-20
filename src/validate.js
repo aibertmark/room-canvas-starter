@@ -181,7 +181,7 @@ function validateOpenings(openings, room, walls, at) {
     }
     if (Object.hasOwn(o, 'leaf')) {
       if (o.kind !== 'door') fail(path + '.leaf', '仅用于门')
-      choice(o.leaf, path + '.leaf', ['wood', 'iron', 'glass'])
+      choice(o.leaf, path + '.leaf', ['wood', 'iron', 'glass', 'hidden'])
     }
     if (Object.hasOwn(o, 'top')) {
       if (o.kind === 'archway') fail(path + '.top', '仅用于门窗')
@@ -226,7 +226,7 @@ function validateCustomWallOpenings(openings, wallLen, wallHeight, at) {
     }
     if (Object.hasOwn(o, 'leaf')) {
       if (o.kind !== 'door') fail(path + '.leaf', '仅用于门')
-      choice(o.leaf, path + '.leaf', ['wood', 'iron', 'glass'])
+      choice(o.leaf, path + '.leaf', ['wood', 'iron', 'glass', 'hidden'])
     }
     if (Object.hasOwn(o, 'top')) {
       if (o.kind === 'archway') fail(path + '.top', '仅用于门窗')
@@ -689,8 +689,8 @@ export function validateProject(value,{repair=false}={}) {
       if (Object.hasOwn(lay, 'elevatorX')) range(lay.elevatorX, 'render.layout.elevatorX', -100, 100, '，单位为米')
       if (Object.hasOwn(lay, 'elevatorZ')) range(lay.elevatorZ, 'render.layout.elevatorZ', -100, 100, '，单位为米')
       if (Object.hasOwn(lay, 'stairDirection')) choice(lay.stairDirection, 'render.layout.stairDirection', ['north-up', 'south-up'])
-      if (Object.hasOwn(lay, 'elevatorStyle')) choice(lay.elevatorStyle, 'render.layout.elevatorStyle', ['bronze-cylinder', 'black-cylinder', 'square-glass', 'none'])
-      if (Object.hasOwn(lay, 'stairStyle')) choice(lay.stairStyle, 'render.layout.stairStyle', ['curved_smooth', 'floating_cantilever', 'straight_l'])
+      if (Object.hasOwn(lay, 'elevatorStyle')) choice(lay.elevatorStyle, 'render.layout.elevatorStyle', ['bronze-cylinder', 'bronze-panel', 'black-cylinder', 'square-glass', 'none'])
+      if (Object.hasOwn(lay, 'stairStyle')) choice(lay.stairStyle, 'render.layout.stairStyle', ['curved_smooth', 'curved_glass', 'floating_cantilever', 'straight_l'])
       if (Object.hasOwn(lay, 'stairTread')) choice(lay.stairTread, 'render.layout.stairTread', ['wood', 'marble', 'dark'])
       if (Object.hasOwn(lay, 'railStyle')) choice(lay.railStyle, 'render.layout.railStyle', ['glass_bronze', 'solid_plaster', 'minimal_metal'])
       if (Object.hasOwn(lay, 'ledTreads') && typeof lay.ledTreads !== 'boolean') fail('render.layout.ledTreads', '应为布尔值')

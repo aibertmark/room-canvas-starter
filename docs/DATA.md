@@ -72,7 +72,7 @@ private/
 | --- | --- | --- |
 | 房间 | `contour` | 可选，3 至 64 个 `[x, z]` 顶点组成的非自交多边形（单位米，不限矩形/L 型，支持 U 型、斜墙与任意异形空间）。提供时可省略 `x`/`z`/`width`/`depth` |
 | 房间 | `level` / `elevation` | 可选，多层/别墅支持：`level` 为楼层编号（`-5` 至 `50`，不含 `0`，如 `-1` 表示 B1、`2` 表示 2F）；`elevation` 为该房间底面世界标高（`-30` 至 `200` 米，默认 `0`）。上下楼层及双层挑空按垂直区间自动判重 |
-| 房间 | `openings` | 可选，墙体开口数组（最多 64 个）。每项含 `id`、`kind`（`door`/`window`/`archway`）、`wall`（墙段下标）、`offset`、`width`、`height`，可选 `sill`、`swing`（`in`/`out`/`left`/`right`/`out-right`（沿墙段终点侧铰链，向外开启）/`none`），窗另可选 `glass`（`clear`/`frosted`），门窗另可选 `top`（`flat` 平顶、`arch` 半圆拱，半径为洞宽一半，洞高须不小于半个洞宽加 0.3 m），门另可选 `leaf`（`wood` 木门、`iron` 铁艺对开、`glass` 玻璃推拉；省略时无平开门扇或宽 1.55 m 以上为玻璃推拉，其余为木门） |
+| 房间 | `openings` | 可选，墙体开口数组（最多 64 个）。每项含 `id`、`kind`（`door`/`window`/`archway`）、`wall`（墙段下标）、`offset`、`width`、`height`，可选 `sill`、`swing`（`in`/`out`/`left`/`right`/`out-right`（沿墙段终点侧铰链，向外开启）/`none`），窗另可选 `glass`（`clear`/`frosted`），门窗另可选 `top`（`flat` 平顶、`arch` 半圆拱，半径为洞宽一半，洞高须不小于半个洞宽加 0.3 m），门另可选 `leaf`（`wood` 木门、`iron` 铁艺对开、`glass` 玻璃推拉、`hidden` 隐形门，无框无拉手，饰面同所在墙面并与记录该门的一侧齐平；省略时无平开门扇或宽 1.55 m 以上为玻璃推拉，其余为木门） |
 | 项目 | `items` | 可选，独立家具/三维模型清单（最多 512 件）。每项含 `id`、`name`、`room`、`position`（房间局部米制坐标），可选 `asset`（`.glb`/`.gltf` 单文件名，最大 64 MiB）、`rotation`、`scale`、`size`、`source`（`blenderkit`/`polyhaven`/`local`/`procedural`）、`sourceId` |
 | 项目 | `cameras` | 可选，渲染机位清单（最多 64 个）。每项含 `id`、`name`、`position`、`target`，可选 `room`、`fov`（15–120°） |
 | 项目 | `floorplan` | 可选，平面底图与比例尺校准对象：`file`（支持 PNG/JPG/JPEG/WebP/PDF/DXF）、`pixelsPerMeter`，可选 `origin`、`rotation`、`opacity`、`widthPx`、`heightPx` |
@@ -107,7 +107,7 @@ private/
 ### 贯通楼梯与电梯
 
 - `render.layout.stairWell` 为全局米制矩形，含 x、z、width、depth，可选 `facing`（`east`、`south`、`west`、`north`，默认 `east`）表示各层出入口朝向。楼梯从最低层连到最高层，绕电梯背面转半圈，级高按层高均分且不超过 185 mm。
-- `stairDirection` 为 `north-up` 时从北侧上楼、南侧下楼，`south-up` 相反。出入口朝南或朝北时，两者对应东西两侧。款式字段为 `stairStyle`、`stairTread`（`wood`、`marble`、`dark`）、`elevatorStyle`、`railStyle` 和 `ledTreads`。
+- `stairDirection` 为 `north-up` 时从北侧上楼、南侧下楼，`south-up` 相反。出入口朝南或朝北时，两者对应东西两侧。款式字段为 `stairStyle`、`stairTread`（`wood`、`marble`、`dark`）、`elevatorStyle`、`railStyle` 和 `ledTreads`。`stairStyle` 为 `curved_glass` 时外沿改为圆弧，踢面同踏步材质，内外两侧均为弧形护栏；`elevatorStyle` 为 `bronze-panel` 时井筒为古铜实板。
 - 中间各层所在房间的 `voids` 会有一个 ID 为 `stairwell` 的洞口，由程序随梯井更新，请勿手动修改。未设置 `stairWell` 的项目沿用大厅内的单层示意楼梯。
 - 显示几何供方案比选。踏步有效宽度、净高、结构开洞与电梯井道需由专业人员复核。
 

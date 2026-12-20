@@ -245,6 +245,7 @@ test('户型、门窗与独立墙编辑', async t => {
   assert.equal((await call('rc_edit_opening', { action: 'update', room, opening: opening.id, glass: 'frosted', dryRun: true })).opening.glass, 'frosted')
   await fails('rc_edit_opening', { action: 'update', room: 'lounge', opening: 'entry', glass: 'frosted' }, /仅用于窗/)
   assert.equal((await call('rc_edit_opening', { action: 'update', room: 'lounge', opening: 'entry', leaf: 'iron', dryRun: true })).opening.leaf, 'iron')
+  assert.equal((await call('rc_edit_opening', { action: 'update', room: 'lounge', opening: 'entry', leaf: 'hidden', dryRun: true })).opening.leaf, 'hidden')
   await fails('rc_edit_opening', { action: 'update', room, opening: opening.id, leaf: 'iron' }, /仅用于门/)
   assert.equal((await call('rc_edit_opening', { action: 'update', room: 'lounge', opening: 'entry', top: 'arch', dryRun: true })).opening.top, 'arch')
   await fails('rc_edit_opening', { action: 'update', room: 'lounge', opening: 'entry', top: 'arch', width: 1.5, height: 1 }, /半圆拱/)

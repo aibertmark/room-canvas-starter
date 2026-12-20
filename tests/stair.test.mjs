@@ -153,3 +153,15 @@ test('MCP 设置梯井时只在中间各层楼板开洞，可重复执行并保�
   assert.equal(auto.saved, true)
   assert.ok(auto.stair.well.x >= 0)
 })
+
+test('弧形玻璃木梯：外沿收成圆弧，踢面同踏步，实板电梯带可替换的门', async () => {
+  const { stairCore, stairParts } = await import('../src/stair.js')
+  const room = (id, level, elevation) => ({ id, name: id, kind: 'lounge', level, elevation, x: 0, z: 0, width: 6, depth: 8, height: 3, openings: [], finishes: {} })
+  const project = { rooms: [room('a', 1, 0), room('b', 2, 3.2)], render: { layout: { stairStyle: 'curved_glass', elevatorStyle: 'bronze-panel', stairWell: { x: .1, z: 2, width: 1.84, depth: 3.2 } } } }
+  const core = stairCore(project), [ground] = stairParts(core)
+  const kinds = new Set(ground.parts.map(p => p.material))
+  for (const k of ['wood', 'bronze', 'amber', 'liftdoor', 'glass', 'led']) assert.ok(kinds.has(k), k)
+  assert.ok(!kinds.has('plaster') || ground.parts.find(p => p.material === 'plaster').positions.every((v, i, all) => i % 3 || Math.hypot(v - core.center[0], all[i + 2] - core.center[1]) <= core.rElev))
+  const wood = ground.parts.find(p => p.material === 'wood').positions
+  for (let i = 0; i < wood.length; i += 3) assert.ok(Math.hypot(wood[i] - core.center[0], wood[i + 2] - core.center[1]) < core.round + .01)
+})
