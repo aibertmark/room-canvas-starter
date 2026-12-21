@@ -75,6 +75,7 @@ private/
 | 房间 | `openings` | 可选，墙体开口数组（最多 64 个）。每项含 `id`、`kind`（`door`/`window`/`archway`）、`wall`（墙段下标）、`offset`、`width`、`height`，可选 `sill`、`swing`（`in`/`out`/`left`/`right`/`out-right`（沿墙段终点侧铰链，向外开启）/`none`），窗另可选 `glass`（`clear`/`frosted`），门窗另可选 `top`（`flat` 平顶、`arch` 半圆拱，半径为洞宽一半，洞高须不小于半个洞宽加 0.3 m），门另可选 `leaf`（`wood` 木门、`iron` 铁艺对开、`glass` 玻璃推拉、`hidden` 隐形门，无框无拉手，饰面同所在墙面并与记录该门的一侧齐平；省略时无平开门扇或宽 1.55 m 以上为玻璃推拉，其余为木门） |
 | 项目 | `items` | 可选，独立家具/三维模型清单（最多 512 件）。每项含 `id`、`name`、`room`、`position`（房间局部米制坐标），可选 `asset`（`.glb`/`.gltf` 单文件名，最大 64 MiB）、`rotation`、`scale`、`size`、`source`（`blenderkit`/`polyhaven`/`local`/`procedural`）、`sourceId` |
 | 项目 | `cameras` | 可选，渲染机位清单（最多 64 个）。每项含 `id`、`name`、`position`、`target`，可选 `room`、`fov`（15–120°） |
+| 项目 | `measurements` | 可选，平面标注（最多 500 条）。每项含 `id`、`a`、`b`（全局 `[x, z]`，米），可选 `level`、`label`（最多 40 字）。仅用于平面显示，不影响光照烘焙 |
 | 项目 | `floorplan` | 可选，平面底图与比例尺校准对象：`file`（支持 PNG/JPG/JPEG/WebP/PDF/DXF）、`pixelsPerMeter`，可选 `origin`、`rotation`、`opacity`、`widthPx`、`heightPx` |
 | 项目 | `render` | 可选，渲染偏好对象：可选 `backend`（`local-metal`/`modal`/`runpod`/`colab-cli`/`colab-drive`）、`engine`（`cycles`/`eevee`）、`samples`、`resolution`、`denoise`、`colabDriveDir`。`facadeMap` 由全屋 Drive 烘焙生成，含 `light`（PNG 光照图）、`model`（GLB 定位模型）、`size`（1024/2048/4096）、`range` 与 `signature`，签名与当前外壳不符时不加载 |
 

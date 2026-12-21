@@ -2,6 +2,7 @@ import {hingeAtEnd, opensOut} from './geometry.js'
 import { stairCore, stairPlan } from './stair.js'
 import { isFlat } from './models.js'
 import { furnishings, fits } from './design.js'
+import { flushShift, halfExtent, itemOutline, moveToGap, neighborGaps, sideLabels, snapPoint, wallGaps, wallTargets } from './plan-tools.js'
 import { formatLevel,partitionLength,slabHoles,wallPieces,contourBounds,roomArea, roomBounds, roomCentroid, roomContour, roomElevation, roomLevel, roomWalls } from './geometry.js'
 
 const svgNS = 'http://www.w3.org/2000/svg'
@@ -322,7 +323,7 @@ function drawMep2d(layer, guides, routes, rooms, x0, y0, left, top, scale, toWor
     `水电平面(${drawn}路)：蓝给水·橙强电·黄照明·绿弱电·按住圆点可微调末端位置`)
 }
 
-function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld, furnitureView) {
+function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld, furnitureView, segments = []) {
   layer.replaceChildren()
   if (!items?.length || !rooms.length) return
   const roomMap = new Map(rooms.map(r => [r.id, { room: r, bounds: roomBounds(r) }]))
@@ -332,7 +333,48 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
   if (!visible.length) return
 
   const round2 = v => Number(v.toFixed(2))
-  const snap05 = v => Math.round(v * 20) / 20
+  const round3 = v => Number(v.toFixed(3))
+  const snap01 = v => Math.round(v * 100) / 100
+  const toScreen = (wx, wz) => [x0 + (wx - left) * scale, y0 + (wz - top) * scale]
+  const clearance = furnitureView?.clearance ?? .8
+  const guideLayer = add(layer, 'g', { class: 'plan-item-guides', 'pointer-events': 'none' })
+  // 离墙距离与最近家具净距。editable 时标签可点击输入精确距离。
+  function drawGuides(room, item, others, editable = false) {
+    guideLayer.replaceChildren()
+    guideLayer.setAttribute('pointer-events', editable ? 'auto' : 'none')
+    for (const g of wallGaps(room, item, segments, 4)) {
+      const [ax, ay] = toScreen(...g.from), [bx, by] = toScreen(...g.to)
+      const flush = g.dist < .005, color = flush ? '#2a7b6f' : '#c15f35'
+      if (!flush) add(guideLayer, 'line', { x1: ax, y1: ay, x2: bx, y2: by, stroke: color, 'stroke-width': 1.3, 'stroke-dasharray': '4 3', 'pointer-events': 'none' })
+      const label = flush ? '贴墙' : Math.round(g.dist * 1000) + ''
+      const mx = flush ? ax + g.normal[0] * 14 : (ax + bx) / 2, my = flush ? ay + g.normal[1] * 14 : (ay + by) / 2
+      const w = label.length * 7 + 12
+      const tag = add(guideLayer, 'g', editable ? { cursor: 'pointer', role: 'button', 'aria-label': sideLabels[g.side] + '离墙 ' + label + ' 毫米，点击输入新距离' } : { 'pointer-events': 'none' })
+      if (editable) add(tag, 'title', {}, sideLabels[g.side] + '离墙 ' + Math.round(g.dist * 1000) + ' mm，点击输入新距离')
+      add(tag, 'rect', { x: mx - w / 2, y: my - 9, width: w, height: 18, rx: 9, fill: '#fffaf3', stroke: color })
+      add(tag, 'text', { x: mx, y: my, fill: color, 'font-size': 10.5, 'font-weight': 700 }, label)
+      if (editable) tag.addEventListener('click', e => {
+        e.stopPropagation()
+        const v = prompt(`「${item.name}」${sideLabels[g.side]}离墙距离（毫米）`, String(Math.round(g.dist * 1000)))
+        if (v == null) return
+        const mm = Number(v)
+        if (!Number.isFinite(mm) || mm < 0) return furnitureView.onNotify?.('请输入不小于 0 的毫米数。')
+        const next = moveToGap(room, item, segments, g.side, mm / 1000)
+        if (!next || !fits(room, { ...item, position: [next[0], item.position[1], next[1]] })) return furnitureView.onNotify?.('移到该距离会超出房间或压到楼梯洞口，已保持原位。')
+        furnitureView.onMoveItem?.(item.id, next[0], next[1])
+      })
+    }
+    const near = neighborGaps(room, item, others, 1.2)[0]
+    if (near) {
+      const [ax, ay] = toScreen(...near.from), [bx, by] = toScreen(...near.to)
+      const tight = near.gap < clearance, color = tight ? '#b23a3a' : '#2a6f8f'
+      add(guideLayer, 'line', { x1: ax, y1: ay, x2: bx, y2: by, stroke: color, 'stroke-width': 1.3, 'pointer-events': 'none' })
+      const label = near.gap < .005 ? '紧贴 ' + near.name : `净距 ${Math.round(near.gap * 1000)}` + (tight ? `（<${Math.round(clearance * 1000)}）` : '')
+      const mx = (ax + bx) / 2, my = (ay + by) / 2 - 12, w = label.length * 9 + 12
+      add(guideLayer, 'rect', { x: mx - w / 2, y: my - 9, width: w, height: 18, rx: 9, fill: '#fff', stroke: color, 'pointer-events': 'none' })
+      add(guideLayer, 'text', { x: mx, y: my, fill: color, 'font-size': 10.5, 'font-weight': 700, 'pointer-events': 'none' }, label)
+    }
+  }
 
   for (const item of visible) {
     const info = roomMap.get(item.room)
@@ -348,6 +390,8 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
     const cx = x0 + (b.x + lx - left) * scale
     const cy = y0 + (b.z + lz - top) * scale
     const active = furnitureView?.activeRoomId === item.room
+    const chosen = furnitureView?.selectedItemId === item.id
+    const others = visible.filter(o => o.room === item.room && o.id !== item.id && !isFlat(o))
 
     const g = add(layer, 'g', {
       class: 'plan-item',
@@ -362,10 +406,10 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
       width: wPx.toFixed(1),
       height: dPx.toFixed(1),
       rx: Math.min(5, wPx * 0.14, dPx * 0.14).toFixed(1),
-      fill: active ? '#fff4e3' : '#f5efe6',
+      fill: chosen ? '#ffe7cf' : active ? '#fff4e3' : '#f5efe6',
       'fill-opacity': interactive ? 0.92 : 0.24,
-      stroke: active ? highlight : '#8c6946',
-      'stroke-width': active ? 1.8 : 1.2
+      stroke: active || chosen ? highlight : '#8c6946',
+      'stroke-width': chosen ? 2.6 : active ? 1.8 : 1.2
     })
     // 正面朝向指示边（+Z / 屏幕旋转后本地 +Y 为家具正面）
     add(g, 'line', {
@@ -398,6 +442,7 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
       let offX = 0, offZ = 0
       let curLx = lx, curLz = lz
       let coordPill = null
+      const [halfX, halfZ] = halfExtent(item)
 
       g.addEventListener('pointerdown', e => {
         if (e.button !== 0) return
@@ -415,16 +460,24 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
           x: cx, y: cy - dPx / 2 - 12,
           fill: highlight, 'font-size': 11, 'font-weight': 700, 'pointer-events': 'none'
         }, `X ${lx.toFixed(2)}m · Z ${lz.toFixed(2)}m`)
+        drawGuides(info.room, item, others)
       })
-      const halfX = Math.min(b.width * 0.48, (Math.abs(Math.cos(ry)) * sw * sx + Math.abs(Math.sin(ry)) * sd * sz) * 0.5 + 0.04)
-      const halfZ = Math.min(b.depth * 0.48, (Math.abs(Math.sin(ry)) * sw * sx + Math.abs(Math.cos(ry)) * sd * sz) * 0.5 + 0.04)
       g.addEventListener('pointermove', e => {
         if (!dragging) return
         e.stopPropagation()
         const [wx, wz] = toWorld(e.clientX, e.clientY)
-        const nextLx = round2(Math.max(halfX, Math.min(b.width - halfX, snap05(wx + offX - b.x))))
-        const nextLz = round2(Math.max(halfZ, Math.min(b.depth - halfZ, snap05(wz + offZ - b.z))))
-        if (!fits(info.room, { ...item, position: [nextLx, item.position[1], nextLz] })) return
+        let nextLx = round3(Math.max(halfX, Math.min(b.width - halfX, snap01(wx + offX - b.x))))
+        let nextLz = round3(Math.max(halfZ, Math.min(b.depth - halfZ, snap01(wz + offZ - b.z))))
+        let trial = { ...item, position: [nextLx, item.position[1], nextLz] }
+        // 靠近墙面 6 厘米内自动贴墙，按住 Alt 关闭吸附。
+        if (!e.altKey) {
+          const [fx, fz] = flushShift(info.room, trial, segments)
+          if (fx || fz) {
+            const flushed = { ...item, position: [round3(nextLx + fx), item.position[1], round3(nextLz + fz)] }
+            if (fits(info.room, flushed)) { trial = flushed; nextLx = flushed.position[0]; nextLz = flushed.position[2] }
+          }
+        }
+        if (!fits(info.room, trial)) return
         if (nextLx !== curLx || nextLz !== curLz) {
           moved = true
           curLx = nextLx
@@ -436,6 +489,7 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
             attrs(coordPill, { x: nx, y: ny - dPx / 2 - 12 })
             coordPill.textContent = `X ${curLx.toFixed(2)}m · Z ${curLz.toFixed(2)}m`
           }
+          drawGuides(info.room, trial, others)
         }
       })
       const finish = e => {
@@ -443,10 +497,11 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
         e.stopPropagation()
         dragging = false
         g.setAttribute('cursor', 'grab')
-        rect.setAttribute('stroke', active ? highlight : '#8c6946')
-        rect.setAttribute('stroke-width', active ? '1.8' : '1.2')
+        rect.setAttribute('stroke', active || chosen ? highlight : '#8c6946')
+        rect.setAttribute('stroke-width', chosen ? '2.6' : active ? '1.8' : '1.2')
         coordPill?.remove()
         coordPill = null
+        guideLayer.replaceChildren()
         if (e.type === 'pointerup' && moved) {
           lx = curLx
           lz = curLz
@@ -457,15 +512,72 @@ function drawFurniture2d(layer, items, rooms, x0, y0, left, top, scale, toWorld,
       }
       g.addEventListener('pointerup', finish)
       g.addEventListener('pointercancel', finish)
+
+      if (chosen) {
+        // 旋转手柄：拖动按 15° 吸附，按住 Shift 自由旋转。
+        const hy = -dPx / 2 - 20
+        add(g, 'line', { x1: 0, y1: -dPx / 2, x2: 0, y2: hy, stroke: highlight, 'stroke-width': 1.4, 'pointer-events': 'none' })
+        const knob = add(g, 'circle', { cx: 0, cy: hy, r: 7, fill: '#fff', stroke: highlight, 'stroke-width': 2, cursor: 'grab', role: 'button', 'aria-label': '拖动旋转' })
+        add(knob, 'title', {}, '拖动旋转（15° 吸附，Shift 自由角度）')
+        let turning = false, nextRy = ry
+        knob.addEventListener('pointerdown', e => {
+          if (e.button !== 0) return
+          e.stopPropagation()
+          turning = true
+          knob.setPointerCapture(e.pointerId)
+        })
+        knob.addEventListener('pointermove', e => {
+          if (!turning) return
+          e.stopPropagation()
+          const r = layer.ownerSVGElement.getBoundingClientRect()
+          const dx = e.clientX - r.left - cx, dy = e.clientY - r.top - cy
+          let d = Math.atan2(dx, -dy) * 180 / Math.PI
+          if (!e.shiftKey) d = Math.round(d / 15) * 15
+          nextRy = Number((-d * Math.PI / 180).toFixed(4))
+          g.setAttribute('transform', `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${d.toFixed(1)})`)
+          if (coordPill) coordPill.remove()
+          coordPill = add(layer, 'text', { x: cx, y: cy - Math.max(wPx, dPx) / 2 - 30, fill: highlight, 'font-size': 11, 'font-weight': 700, 'pointer-events': 'none' }, `${Math.round(((d % 360) + 360) % 360)}°`)
+        })
+        const stopTurn = e => {
+          if (!turning) return
+          e.stopPropagation()
+          turning = false
+          coordPill?.remove()
+          coordPill = null
+          if (e.type !== 'pointerup' || Math.abs(nextRy - ry) < 1e-4) {
+            g.setAttribute('transform', `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${deg.toFixed(1)})`)
+            return
+          }
+          furnitureView.onRotateItem?.(item.id, nextRy)
+        }
+        knob.addEventListener('pointerup', stopTurn)
+        knob.addEventListener('pointercancel', stopTurn)
+      }
     }
+  }
+
+  const picked = interactive && visible.find(it => it.id === furnitureView?.selectedItemId)
+  if (picked) {
+    const room = roomMap.get(picked.room).room
+    drawGuides(room, picked, visible.filter(o => o.room === picked.room && o.id !== picked.id && !isFlat(o)), true)
+    layer.append(guideLayer)
   }
 
   if (interactive) {
     const badge = add(layer, 'g', { transform: 'translate(10 8)', 'pointer-events': 'none' })
-    add(badge, 'rect', { x: 0, y: 0, width: 344, height: 24, rx: 12, fill: '#fff8efeb', stroke: '#d8b48a', 'stroke-width': 1 })
-    add(badge, 'text', { x: 172, y: 12, fill: '#7c4a1d', 'font-size': 10.5, 'font-weight': 600 },
-      `2D 家具平面拖放(${visible.length}件)：按住家具直接拖移位置 · 橙边为正面朝向`)
+    add(badge, 'rect', { x: 0, y: 0, width: 470, height: 24, rx: 12, fill: '#fff8efeb', stroke: '#d8b48a', 'stroke-width': 1 })
+    add(badge, 'text', { x: 235, y: 12, fill: '#7c4a1d', 'font-size': 10.5, 'font-weight': 600 },
+      `2D 家具平面拖放(${visible.length}件)：拖动移位，靠墙自动贴齐(Alt 关闭) · 点选后可旋转、输入离墙距离 · 橙边为正面`)
   }
+}
+
+/** 全局快捷键：toggle 开关测距，cancel 清除当前测量或退出测距。返回是否已处理。 */
+export function planCommand(host, cmd) {
+  const pz = panZoomStore.get(host)
+  if (!pz || host.hidden) return false
+  if (cmd === 'toggle') { pz.toggleMeasure?.(); return Boolean(pz.toggleMeasure) }
+  if (cmd === 'cancel') return Boolean(pz.cancelMeasure?.())
+  return false
 }
 
 /** 世界坐标按同一比例映射到平面，x 向右、z 向下。selected 为当前房间 ID，edit 为可选编辑状态，level 为可选楼层过滤。 */
@@ -518,6 +630,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const mepLayer = add(svg, 'g', { 'aria-hidden': 'true', 'pointer-events': 'none' })
   const cameraLayer = add(svg, 'g', { class: 'plan-cameras', 'pointer-events': 'none' })
   const overlayLayer = add(svg, 'g')
+  const pinnedLayer = add(svg, 'g', { class: 'plan-pinned' })
   const measureLayer = add(svg, 'g', { class: 'plan-measure', 'pointer-events': 'none' })
   const hoverLayer = add(svg, 'g', { 'pointer-events': 'none' })
 
@@ -1152,26 +1265,81 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   panZoomStore.set(host, pz)
   let lastSize = { w: 0, h: 0 }
 
+  // 测距：吸附墙角、墙线、门窗边和家具边；Shift 锁定水平或垂直；可钉住为项目标注。
+  const measureApi = furnitureView?.measure || null
+  const outlines = items.flatMap(it => { const r = rooms.find(x => x.id === it.room); return r && !isFlat(it) ? itemOutline(r, it) : [] })
+  const wallSet = wallTargets(project, level)
+  const snapTargets = { segments: [...wallSet.segments, ...outlines], corners: [...wallSet.corners, ...outlines.map(s => ({ point: s.a, kind: 'item' }))] }
+  const snapKinds = { corner: '墙角', door: '门边', window: '窗边', archway: '洞口边', opening: '洞口边', wall: '墙面', item: '家具边', axis: '水平/垂直', free: '' }
+  let measureHover = null
+  const measureSnap = (e, from) => snapPoint(...toWorld(e.clientX, e.clientY), {
+    ...snapTargets, radius: 14 / view.scale, from, lock: Boolean(from && e.shiftKey)
+  })
+  function pill(layer, x, y, label, color = highlight, fill = '#fff4eb') {
+    const bw = label.length * 7.2 + 16
+    add(layer, 'rect', { x: x - bw / 2, y: y - 11, width: bw, height: 22, rx: 11, fill, stroke: color, 'stroke-width': 1.2 })
+    add(layer, 'text', { x, y, fill: color, 'font-size': 11.5, 'font-weight': 700 }, label)
+  }
+  const distLabel = (a, b) => {
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1])
+    return `${Math.round(d * 1000)} mm`
+  }
+  function drawDim(layer, a, b, label, color, offset = 0) {
+    const [ax, ay] = toScreen(...a), [bx, by] = toScreen(...b)
+    const len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len * offset, ny = (bx - ax) / len * offset
+    add(layer, 'line', { x1: ax + nx, y1: ay + ny, x2: bx + nx, y2: by + ny, stroke: color, 'stroke-width': 1.6 })
+    for (const [x, y] of [[ax, ay], [bx, by]]) {
+      const tx = (bx - ax) / len * 5, ty = (by - ay) / len * 5
+      add(layer, 'line', { x1: x + nx - ty, y1: y + ny + tx, x2: x + nx + ty, y2: y + ny - tx, stroke: color, 'stroke-width': 1.6 })
+    }
+    pill(layer, (ax + bx) / 2 + nx, (ay + by) / 2 + ny - 12, label, color)
+  }
+  function renderPinned() {
+    pinnedLayer.replaceChildren()
+    if (!measureApi || furnitureView?.layers?.dims === false) return
+    for (const m of measureApi.list || []) {
+      if (level != null && m.level != null && m.level !== level) continue
+      const g = add(pinnedLayer, 'g', { 'pointer-events': 'none' })
+      drawDim(g, m.a, m.b, (m.label ? m.label + ' ' : '') + distLabel(m.a, m.b), '#7a4b9c')
+      if (pz.measuring) {
+        const [ax, ay] = toScreen(...m.a), [bx, by] = toScreen(...m.b)
+        const del = add(pinnedLayer, 'g', { cursor: 'pointer', 'pointer-events': 'auto', role: 'button', 'aria-label': '删除标注 ' + distLabel(m.a, m.b) })
+        add(del, 'title', {}, '删除这条标注')
+        add(del, 'circle', { cx: (ax + bx) / 2, cy: (ay + by) / 2 + 10, r: 8, fill: '#fff', stroke: '#7a4b9c' })
+        add(del, 'text', { x: (ax + bx) / 2, y: (ay + by) / 2 + 10, fill: '#7a4b9c', 'font-size': 12, 'font-weight': 700 }, '×')
+        del.addEventListener('click', e => { e.stopPropagation(); measureApi.onRemove?.(m.id) })
+      }
+    }
+  }
   function renderMeasure() {
     measureLayer.replaceChildren()
-    const pts = pz.measurePts || []
-    if (!pts.length) return
-    const sc = pts.map(([wx, wz]) => toScreen(wx, wz))
-    if (sc.length === 2) {
-      add(measureLayer, 'line', {
-        x1: sc[0][0], y1: sc[0][1], x2: sc[1][0], y2: sc[1][1],
-        stroke: highlight, 'stroke-width': 2.4, 'stroke-dasharray': '6 4'
-      })
-      const dist = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
-      const mx = (sc[0][0] + sc[1][0]) / 2, my = (sc[0][1] + sc[1][1]) / 2 - 14
-      const lbl = `${dist.toFixed(2)} m（${Math.round(dist * 1000)} mm）`
-      const bw = lbl.length * 7.5 + 16
-      add(measureLayer, 'rect', { x: mx - bw / 2, y: my - 11, width: bw, height: 22, rx: 11, fill: '#fff4eb', stroke: highlight, 'stroke-width': 1.2 })
-      add(measureLayer, 'text', { x: mx, y: my, fill: highlight, 'font-size': 11.5, 'font-weight': 700 }, lbl)
+    renderPinned()
+    const pts = [...(pz.measurePts || [])]
+    if (pz.measuring && measureHover && pts.length < 2) pts.push(measureHover.point)
+    if (pts.length === 2) {
+      const [a, b] = pts, dx = Math.abs(b[0] - a[0]), dz = Math.abs(b[1] - a[1])
+      drawDim(measureLayer, a, b, distLabel(a, b), highlight)
+      if (dx > .05 && dz > .05) {
+        const [ax, ay] = toScreen(...a), [bx, by] = toScreen(...b)
+        add(measureLayer, 'path', { d: `M${ax} ${ay} H${bx} V${by}`, fill: 'none', stroke: highlight, 'stroke-dasharray': '3 3', opacity: .55 })
+        add(measureLayer, 'text', { x: (ax + bx) / 2, y: ay + 12, fill: highlight, 'font-size': 10.5 }, `横 ${Math.round(dx * 1000)}`)
+        add(measureLayer, 'text', { x: bx + 6, y: (ay + by) / 2, fill: highlight, 'font-size': 10.5, 'text-anchor': 'start' }, `纵 ${Math.round(dz * 1000)}`)
+      }
     }
-    for (const [sx, sy] of sc) {
+    pts.forEach(([wx, wz], i) => {
+      const [sx, sy] = toScreen(wx, wz)
       add(measureLayer, 'circle', { cx: sx, cy: sy, r: 5, fill: highlight, stroke: 'white', 'stroke-width': 2 })
+      const kind = i === pts.length - 1 && pz.measuring && measureHover && (pz.measurePts || []).length < 2 ? measureHover.kind : null
+      if (kind && snapKinds[kind]) add(measureLayer, 'text', { x: sx + 9, y: sy - 10, fill: '#7c4a1d', 'font-size': 10.5, 'text-anchor': 'start' }, snapKinds[kind])
+    })
+    if (pz.measuring) {
+      const tip = (pz.measurePts || []).length === 2 ? '已测出距离 · 点「钉住」保存为标注，或继续点下一段' : '测距：点两点 · 自动吸附墙角/墙面/家具边 · 按住 Shift 锁定水平或垂直 · Esc 退出'
+      const g = add(measureLayer, 'g', { transform: 'translate(10 8)' })
+      add(g, 'rect', { x: 0, y: 0, width: tip.length * 10.6 + 20, height: 24, rx: 12, fill: '#fff8efeb', stroke: '#d8b48a' })
+      add(g, 'text', { x: (tip.length * 10.6 + 20) / 2, y: 12, fill: '#7c4a1d', 'font-size': 10.5, 'font-weight': 600 }, tip)
     }
+    zPin.disabled = !(measureApi && (pz.measurePts || []).length === 2)
+    zPin.hidden = !pz.measuring || !measureApi
   }
 
   function renderCameras2d() {
@@ -1198,15 +1366,30 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
     }
   }
 
-  svg.addEventListener('click', e => {
-    if (!pz.measuring) return
+  // 测距时点击只用于取点，不拖动家具、不切换房间。
+  svg.addEventListener('pointerdown', e => {
+    if (!pz.measuring || e.button !== 0 || e.target === svg) return
+    if (pinnedLayer.contains(e.target)) return
     e.stopPropagation()
-    const [wx, wz] = toWorld(e.clientX, e.clientY)
-    const pt = [Number((Math.round(wx * 20) / 20).toFixed(2)), Number((Math.round(wz * 20) / 20).toFixed(2))]
-    if (!pz.measurePts || pz.measurePts.length >= 2) pz.measurePts = [pt]
-    else pz.measurePts.push(pt)
+  }, true)
+  svg.addEventListener('click', e => {
+    if (!pz.measuring || pinnedLayer.contains(e.target)) return
+    e.stopPropagation()
+    const pts = pz.measurePts || []
+    const from = pts.length === 1 ? pts[0] : null
+    const { point } = measureSnap(e, from)
+    if (pts.length >= 2) pz.measurePts = [point]
+    else pz.measurePts = [...pts, point]
+    measureHover = null
     renderMeasure()
   }, true)
+  svg.addEventListener('pointermove', e => {
+    if (!pz.measuring || panning) return
+    const pts = pz.measurePts || []
+    measureHover = measureSnap(e, pts.length === 1 ? pts[0] : null)
+    renderMeasure()
+  })
+  svg.addEventListener('pointerleave', () => { if (measureHover) { measureHover = null; renderMeasure() } })
 
   // 滚轮缩放（围绕鼠标指针无级缩放 0.6× ~ 6×）与背景拖拽平移
   svg.addEventListener('wheel', e => {
@@ -1258,20 +1441,80 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
   const zIn = host.ownerDocument.createElement('button')
   zIn.type = 'button'; zIn.textContent = '+'; zIn.title = '放大平面图'
   const zMeasure = host.ownerDocument.createElement('button')
-  zMeasure.type = 'button'; zMeasure.textContent = '测距'; zMeasure.title = '点击两点测量净距 (m / mm)'
+  zMeasure.type = 'button'; zMeasure.textContent = '测距'; zMeasure.title = '两点测距（M）：吸附墙角、墙面和家具边，Shift 锁定水平/垂直'
   zMeasure.setAttribute('aria-pressed', String(Boolean(pz.measuring)))
+  const zPin = host.ownerDocument.createElement('button')
+  zPin.type = 'button'; zPin.textContent = '钉住'; zPin.title = '把当前测量保存为平面标注（随项目保存）'
   zOut.onclick = () => { pz.k = Math.max(0.6, pz.k / 1.25); if (lastSize.w) layout(lastSize.w, lastSize.h) }
   zIn.onclick = () => { pz.k = Math.min(6, pz.k * 1.25); if (lastSize.w) layout(lastSize.w, lastSize.h) }
   zReset.onclick = () => { pz.k = 1; pz.tx = 0; pz.ty = 0; if (lastSize.w) layout(lastSize.w, lastSize.h) }
-  zMeasure.onclick = () => {
-    pz.measuring = !pz.measuring
-    if (!pz.measuring) pz.measurePts = []
+  const setMeasuring = on => {
+    pz.measuring = on
+    pz.measurePts = []
+    measureHover = null
     zMeasure.setAttribute('aria-pressed', String(pz.measuring))
     svg.style.cursor = pz.measuring ? 'crosshair' : (edit && edit.mode !== 'select' ? 'crosshair' : '')
     renderMeasure()
   }
-  zoomBar.append(zOut, zReset, zIn, zMeasure)
+  zMeasure.onclick = () => setMeasuring(!pz.measuring)
+  zPin.onclick = () => {
+    const [a, b] = pz.measurePts || []
+    if (!a || !b || !measureApi) return
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < .01) return
+    pz.measurePts = []
+    measureApi.onPin?.(a, b, level)
+  }
+  // 供全局快捷键调用：M 开关测距，Esc 先清除当前测量。
+  pz.toggleMeasure = () => setMeasuring(!pz.measuring)
+  pz.cancelMeasure = () => {
+    if (!pz.measuring) return false
+    if ((pz.measurePts || []).length) { pz.measurePts = []; measureHover = null; renderMeasure() }
+    else setMeasuring(false)
+    return true
+  }
+  zoomBar.append(zOut, zReset, zIn, zMeasure, zPin)
   host.append(zoomBar)
+
+  // 选中家具时的浮动操作条：旋转 90°、复制、改尺寸、删除。
+  const pickedItem = furnitureView?.interactive && items.find(it => it.id === furnitureView.selectedItemId)
+  if (pickedItem) {
+    const doc = host.ownerDocument
+    const bar = doc.createElement('div')
+    bar.className = 'plan-item-bar'
+    bar.setAttribute('role', 'toolbar')
+    bar.setAttribute('aria-label', pickedItem.name + ' 操作')
+    const [sw, , sd] = pickedItem.size || [.9, .8, .9], [sx, , sz] = pickedItem.scale || [1, 1, 1]
+    const name = doc.createElement('strong')
+    name.textContent = pickedItem.name
+    const size = doc.createElement('span')
+    size.textContent = `${Math.round(sw * sx * 1000)}×${Math.round(sd * sz * 1000)}`
+    bar.append(name, size)
+    for (const [label, action, title] of [['旋转 90°', 'rotate', '顺时针旋转 90°（R，Shift+R 逆时针）'], ['复制', 'duplicate', '复制一件放在旁边（Ctrl/⌘+D）'], ['尺寸', 'resize', '输入宽和深（毫米）'], ['删除', 'delete', '删除这件家具（Delete）'], ['完成', 'done', '取消选中（Esc）']]) {
+      const btn = doc.createElement('button')
+      btn.type = 'button'
+      btn.textContent = label
+      btn.title = title
+      if (action === 'delete') btn.className = 'danger'
+      btn.onclick = () => furnitureView.onItemAction?.(action, pickedItem.id)
+      bar.append(btn)
+    }
+    host.append(bar)
+  }
+  // 从右侧家具按钮拖到平面图上即在落点所在房间添加。
+  if (furnitureView?.onDropPreset) {
+    const kind = 'application/x-rc-preset'
+    svg.addEventListener('dragover', e => {
+      if (!e.dataTransfer?.types?.includes(kind)) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+    })
+    svg.addEventListener('drop', e => {
+      const key = e.dataTransfer?.getData(kind)
+      if (!key) return
+      e.preventDefault()
+      furnitureView.onDropPreset(key, ...toWorld(e.clientX, e.clientY), level)
+    })
+  }
 
   function layout(w, h) {
     if (!w || !h) return
@@ -1326,7 +1569,7 @@ export function drawPlan(host, project, onRoom, selected = null, edit = null, le
       }
     }
     renderCustomWalls()
-    drawFurniture2d(furnitureLayer, items, rooms, x, y, left, top, scale, toWorld, furnitureView)
+    drawFurniture2d(furnitureLayer, items, rooms, x, y, left, top, scale, toWorld, furnitureView, wallSet.segments)
     for(const lv of core ? new Set(rooms.map(roomLevel)) : []) {
       const plan=stairPlan(core,lv)
       if(!plan) continue

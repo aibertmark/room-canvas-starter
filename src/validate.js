@@ -277,7 +277,7 @@ export function validateProject(value,{repair=false}={}) {
   if (version !== 1 && version !== 2) fail('version', '当前仅支持数字版本 1 或 2')
   const v2 = version === 2
   fields(value, '项目', ['version', 'title', 'rooms', 'materials', 'routes'],
-    v2 ? ['facade','experience','lighting','kelvin','links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls'] : [])
+    v2 ? ['facade','experience','lighting','kelvin','links','building','review', 'comparison', 'wallThicknessMm', 'items', 'cameras', 'floorplan', 'render', 'walls', 'measurements'] : [])
   experience(value.experience,'experience',['night','show','autoTour','rotate'])
   if (value.lighting!==undefined) choice(value.lighting,'lighting',['day','night','warm2700','cool4000'])
   if (value.kelvin!==undefined) integer(value.kelvin,'kelvin',2000,6500)
@@ -606,6 +606,26 @@ export function validateProject(value,{repair=false}={}) {
         fail(at + '.target', '相机目标点不能与相机位置重合')
       }
       if (Object.hasOwn(cam, 'fov')) range(cam.fov, at + '.fov', 15, 120, '，单位为度')
+    })
+  }
+
+  if (v2 && Object.hasOwn(value, 'measurements')) {
+    const ids = new Set()
+    list(value.measurements, 'measurements', 0, 500)
+    value.measurements.forEach((m, i) => {
+      const at = 'measurements[' + i + ']'
+      fields(m, at, ['id', 'a', 'b'], ['level', 'label'])
+      identifier(m.id, at + '.id')
+      if (ids.has(m.id)) fail(at + '.id', '标注 ID 重复')
+      ids.add(m.id)
+      vec(m.a, at + '.a', 2, -1000, 1000, '，单位为米')
+      vec(m.b, at + '.b', 2, -1000, 1000, '，单位为米')
+      if (Math.hypot(m.b[0] - m.a[0], m.b[1] - m.a[1]) < .001) fail(at + '.b', '标注两端不能重合')
+      if (Object.hasOwn(m, 'level')) {
+        integer(m.level, at + '.level', -5, 50)
+        if (m.level === 0) fail(at + '.level', '楼层编号请使用负整数（地下）或正整数（地上），不含 0')
+      }
+      if (Object.hasOwn(m, 'label')) text(m.label, at + '.label', 40)
     })
   }
 
