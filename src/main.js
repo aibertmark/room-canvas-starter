@@ -5,7 +5,7 @@ import {batchDialog,geometryDialog,repairDialog,servicesDialog} from './studio-p
 import {auditProject} from './studio.js'
 import { accessDialog, buildingDialog, shopDialog } from './detail-panel.js'
 import { housingDialog, routeDialog, cabinetDialog, csv } from './review-panel.js'
-import { cameraSet, optimizePlacement, resolveWalls, inspectDesign, routeInside, estimate, packDesign, unpackDesign } from './design.js'
+import { cameraSet, fits, optimizePlacement, resolveWalls, inspectDesign, routeInside, estimate, packDesign, unpackDesign } from './design.js'
 import { sheetTitles, collectCadSchedules, generateBoqCsv, generateCadDxf, generateCadSvg } from './cad.js'
 import { calibrateProjectDimensions, inspectProjectDimensions } from './calibrate.js'
 import { createEditor } from './editor.js'
@@ -14,7 +14,8 @@ import { formatLevel, levelEntry, roomArea, roomBounds, roomElevation, roomLevel
 import { ceilingDefaults } from './ceiling.js'
 import { stairCore, stairOptions, suggestStair, withStair, removeStair } from './stair.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
-import { drawPlan } from './plan.js'
+import { drawPlan, planCommand } from './plan.js'
+import { halfExtent, localOf, roomAt } from './plan-tools.js'
 import { createScene } from './scene.js'
 
 const $ = selector => document.querySelector(selector)
@@ -97,6 +98,7 @@ function start({ project: initial, source, readOnly, revision }) {
   let renderPollTimer = 0
   let aiBusy = false
   let furnitureRoomId = project.rooms[0]?.id || ''
+  let planItemId = null
   let mepRoomId = ''
   let mepKind = 'all'
   const aiEnhanceOpts = {
@@ -2033,6 +2035,112 @@ function start({ project: initial, source, readOnly, revision }) {
     return box
   }
 
+  // 新家具：local 为房间局部坐标 [x, z]，缺省时在房间中部错位摆放。
+  function placeItem(preset, targetRoom, local = null, assetFile = '') {
+    project.version = 2
+    if (!project.items) project.items = []
+    const b = roomBounds(targetRoom)
+    const count = project.items.filter(it => it.room === targetRoom.id).length
+    const jitterX = ((count % 3) - 1) * Math.min(0.6, b.width * 0.16)
+    const jitterZ = (Math.floor(count / 3) % 3 - 1) * Math.min(0.6, b.depth * 0.16)
+    const item = {
+      id: 'item_' + (preset.key || 'glb') + '_' + Date.now().toString(36).slice(-5),
+      name: preset.name,
+      room: targetRoom.id,
+      position: [
+        Number(Math.max(0.3, Math.min(b.width - 0.3, b.width * 0.5 + jitterX)).toFixed(2)),
+        0,
+        Number(Math.max(0.3, Math.min(b.depth - 0.3, b.depth * 0.5 + jitterZ)).toFixed(2))
+      ],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      size: preset.size || [1.0, 0.9, 1.0],
+      source: assetFile ? 'local' : 'procedural'
+    }
+    if (assetFile) item.asset = assetFile
+    if(preset.key?.startsWith('device_')) item.interaction={type:preset.key.slice(7)}
+    if(preset.key==='device_ac') item.position[1]=Math.max(0,targetRoom.height-item.size[1]-.12)
+    if (local) {
+      const [hx, hz] = halfExtent(item)
+      item.position[0] = Number(Math.max(hx, Math.min(b.width - hx, local[0])).toFixed(3))
+      item.position[2] = Number(Math.max(hz, Math.min(b.depth - hz, local[1])).toFixed(3))
+      if (!fits(targetRoom, item)) return notify(`「${targetRoom.name}」这个位置放不下「${item.name}」，请换个落点。`)
+    }
+    project.items.push(item)
+    if (local) {
+      planItemId = item.id
+      furnitureRoomId = targetRoom.id
+    } else if (room !== targetRoom.id) room = targetRoom.id
+    notify(local
+      ? `已在「${targetRoom.name}」落点添加「${item.name}」，可继续拖动、旋转或输入离墙距离。`
+      : `已在「${targetRoom.name}」添加「${item.name}」，可拖动滑块调位置/旋转并保存。`)
+    rebuildSceneNow()
+  }
+
+  function rotatePlanItem(id, ry) {
+    const it = (project.items || []).find(x => x.id === id)
+    if (!it) return
+    const before = it.rotation
+    const turn = ((ry % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)
+    it.rotation = [0, Number((turn > Math.PI ? turn - 2 * Math.PI : turn).toFixed(4)), 0]
+    if (!fits(getRoom(it.room), it)) {
+      it.rotation = before
+      notify(`「${it.name}」旋转后会超出房间，已保持原角度。可先拖离墙面再旋转。`)
+      return render()
+    }
+    planItemId = id
+    scene?.updateItemTransform(it)
+    render()
+  }
+
+  function planItemAction(action, id) {
+    const it = (project.items || []).find(x => x.id === id)
+    if (!it || action === 'done') { planItemId = null; return render() }
+    const host = getRoom(it.room)
+    if (action === 'delete') {
+      project.items = project.items.filter(x => x !== it)
+      planItemId = null
+      notify('已删除「' + it.name + '」（Ctrl/⌘+Z 可撤销）。')
+      return rebuildSceneNow()
+    }
+    if (action === 'rotate' || action === 'rotate-ccw') {
+      // 平面上顺时针对应绕 Y 轴负方向。
+      return rotatePlanItem(id, (it.rotation?.[1] || 0) + (action === 'rotate' ? -1 : 1) * Math.PI / 2)
+    }
+    if (action === 'duplicate') {
+      const [hx, hz] = halfExtent(it)
+      const copy = JSON.parse(JSON.stringify(it))
+      copy.id = 'item_copy_' + Date.now().toString(36).slice(-5)
+      const spot = [[2 * hx + .1, 0], [-(2 * hx + .1), 0], [0, 2 * hz + .1], [0, -(2 * hz + .1)]]
+        .map(([dx, dz]) => [Number((it.position[0] + dx).toFixed(3)), Number((it.position[2] + dz).toFixed(3))])
+        .find(([x, z]) => fits(host, { ...copy, position: [x, copy.position[1], z] }))
+      if (!spot) return notify(`「${it.name}」旁边没有空位，无法复制。`)
+      copy.position = [spot[0], copy.position[1], spot[1]]
+      project.items.push(copy)
+      planItemId = copy.id
+      notify('已复制「' + it.name + '」，放在原件旁边。')
+      return rebuildSceneNow()
+    }
+    if (action === 'resize') {
+      const size = it.size || [1, .8, 1], sc = it.scale || [1, 1, 1]
+      const cur = `${Math.round(size[0] * sc[0] * 1000)}×${Math.round(size[2] * sc[2] * 1000)}`
+      const v = prompt(`「${it.name}」宽×深（毫米）`, cur)
+      if (v == null) return
+      const m = v.match(/(\d+(?:\.\d+)?)\s*[x×*,，\s]\s*(\d+(?:\.\d+)?)/i)
+      if (!m) return notify('请按“宽×深”格式输入，例如 1800×900。')
+      const [w, d] = [Number(m[1]) / 1000, Number(m[2]) / 1000]
+      if (w < .1 || d < .1 || w > 10 || d > 10) return notify('宽和深须在 100–10000 毫米之间。')
+      const before = it.scale
+      it.scale = [Number((w / size[0]).toFixed(3)), sc[1], Number((d / size[2]).toFixed(3))]
+      if (!fits(host, it)) {
+        it.scale = before
+        return notify('改成这个尺寸会超出房间，已保持原尺寸。')
+      }
+      notify(`已把「${it.name}」改为 ${Math.round(w * 1000)}×${Math.round(d * 1000)} 毫米。`)
+      return rebuildSceneNow()
+    }
+  }
+
   function furniturePanel() {
     if (!project.items) {
       project.items = []
@@ -2240,33 +2348,7 @@ function start({ project: initial, source, readOnly, revision }) {
     panel.append(el('h3', 'AI 需求规划软装布局'), aiFurnBox)
 
     const b = roomBounds(targetRoom)
-    const addItemToRoom = (preset, assetFile = '') => {
-      project.version = 2
-      const count = project.items.filter(it => it.room === targetRoom.id).length
-      const jitterX = ((count % 3) - 1) * Math.min(0.6, b.width * 0.16)
-      const jitterZ = (Math.floor(count / 3) % 3 - 1) * Math.min(0.6, b.depth * 0.16)
-      const item = {
-        id: 'item_' + (preset.key || 'glb') + '_' + Date.now().toString(36).slice(-5),
-        name: preset.name,
-        room: targetRoom.id,
-        position: [
-          Number(Math.max(0.3, Math.min(b.width - 0.3, b.width * 0.5 + jitterX)).toFixed(2)),
-          0,
-          Number(Math.max(0.3, Math.min(b.depth - 0.3, b.depth * 0.5 + jitterZ)).toFixed(2))
-        ],
-        rotation: [0, 0, 0],
-        scale: [1, 1, 1],
-        size: preset.size || [1.0, 0.9, 1.0],
-        source: assetFile ? 'local' : 'procedural'
-      }
-      if (assetFile) item.asset = assetFile
-      if(preset.key?.startsWith('device_')) item.interaction={type:preset.key.slice(7)}
-      if(preset.key==='device_ac') item.position[1]=Math.max(0,targetRoom.height-item.size[1]-.12)
-      project.items.push(item)
-      if (room !== targetRoom.id) room = targetRoom.id
-      notify(`已在「${targetRoom.name}」添加「${item.name}」，可拖动滑块调位置/旋转并保存。`)
-      rebuildSceneNow()
-    }
+    const addItemToRoom = (preset, assetFile = '') => placeItem(preset, targetRoom, null, assetFile)
 
     panel.append(button('优化独立家具位置 · 保持尺寸', () => {
       const items = project.items.filter(i=>i.room===targetRoom.id)
@@ -2284,8 +2366,14 @@ function start({ project: initial, source, readOnly, revision }) {
     const appliances=el('div','','preset-grid')
     for(const p of furniturePresets) {
       const grid=p.key.startsWith('device_')?appliances:pGrid
-      grid.append(button('+ '+p.name,()=>addItemToRoom(p)))
+      const add=button('+ '+p.name,()=>addItemToRoom(p))
+      // 平面图模式下可直接把按钮拖到房间里的具体位置。
+      add.draggable=true
+      add.title='点击添加到当前房间，或拖到左侧平面图上的落点'
+      add.addEventListener('dragstart',e=>{e.dataTransfer.setData('application/x-rc-preset',p.key);e.dataTransfer.effectAllowed='copy'})
+      grid.append(add)
     }
+    if(mode==='plan') panel.append(el('small','提示：可把下方按钮直接拖到左侧平面图上的落点。'))
     panel.append(pGrid,el('h3','交互家电与卫浴'),appliances)
 
     const glbInput = el('input')
@@ -3371,11 +3459,41 @@ function start({ project: initial, source, readOnly, revision }) {
       layers,
       interactive: tool === 'furniture',
       activeRoomId: tool === 'furniture' ? furnitureRoomId : null,
+      clearance,
+      selectedItemId: tool === 'furniture' ? planItemId : null,
+      measure: {
+        list: project.measurements || [],
+        onPin: (a, b, lv) => {
+          project.version = 2
+          const mark = { id: 'm_' + Date.now().toString(36), a, b }
+          if (lv != null) mark.level = lv
+          project.measurements = [...(project.measurements || []), mark]
+          notify(`已钉住标注 ${Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) * 1000)} mm，保存项目后保留。`)
+          render()
+        },
+        onRemove: id => {
+          project.measurements = (project.measurements || []).filter(m => m.id !== id)
+          if (!project.measurements.length) delete project.measurements
+          notify('已删除这条标注。')
+          render()
+        }
+      },
+      onNotify: text => notify(text),
+      onRotateItem: rotatePlanItem,
+      onItemAction: planItemAction,
+      onDropPreset: tool === 'furniture' ? (key, wx, wz, lv) => {
+        const preset = furniturePresets.find(p => p.key === key)
+        if (!preset) return
+        const target = roomAt(project, wx, wz, lv)
+        if (!target) return notify('请把家具拖到某个房间内。')
+        placeItem(preset, target, localOf(target, wx, wz))
+      } : null,
       onMoveItem: (itemId, lx, lz) => {
         const it = (project.items || []).find(x => x.id === itemId)
         if (!it) return
         it.position[0] = lx
         it.position[2] = lz
+        planItemId = itemId
         furnitureRoomId = it.room
         scene?.updateItemTransform(it)
         notify(`已在 2D 平面移动「${it.name}」至 X=${lx}m, Z=${lz}m（点下方保存即可写入项目）。`)
@@ -3383,12 +3501,15 @@ function start({ project: initial, source, readOnly, revision }) {
       },
       onMoveStair: moveStair,
       onSelectStair: selectStair,
-      onSelectItem: (_itemId, rmId) => {
+      onSelectItem: (itemId, rmId) => {
+        const own = (project.items || []).some(x => x.id === itemId)
+        if (!own) notify('这是房间默认整体软装，请先在右侧把它转为独立可编辑件。')
+        planItemId = own ? itemId : null
         if (rmId && rmId !== furnitureRoomId) {
           furnitureRoomId = rmId
           room = rmId
-          if (tool === 'furniture') render()
         }
+        if (tool === 'furniture') render()
       }
     }
     const selRoom = tool === 'lines' ? (mepRoomId || null) : tool === 'furniture' ? (furnitureRoomId || room) : room
@@ -3767,6 +3888,14 @@ function start({ project: initial, source, readOnly, revision }) {
       redoAction()
       return
     }
+    if (!typing && !mod && mode === 'plan' && e.key.toLowerCase() === 'm' && !e.repeat && !e.altKey) {
+      if (planCommand($('#plan'), 'toggle')) { e.preventDefault(); return }
+    }
+    if (!typing && mode === 'plan' && tool === 'furniture' && planItemId) {
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); return planItemAction('delete', planItemId) }
+      if (!mod && e.key.toLowerCase() === 'r') { e.preventDefault(); return planItemAction(e.shiftKey ? 'rotate-ccw' : 'rotate', planItemId) }
+      if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); return planItemAction('duplicate', planItemId) }
+    }
     if (!typing && e.key === '?') {
       e.preventDefault()
       const kd = $('#keys-dialog')
@@ -3775,6 +3904,8 @@ function start({ project: initial, source, readOnly, revision }) {
     }
     if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || picture.open || $('#cad-dialog')?.open || $('#history-dialog')?.open || $('#projects-dialog')?.open || $('#keys-dialog')?.open || $('#brief-dialog')?.open) return
     if (tool === 'edit' && editor.isBusy()) return editor.cancelActive()
+    if (mode === 'plan' && planCommand($('#plan'), 'cancel')) return
+    if (mode === 'plan' && tool === 'furniture' && planItemId) { planItemId = null; return render() }
     if (room && tool !== 'edit') home()
     else if (tool) show('')
   })

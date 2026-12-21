@@ -12,7 +12,7 @@ import { walkSignature } from '../src/geometry.js'
 import { bakeWalk, buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from '../src/blender.js'
 import { generateBoqCsv, generateCadDxf, generateCadSvg, sheetTitles } from '../src/cad.js'
 import { calibrateProjectDimensions } from '../src/calibrate.js'
-import { cameraSet, estimate, inspectDesign, optimizePlacement, resolveWalls, routeInside } from '../src/design.js'
+import { cameraSet, estimate, furnishings, inspectDesign, optimizePlacement, resolveWalls, routeInside } from '../src/design.js'
 import { activities, stairFields, fireFields, accessibleRoute, buildingReport, fabrication, holePattern, linkFields, linkIssues, linkKeys, machiningFields, signature } from '../src/detail.js'
 import { planFurnitureWithAI } from '../src/furniture-ai.js'
 import { decomposeDefaultFurniture, furniturePresets } from '../src/furnish.js'
@@ -23,6 +23,8 @@ import { cabinetDefaults, cabinetReview, checks, circulation, defaults as review
 import { ceilingDefaults } from '../src/ceiling.js'
 import { facadeDefaults, roofClusters } from '../src/facade.js'
 import { visualModel } from '../src/visual.js'
+import { isFlat } from '../src/models.js'
+import { itemOutline, neighborGaps, sideLabels, snapPoint, wallGaps, wallTargets } from '../src/plan-tools.js'
 import { navigation, routeTo } from '../src/walk.js'
 import { placeStair, removeStair, stairCore, stairOptions, suggestStair } from '../src/stair.js'
 import { alignShared, arrange, auditProject, moveRoom, serviceReport } from '../src/studio.js'
@@ -868,6 +870,41 @@ export function createTools(store) {
       return { scheme: target, counts: { critical: critical.length, info: info.length }, critical, info: info.slice(0, infoLimit), ...(info.length > infoLimit ? { infoOmitted: info.length - infoLimit } : {}),
         ...(project.building && !only ? { building: buildingReport(project.building).map(r => r.join(' · ')) } : {}),
         ...(includeEstimate ? { estimate: measuredTotals(project, level ?? null), ...(only ? { estimateScope: '造价按楼层统计，不按房间拆分。' } : {}) } : {}) }
+    }
+  })
+  define('rc_measure', {
+    title: '平面测距', annotations: readOnlyHint,
+    description: '平面测距，单位毫米。给 from、to 两点时返回距离及横纵分量，默认吸附到墙角、墙面、门窗边和家具边（需 level）。给 item 时返回该家具四边离墙距离和最近几件家具的净距。墙面为房间轮廓或隔墙表面，属设计图数据，不等于现场实测。',
+    shape: { from: point('起点').optional(), to: point('终点').optional(), level: levelKey.optional(), snap: flag('吸附到墙角、墙面和家具边，默认 true').optional(),
+      item: text(80, '家具 ID，来自 rc_get_room_detail 的 items').optional(), scheme: scheme.optional() },
+    run: async ({ from, to, level, snap = true, item, scheme }) => {
+      const { project } = await store.view(scheme)
+      const mm = v => Math.round(v * 1000)
+      if (item) {
+        if (from || to) throw Error('item 与 from/to 不能同时使用。')
+        const it = find(project.items, item, '家具'), room = findRoom(project, it.room)
+        const { segments } = wallTargets(project, roomLevel(room))
+        const others = furnishings(project, room).filter(o => !isFlat(o))
+        return {
+          item: it.id, name: it.name, room: room.id,
+          walls: wallGaps(room, it, segments).map(g => ({ side: sideLabels[g.side], gapMm: mm(g.dist), at: g.to })),
+          neighbors: neighborGaps(room, it, others, 2).slice(0, 5).map(g => ({ item: g.id, name: g.name, gapMm: mm(g.gap) })),
+          note: '离墙距离沿家具各边外法线量到最近墙面；净距为占地矩形之间的最短距离，0 表示紧贴或重叠。'
+        }
+      }
+      if (!from || !to) throw Error('请同时提供 from 和 to，或改用 item。')
+      let a = { point: from, kind: 'free' }, b = { point: to, kind: 'free' }
+      if (snap) {
+        if (level == null) throw Error('吸附需要 level；不吸附请传 snap=false。')
+        if (!project.rooms.some(r => roomLevel(r) === level)) throw Error('没有楼层 ' + level + '。')
+        const t = wallTargets(project, level)
+        const outlines = project.rooms.filter(r => roomLevel(r) === level).flatMap(r => furnishings(project, r).filter(o => !isFlat(o)).flatMap(o => itemOutline(r, o)))
+        const targets = { segments: [...t.segments, ...outlines], corners: [...t.corners, ...outlines.map(s => ({ point: s.a, kind: 'item' }))], radius: .15 }
+        a = snapPoint(...from, targets)
+        b = snapPoint(...to, targets)
+      }
+      const dx = b.point[0] - a.point[0], dz = b.point[1] - a.point[1]
+      return { distanceMm: mm(Math.hypot(dx, dz)), dxMm: Math.abs(mm(dx)), dzMm: Math.abs(mm(dz)), from: a, to: b }
     }
   })
   define('rc_check_circulation', {

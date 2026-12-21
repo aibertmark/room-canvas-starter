@@ -15,7 +15,7 @@ import { createViewer, savePrivateProject } from '../server.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const toolNames = ['rc_get_summary', 'rc_get_room_detail', 'rc_edit_room', 'rc_edit_opening', 'rc_edit_wall', 'rc_batch_geometry',
-  'rc_set_style_and_lighting', 'rc_edit_furniture', 'rc_plan_mep', 'rc_run_audit', 'rc_check_circulation', 'rc_export_cad',
+  'rc_set_style_and_lighting', 'rc_edit_furniture', 'rc_plan_mep', 'rc_run_audit', 'rc_measure', 'rc_check_circulation', 'rc_export_cad',
   'rc_blender_and_render', 'rc_manage_snapshots','rc_get_interactions','rc_configure_device','rc_control_devices','rc_set_experience','rc_floorplan','rc_asset_library']
 
 // Every test works on a copy of the fictional samples in a temporary directory.

@@ -90,6 +90,7 @@ scene.update({
 | `rc_edit_furniture` | 家具、整间按清单摆放、默认软装拆解、布局优化与规划、定制柜和孔位 |
 | `rc_plan_mep` | 水电生成与增补、线路复核状态、暖通吊顶与地漏沉箱 |
 | `rc_run_audit` | 分级风险、待补资料与材料造价 |
+| `rc_measure` | 平面两点测距（吸附墙角、墙面、家具边）与家具离墙距离、净距 |
 | `rc_check_circulation` | 同层连续通行与跨层无障碍路径 |
 | `rc_export_cad` | DXF、SVG、CSV，写入 `private/exports/` |
 | `rc_blender_and_render` | Blender 建模、GLB 导出与渲染任务 |
