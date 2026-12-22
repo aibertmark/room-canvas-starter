@@ -27,6 +27,7 @@ AXIS_TOL = 0.9998       # about 1.1 degrees off an axis
 PLANE_TOL = 0.0015      # faces closer than 1.5 mm count as coplanar
 MIN_FACE = 0.004        # m², ignore tiny faces for z-fighting
 MIN_OVERLAP = 0.01      # m², report overlaps from 10 cm × 10 cm
+WALL_GAP = 0.05         # faces looking into a wall this close behind them are out of sight
 HEAVY_TRIS = 400_000
 MAX_ISSUES = 60
 
@@ -207,6 +208,18 @@ def find_z_fighting(objs, room_ids):
         for axis, sign, plane, rect, area, flat in axis_faces(obj):
             key = (axis, sign, round(plane / PLANE_TOL))
             buckets.setdefault(key, []).append((obj, plane, rect, area, flat))
+    def against_building(axis, sign, plane, ra, rb):
+        """Both faces look into a building surface just behind them, e.g. a cabinet back on a wall."""
+        lo = (max(ra[0], rb[0]), max(ra[1], rb[1]))
+        hi = (min(ra[2], rb[2]), min(ra[3], rb[3]))
+        first = round(plane / PLANE_TOL)
+        for slot in range(first - sign, first + sign * (round(WALL_GAP / PLANE_TOL) + 1), sign):
+            for oc, pc, rc, _, _ in buckets.get((axis, -sign, slot), []):
+                if is_arch(oc) and -PLANE_TOL <= (pc - plane) * sign <= WALL_GAP and \
+                        rc[0] <= lo[0] + .01 and rc[1] <= lo[1] + .01 and rc[2] >= hi[0] - .01 and rc[3] >= hi[1] - .01:
+                    return True
+        return False
+
     pairs = {}
     for key, faces in buckets.items():
         axis, sign, slot = key
@@ -218,6 +231,8 @@ def find_z_fighting(objs, room_ids):
                 w = min(ra[2], rb[2]) - max(ra[0], rb[0])
                 h = min(ra[3], rb[3]) - max(ra[1], rb[1])
                 if w <= 0.005 or h <= 0.005 or hidden_pair(oa, ob, axis, sign, (w, h)):
+                    continue
+                if not (is_arch(oa) or is_arch(ob)) and against_building(axis, sign, (pa + pb) / 2, ra, rb):
                     continue
                 overlap = sum(clip_area(ta, tb) for ta in fa for tb in fb)
                 if overlap < MIN_FACE:
