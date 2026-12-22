@@ -5,6 +5,7 @@ import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from './src/blender.js'
+import { photoStatus, startPhoto, stopPhoto } from './src/render/photo-jobs.js'
 import { generateBoqCsv, generateCadDxf, generateCadSvg } from './src/cad.js'
 import { calibrateProjectDimensions } from './src/calibrate.js'
 import { parseDxf } from './src/dxf.js'
@@ -351,7 +352,7 @@ export async function savePrivateAsset(name, buffer, { root = here } = {}) {
 
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','surface-field.js','facade-light.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'plan-tools.js', 'pano-viewer.js', 'photo-walk.js', 'render-extras.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
+  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','surface-field.js','facade-light.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'plan-tools.js', 'pano-viewer.js', 'photo-walk.js','photo-panel.js', 'render-extras.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ['/vendor/dxf.js','node_modules/@tarikjabiri/dxf/lib/index.mjs'],
   ...['three.module.js', 'three.core.js']
@@ -680,6 +681,18 @@ export async function createViewer({ root = here, example = false, driveId, driv
       } catch (err) {
         return send(err.status || 500, JSON.stringify({ error: err.message || '打开 Blender 失败。' }), '.json')
       }
+    }
+
+    if (url === '/api/photo' && ['GET', 'POST', 'DELETE'].includes(req.method)) {
+      if (example) return send(req.method === 'GET' ? 200 : 405, JSON.stringify({ ready: false, reason: '示例只读。', error: '示例只读。', zones: [], job: null }), '.json')
+      try {
+        if (req.method === 'GET') return send(200, JSON.stringify(await photoStatus(root)), '.json')
+        if (req.method === 'DELETE') return send(200, JSON.stringify({ job: await stopPhoto(root) }), '.json')
+        if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) throw Object.assign(Error('需要 JSON'), { status: 415 })
+        const { zones } = JSON.parse((await readBuffer(req, 4096)).toString('utf8') || '{}')
+        if (zones !== undefined && !(Array.isArray(zones) && zones.every(z => typeof z === 'string'))) throw Object.assign(Error('楼层无效。'), { status: 400 })
+        return send(202, JSON.stringify({ job: await startPhoto(root, zones) }), '.json')
+      } catch (err) { return send(err.status || 500, JSON.stringify({ error: err.message || '照片级更新失败。' }), '.json') }
     }
 
     if (req.method === 'GET' && url === '/api/render/backends') {

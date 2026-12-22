@@ -1,4 +1,5 @@
 import { interactionTools } from './interaction.mjs'
+import { photoStatus, startPhoto, stopPhoto } from '../src/render/photo-jobs.js'
 import { libraryTools } from './library.mjs'
 import { validateProject } from '../src/validate.js'
 import { randomUUID } from 'node:crypto'
@@ -993,6 +994,7 @@ export function createTools(store) {
       flowProject:text(120,'Google Flow 项目 ID').optional(),
       seconds:int(30,3600,'单房间最长秒数').optional(), force:flag('重算已有结果').optional(),
       rate:int(1,1000000,'每 GPU 小时估算美分').optional(), budget:int(1,100000000,'累计预算美分').optional(),
+      zones: z.array(z.string().regex(/^[a-z0-9]{1,16}$/)).min(1).max(12).describe('照片级楼层 ID，见 photo_status').optional(),
       quality: choice(['standard','balanced','high'],'普通、均衡或高画质漫游').optional(),
       exportGlb: flag('同时导出 GLB').optional(), collection: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('只导出指定集合').optional(), room: roomKey.optional(), scheme: scheme.optional(), dryRun: dryRun.optional(),
       backend: choice(['local-metal', 'modal', 'runpod', 'colab-cli', 'colab-drive'], '默认 local-metal').optional(), engine: choice(['cycles', 'eevee'], '引擎').optional(), samples: int(1, 4096, '采样').optional(),
@@ -1027,6 +1029,15 @@ export function createTools(store) {
       cloud_jobs:{about:'查询进度。',may:['job'],run:a=>walkJobs(store)({...a,action:a.job?'status':'list'})},
       cloud_cancel:{about:'停止派发并尝试取消在途任务。',need:['job'],run:a=>walkJobs(store)({...a,action:'cancel'})},
       cloud_resume:{about:'续跑未完成房间。',need:['job'],may:['budget','confirmCloud','dryRun'],run:a=>walkJobs(store)({...a,action:'resume'})},
+      photo_guide: {about:'照片级漫游的完整做法：流程、材质与灯光思路、踩过的坑、验收标准。做照片级之前先读。',run:async()=>({guide:await readFile(new URL('../skills/photoreal/SKILL.md',import.meta.url),'utf8')})},
+      photo_status: {about:'照片级画面每个楼层是否最新，以及后台更新进度。',run:async()=>{store.writable();return photoStatus(store.root)}},
+      photo_update: {about:'在本机后台重新计算照片级画面，每层约 40 分钟。zones 省略时只更新过期的楼层。先 dryRun 看范围与时间。',may:['zones','dryRun'],run:async a=>{
+        store.writable()
+        const s=await photoStatus(store.root)
+        if(a.dryRun){const z=s.zones.filter(z=>a.zones?a.zones.includes(z.id):z.state!=='ready');return {ready:s.ready,reason:s.reason,zones:z.map(z=>z.id),minutes:z.reduce((t,z)=>t+z.minutes,0)}}
+        return {job:await startPhoto(store.root,a.zones)}
+      }},
+      photo_stop: {about:'停止照片级更新。做完的步骤会保留，原画面不受影响。',run:async()=>{store.writable();return {job:await stopPhoto(store.root)}}},
       walk_status: {about:'查询漫游默认画质、各房间烘焙状态和材质贴图。',may:['scheme'],run:async ({scheme})=>{
         const {project:p}=await store.view(scheme)
         return {quality:p.render?.walkQuality||'standard',sky:p.render?.walkSky||null,rooms:p.rooms.map(r=>{

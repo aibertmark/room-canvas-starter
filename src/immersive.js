@@ -823,6 +823,10 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
     // The baked light is a sunset, so start in daylight without changing the saved setting.
     if(night) {night=false;borrowedDay=true}
     message('正在载入照片级画面…')
+    fetch('/api/photo').then(r=>r.ok?r.json():null).then(state=>{
+      const old=state?.zones?.filter(z=>z.state==='stale').map(z=>z.label)
+      if(!closed&&old?.length) message(old.join('、')+'的设计已改动，照片级画面还是旧的，可在「照片级」里更新')
+    }).catch(()=>{})
   })
   const wasFull=!!document.fullscreenElement
   const initialShadows=renderer.shadowMap.autoUpdate
