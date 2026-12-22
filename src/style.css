@@ -419,3 +419,27 @@ dialog.rc-tour[open]{display:block;position:fixed;inset:0;margin:0;width:100vw;h
 .rt-units button{padding:6px 9px;min-height:30px}
 .rt-units input[type=range]{min-width:55px}
 .study fieldset{border:1px solid #cedbd6;border-radius:10px;margin:10px 0;min-width:0}
+.region-compare{position:relative;margin:6px 0;cursor:pointer}
+.render-card .region-compare img{margin:0}
+.render-card .region-compare img:last-child{position:absolute;outline:2px solid #8a5cf6;border:0;border-radius:0}
+.region-dialog{max-width:min(1100px,94vw);border:0;border-radius:12px;padding:14px}
+.region-dialog>strong{display:block;margin-bottom:8px}
+.region-stage{position:relative;cursor:crosshair;user-select:none;touch-action:none}
+.region-stage img{display:block;width:100%;border-radius:6px}
+.region-stage i{position:absolute;outline:2px solid #8a5cf6;background:rgba(138,92,246,.14);pointer-events:none}
+.region-dialog .edit-row{margin-top:8px}
+.pano-dialog{width:min(1280px,96vw);height:min(820px,92vh);padding:0;border:0;border-radius:12px;overflow:hidden;background:#111}
+.pano-dialog[open]{display:flex;flex-direction:column}
+.pano-dialog header{display:flex;align-items:center;gap:12px;padding:8px 12px;background:#1b1b1b;color:#eee}
+.pano-dialog header small{flex:1;opacity:.7}
+.pano-stage{flex:1;min-height:0;cursor:grab;touch-action:none}
+.pano-stage:active{cursor:grabbing}
+.pano-stage canvas{display:block;width:100%;height:100%}
+.qa-list{list-style:none;padding:0;margin:6px 0;max-height:340px;overflow:auto}
+.qa-list li{display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:6px 8px;border-left:3px solid #d9a441;margin:4px 0;background:#fbf8f1;border-radius:4px}
+.qa-list li.qa-err{border-left-color:#c0392b;background:#fdf1ef}
+.qa-list li strong{font-size:12.5px}
+.qa-list li small{grid-column:1;opacity:.8;word-break:break-all}
+.qa-list li button{grid-row:1/3;grid-column:2;align-self:center}
+.qa-error{color:#c0392b}
+.qa-ok{color:#2e7d32}

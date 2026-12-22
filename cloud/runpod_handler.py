@@ -39,6 +39,11 @@ def handler(event):
         ]
         if inp.get("camera"):
             cmd.extend(["--camera", str(inp["camera"])])
+        if inp.get("projection") == "panorama":
+            cmd.extend(["--projection", "panorama"])
+        region = inp.get("region")
+        if isinstance(region, list) and len(region) == 4:
+            cmd.extend(["--region", ",".join(str(float(r)) for r in region)])
 
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0 or not os.path.isfile(out_path):

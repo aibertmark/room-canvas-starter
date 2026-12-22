@@ -4,6 +4,9 @@ Room Canvas 跨平台无头渲染脚本（兼容 Blender 5.2+，同时用于本�
 用法：
   Blender -b private/scene.blend --python-exit-code 1 --python blender/render_scene.py -- \
     --output private/renders/render-001.png --engine cycles --samples 64 --width 1280 --height 720 --denoise true --device auto
+
+可选：--projection panorama 输出 2:1 等距柱状 360° 全景（仅 Cycles）；
+      --region x0,y0,x1,y1 只渲染画面的一部分（0–1，左上为原点），输出裁剪后的局部。
 """
 
 import argparse
@@ -72,9 +75,47 @@ def select_camera(scene, camera_id: str):
     raise RuntimeError("场景中没有可用的相机对象，请先重新生成 scene.blend。")
 
 
+def parse_region(text):
+    """'x0,y0,x1,y1' in 0..1 with a top-left origin. Returns None for the full frame."""
+    if not text:
+        return None
+    parts = [float(v) for v in str(text).split(",")]
+    if len(parts) != 4:
+        raise ValueError("region 需要 4 个数")
+    x0, y0, x1, y1 = parts
+    if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1) or x1 - x0 < 0.02 or y1 - y0 < 0.02:
+        raise ValueError("region 超出范围或过小")
+    if x0 == 0 and y0 == 0 and x1 == 1 and y1 == 1:
+        return None
+    return x0, y0, x1, y1
+
+
+def make_panorama(scene):
+    """Turn the active camera into a level equirectangular camera that keeps its heading."""
+    import math
+    from mathutils import Euler, Vector
+    cam = scene.camera
+    data = cam.data
+    data.type = "PANO"
+    # Blender 4+ keeps the panorama type on the camera; older builds kept it on cycles.
+    if hasattr(data, "panorama_type"):
+        data.panorama_type = "EQUIRECTANGULAR"
+    elif hasattr(data, "cycles"):
+        data.cycles.panorama_type = "EQUIRECTANGULAR"
+    forward = cam.matrix_world.to_3x3() @ Vector((0.0, 0.0, -1.0))
+    yaw = math.atan2(forward.y, forward.x) - math.pi / 2 if forward.xy.length > 1e-6 else cam.rotation_euler.z
+    cam.rotation_mode = "XYZ"
+    cam.rotation_euler = Euler((math.pi / 2, 0.0, yaw), "XYZ")
+    data.clip_start = min(data.clip_start, 0.03)
+
+
 def render_scene(args):
     scene = bpy.context.scene
     cam_name = select_camera(scene, args.camera)
+    region = parse_region(args.region)
+    panorama = args.projection == "panorama"
+    if panorama and args.engine == "eevee":
+        raise RuntimeError("360° 全景只支持 Cycles。")
 
     available_engines = {item.identifier for item in scene.render.bl_rna.properties["engine"].enum_items}
     engine_used = "CYCLES"
@@ -105,7 +146,16 @@ def render_scene(args):
     scene.render.resolution_y = max(128, min(args.height, 7680))
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"
-    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.image_settings.color_mode = "RGB" if panorama else "RGBA"
+    if panorama:
+        make_panorama(scene)
+    scene.render.use_border = bool(region)
+    scene.render.use_crop_to_border = bool(region)
+    if region:
+        x0, y0, x1, y1 = region
+        scene.render.border_min_x, scene.render.border_max_x = x0, x1
+        # Blender measures the border from the bottom edge.
+        scene.render.border_min_y, scene.render.border_max_y = 1 - y1, 1 - y0
 
     out_path = os.path.abspath(args.output)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -118,6 +168,8 @@ def render_scene(args):
         "camera": cam_name,
         "samples": args.samples,
         "resolution": [scene.render.resolution_x, scene.render.resolution_y],
+        "projection": args.projection,
+        "region": list(region) if region else None,
     }, ensure_ascii=False), flush=True)
 
     t0 = time.time()
@@ -134,6 +186,8 @@ def render_scene(args):
         "camera": cam_name,
         "samples": args.samples,
         "resolution": [scene.render.resolution_x, scene.render.resolution_y],
+        "projection": args.projection,
+        "region": list(region) if region else None,
         "elapsedSec": elapsed,
         "outputPath": out_path,
         "size": os.path.getsize(out_path),
@@ -153,6 +207,8 @@ def main():
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--denoise", default="true", help="true/false")
     parser.add_argument("--device", default="auto", choices=["auto", "metal", "optix", "cuda", "cpu"])
+    parser.add_argument("--projection", default="perspective", choices=["perspective", "panorama"])
+    parser.add_argument("--region", default="", help="x0,y0,x1,y1 in 0..1, top-left origin")
     args = parser.parse_args(argv)
     args.denoise = str(args.denoise).lower() not in ("false", "0", "no")
     render_scene(args)

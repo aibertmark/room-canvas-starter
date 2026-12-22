@@ -67,6 +67,11 @@ def process_one(blender, manifest_path):
     ]
     if job.get("camera"):
         cmd.extend(["--camera", str(job["camera"])])
+    if job.get("projection") == "panorama":
+        cmd.extend(["--projection", "panorama"])
+    region = job.get("region")
+    if isinstance(region, list) and len(region) == 4:
+        cmd.extend(["--region", ",".join(str(float(r)) for r in region)])
 
     print(f"[RoomCanvas] Rendering {job['id']} ({job['width']}x{job['height']} @ {job['samples']} spp)...", flush=True)
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)

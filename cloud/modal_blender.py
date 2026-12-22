@@ -77,6 +77,11 @@ def render(payload: dict, authorization: str = Header(default="")):
         ]
         if payload.get("camera"):
             cmd.extend(["--camera", str(payload["camera"])])
+        if payload.get("projection") == "panorama":
+            cmd.extend(["--projection", "panorama"])
+        region = payload.get("region")
+        if isinstance(region, list) and len(region) == 4:
+            cmd.extend(["--region", ",".join(str(float(r)) for r in region)])
 
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0 or not os.path.isfile(out_path):

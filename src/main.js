@@ -15,6 +15,7 @@ import { ceilingDefaults } from './ceiling.js'
 import { stairCore, stairOptions, suggestStair, withStair, removeStair } from './stair.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 import { drawPlan, planCommand } from './plan.js'
+import { assetQaSection, pickRegion } from './render-extras.js'
 import { halfExtent, localOf, roomAt } from './plan-tools.js'
 import { createScene } from './scene.js'
 
@@ -124,8 +125,10 @@ function start({ project: initial, source, readOnly, revision }) {
     engine: project.render?.engine || 'cycles',
     resolution: (project.render?.resolution || [1280, 720]).join('x'),
     samples: Number(project.render?.samples || 64),
-    denoise: project.render?.denoise !== false
+    denoise: project.render?.denoise !== false,
+    projection: 'perspective'
   }
+  let qaState = { busy: false, result: null, error: '' }
   const calState = {
     overall: { width: '', depth: '' },
     floors: {},
@@ -1184,17 +1187,33 @@ function start({ project: initial, source, readOnly, revision }) {
       render()
     },'muted full')
 
+    const pano = renderOpts.projection === 'panorama'
+    const projSel = el('select')
+    projSel.add(new Option('普通透视效果图', 'perspective'))
+    projSel.add(new Option('360° 全景（可在网页里环视）', 'panorama'))
+    projSel.value = renderOpts.projection
+    projSel.onchange = () => {
+      renderOpts.projection = projSel.value
+      if (projSel.value === 'panorama') {
+        renderOpts.engine = 'cycles'
+        renderOpts.resolution = '4096x2048'
+      } else if (!['960x540', '1280x720', '1920x1080', '3840x2160'].includes(renderOpts.resolution)) renderOpts.resolution = '1280x720'
+      render()
+    }
+
     const engineSel = el('select')
     engineSel.add(new Option('Cycles 光追（推荐）', 'cycles'))
     engineSel.add(new Option('EEVEE 快速预览', 'eevee'))
-    engineSel.value = renderOpts.engine
+    engineSel.value = pano ? 'cycles' : renderOpts.engine
+    engineSel.disabled = pano
     engineSel.onchange = () => { renderOpts.engine = engineSel.value }
 
     const resSel = el('select')
-    for (const [val, label] of [['960x540', '960×540（快速草图）'], ['1280x720', '1280×720（HD 高清）'], ['1920x1080', '1920×1080（Full HD）'], ['3840x2160', '3840×2160（4K 终稿）']]) {
-      resSel.add(new Option(label, val))
-    }
-    if (!['960x540', '1280x720', '1920x1080', '3840x2160'].includes(renderOpts.resolution)) resSel.add(new Option(renderOpts.resolution, renderOpts.resolution))
+    const resChoices = pano
+      ? [['2048x1024', '2048×1024（快速草图）'], ['4096x2048', '4096×2048（推荐）'], ['6144x3072', '6144×3072（高清）'], ['7680x3840', '7680×3840（8K 终稿）']]
+      : [['960x540', '960×540（快速草图）'], ['1280x720', '1280×720（HD 高清）'], ['1920x1080', '1920×1080（Full HD）'], ['3840x2160', '3840×2160（4K 终稿）']]
+    for (const [val, label] of resChoices) resSel.add(new Option(label, val))
+    if (!resChoices.some(([v]) => v === renderOpts.resolution)) resSel.add(new Option(renderOpts.resolution, renderOpts.resolution))
     resSel.value = renderOpts.resolution
     resSel.onchange = () => { renderOpts.resolution = resSel.value }
 
@@ -1225,7 +1244,8 @@ function start({ project: initial, source, readOnly, revision }) {
             samples: renderOpts.samples,
             width,
             height,
-            denoise: renderOpts.denoise
+            denoise: renderOpts.denoise,
+            projection: renderOpts.projection
           })
         })
         const data = await res.json().catch(() => ({}))
@@ -1267,6 +1287,8 @@ function start({ project: initial, source, readOnly, revision }) {
       el('small', '渲染算力方案（可插拔）'), backendSel,
       el('p', activeBackend?.reason || ''),
       el('small', '相机机位（支持飞回预览/重命名/删除）'), camSel, camActRow, autoViews, captureCamBtn,
+      el('small', '画面类型'), projSel,
+      ...(pano ? [el('p', '全景从机位所在点向四周拍摄，保持水平朝向，只用 Cycles。完成后在画廊点「360° 查看」。')] : []),
       el('small', '渲染引擎'), engineSel,
       el('small', '输出分辨率'), resSel,
       el('small', '采样数'), smpSel,
@@ -1275,7 +1297,7 @@ function start({ project: initial, source, readOnly, revision }) {
     )
     panel.append(form)
     renderCloudConfigSection(panel)
-    if(!readOnly) {drivePanel(panel);renderWalkCloud(panel);flowPanel(panel)}
+    if(!readOnly) {drivePanel(panel);assetQaSection(panel, { state: qaState, scheme, getRoom, set: next => { qaState = next; if (tool === 'render') render() }, goRoom: id => { room = id; render() } });renderWalkCloud(panel);flowPanel(panel)}
 
     // AI 照片级写实精修模块（以 Blender 3D 透视底图锁定 1:1 户型结构 + 风格参考图精修材质与光影）
     panel.append(el('h3', 'AI 照片级写实精修（锁定 1:1 户型）'))
@@ -1370,7 +1392,8 @@ function start({ project: initial, source, readOnly, revision }) {
       const head = el('header')
       const badgeCls = job.status === 'completed' ? 'badge ok' : job.status === 'failed' ? 'badge err' : 'badge'
       const badgeText = job.status === 'completed' ? '已完成' : job.status === 'failed' ? '失败' : job.status === 'cancelled' ? '已取消' : job.progress + '%'
-      head.append(el('strong', `${job.width}×${job.height} · ${job.engine.toUpperCase()}`), el('span', badgeText, badgeCls))
+      const kind = job.projection === 'panorama' ? '360° 全景 · ' : job.region ? '局部试渲 · ' : ''
+      head.append(el('strong', `${kind}${job.width}×${job.height} · ${job.engine.toUpperCase()}`), el('span', badgeText, badgeCls))
       card.append(head)
       const meta = `${job.backendName} · ${job.samples} 采样` + (job.durationMs ? ` · ${(job.durationMs / 1000).toFixed(1)}s` : '') + (job.device ? ` · ${job.device}` : '')
       card.append(el('small', meta))
@@ -1391,12 +1414,33 @@ function start({ project: initial, source, readOnly, revision }) {
         const img = el('img')
         img.src = job.outputUrl
         img.alt = '渲染效果图 ' + job.id
-        img.onclick = () => {
+        const showPicture = () => {
           $('#save').href = $('#picture img').src = job.outputUrl
           $('#save').download = job.outputFile || 'render.png'
           $('#picture').showModal()
         }
-        card.append(img)
+        img.onclick = showPicture
+        const base = job.region && renderJobs.find(j => j.id === job.baseJob && j.status === 'completed' && j.outputUrl)
+        if (base) {
+          // Lay the region over the full frame it came from, so the change reads in context.
+          const wrap = el('div', '', 'region-compare')
+          const under = el('img')
+          under.src = base.outputUrl
+          under.alt = '原图'
+          const [x0, y0, x1, y1] = job.region
+          Object.assign(img.style, { left: x0 * 100 + '%', top: y0 * 100 + '%', width: (x1 - x0) * 100 + '%', height: (y1 - y0) * 100 + '%' })
+          wrap.append(under, img)
+          wrap.title = '紫框内是局部试渲结果，点击查看局部原尺寸'
+          card.append(wrap)
+        } else card.append(img)
+        if (job.region) card.append(el('small', `区域 ${job.region.map(v => Math.round(v * 100) + '%').join(' / ')}`))
+        if (job.projection === 'panorama') card.append(button('360° 查看', async () => {
+          const { openPano } = await import('./pano-viewer.js')
+          openPano(job.outputUrl, '360° 全景 · ' + ((project.cameras || []).find(c => c.id === job.camera)?.name || '默认机位'))
+        }, 'primary'))
+        if (!readOnly && job.projection !== 'panorama' && !job.region && job.backend !== 'ai-enhance') {
+          card.append(button('框选局部试渲', () => pickRegion(job, { backend: renderOpts.backend, notify, refresh: refreshRenderState })))
+        }
         if(!readOnly&&job.outputFile&&cloudDrive.id)card.append(button('底图存到 Drive',()=>driveCall('drive_add_image',job.outputFile)))
         if(!readOnly&&job.outputFile)card.append(button('Flow 精修此图',()=>runFlow('flow_image',job.outputFile)))
         if (job.backend !== 'ai-enhance') {
@@ -3840,8 +3884,9 @@ function start({ project: initial, source, readOnly, revision }) {
     Object.assign(renderOpts, {
       backend:project.render?.backend || 'local-metal', camera:project.cameras?.[0]?.id || '',
       engine:project.render?.engine || 'cycles', resolution:(project.render?.resolution || [1280,720]).join('x'),
-      samples:project.render?.samples || 64, denoise:project.render?.denoise !== false
+      samples:project.render?.samples || 64, denoise:project.render?.denoise !== false, projection:'perspective'
     })
+    qaState = { busy:false, result:null, error:'' }
     Object.assign(aiPlanState, { mepNotes:[], furnNotes:[], mepSource:'', furnSource:'' })
     cadOpts.elevationRoomId = ''
     cadOpts.level = ''

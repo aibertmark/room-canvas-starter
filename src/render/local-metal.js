@@ -39,6 +39,8 @@ export const localMetalBackend = {
       '--device', 'auto'
     ]
     if (job.camera) args.push('--camera', job.camera)
+    if (job.projection === 'panorama') args.push('--projection', 'panorama')
+    if (job.region) args.push('--region', job.region.join(','))
 
     ctx.onProgress({ progress: 5, stage: '正在启动 Blender 渲染…' })
 

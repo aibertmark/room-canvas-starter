@@ -351,7 +351,7 @@ export async function savePrivateAsset(name, buffer, { root = here } = {}) {
 
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','surface-field.js','facade-light.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'plan-tools.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
+  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','surface-field.js','facade-light.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'plan-tools.js', 'pano-viewer.js', 'render-extras.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ['/vendor/dxf.js','node_modules/@tarikjabiri/dxf/lib/index.mjs'],
   ...['three.module.js', 'three.core.js']
@@ -380,6 +380,7 @@ export async function createViewer({ root = here, example = false, driveId, driv
   }
   const uploaded = new Set()
   const renderManager = createRenderManager({ root })
+  let qaRunning = null
   const html = await readFile(path.join(here, 'index.html'), 'utf8')
   const map = html.match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]
   const hash = createHash('sha256').update(map).digest('base64')
@@ -730,6 +731,21 @@ export async function createViewer({ root = here, example = false, driveId, driv
         const result = await walkJobs(createStore({root}))(opts)
         return send(200, JSON.stringify({result}), '.json')
       } catch (err) { return send(400, JSON.stringify({error:err.message}), '.json') }
+    }
+
+    if (req.method === 'POST' && url === '/api/render/qa') {
+      if (example) return send(405, JSON.stringify({ error: '示例只读' }), '.json')
+      try {
+        if (!req.headers['content-type']?.startsWith('application/json')) throw Error('需要 JSON')
+        const opts = JSON.parse((await readBuffer(req, 4096)).toString('utf8') || '{}')
+        if (qaRunning) throw Object.assign(Error('上一次体检还没结束，请稍候。'), { status: 409 })
+        const { createStore } = await import('./mcp/store.mjs')
+        const { assetQa } = await import('./src/render/asset-qa.js')
+        const { project } = await createStore({ root }).view(['A', 'B'].includes(opts.scheme) ? opts.scheme : undefined)
+        qaRunning = assetQa({ root, project, scene: opts.scene !== false })
+        const result = await qaRunning.finally(() => { qaRunning = null })
+        return send(200, JSON.stringify({ result }), '.json')
+      } catch (err) { return send(err.status || 400, JSON.stringify({ error: err.message }), '.json') }
     }
 
     if (req.method === 'GET' && url === '/api/render/jobs') {
