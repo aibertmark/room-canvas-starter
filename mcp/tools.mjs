@@ -1038,7 +1038,7 @@ export function createTools(store) {
         return {job:await startPhoto(store.root,a.zones)}
       }},
       photo_stop: {about:'停止照片级更新。做完的步骤会保留，原画面不受影响。',run:async()=>{store.writable();return {job:await stopPhoto(store.root)}}},
-      walk_status: {about:'查询漫游默认画质、各房间烘焙状态和材质贴图。',may:['scheme'],run:async ({scheme})=>{
+      walk_status: {about:'查询漫游默认画质、各房间烘焙状态和材质贴图。照片级画面另查 photo_status。',may:['scheme'],run:async ({scheme})=>{
         const {project:p}=await store.view(scheme)
         return {quality:p.render?.walkQuality||'standard',sky:p.render?.walkSky||null,rooms:p.rooms.map(r=>{
           const row=p.render?.walkMaps?.find(v=>v.room===r.id)
@@ -1056,7 +1056,7 @@ export function createTools(store) {
         p.render.walkQuality=args.quality
         return {quality:args.quality}
       })},
-      bake_walk: {about:'本机 Cycles 烘焙全表面光照和 HDR 反射探针。可指定房间，默认全屋。同步执行，建议分房间。',may:['bakeSize','room','scheme','samples','dryRun'],run:args=>edit(args,async p=>{
+      bake_walk: {about:'本机 Cycles 烘焙高画质模式的全表面光照和 HDR 反射探针，不更新照片级画面（用 photo_update）。可指定房间，默认全屋。同步执行，建议分房间。',may:['bakeSize','room','scheme','samples','dryRun'],run:args=>edit(args,async p=>{
         const rooms=args.room?[findRoom(p,args.room)]:p.rooms
         const samples=args.samples??12
         if(samples>128) throw Error('漫游采样上限为 128')

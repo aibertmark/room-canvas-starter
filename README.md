@@ -230,6 +230,10 @@ uv pip install --python private/photo-studio/.venv/bin/python -r blender/photo_r
 | `set_walk_quality` | 传入 `quality`，可选 `standard`、`balanced`、`high`。 |
 | `set_walk_sky` | 用 `hdri` 指定已导入的 HDR 或 EXR 文件名，传 `none` 清除。全景仅表示窗外环境。 |
 | `bake_walk` | 本机 Blender Cycles 同步烘焙。可传 `room`，省略时处理全屋。采样数 `samples` 为 1–128，默认 12。先使用 `dryRun: true` 预览范围。 |
+| `photo_guide` | 返回照片级做法，做照片级画面前先读。 |
+| `photo_status` | 查询照片级画面每层是否最新，以及后台更新进度。 |
+| `photo_update` | 在本机后台更新照片级画面。`zones` 省略时只更新过期的楼层，先用 `dryRun: true` 查看范围与时间。 |
+| `photo_stop` | 停止更新，已完成的步骤保留。 |
 
 例如，在已保存的本地项目中，对 ID 为 lounge 的房间运行以下操作。
 
