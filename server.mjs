@@ -351,7 +351,7 @@ export async function savePrivateAsset(name, buffer, { root = here } = {}) {
 
 // Serve only these modules and the current manifest's assets. Never expose a directory.
 const modules = new Map([
-  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','surface-field.js','facade-light.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'plan-tools.js', 'pano-viewer.js', 'render-extras.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
+  ...['main.js','visual.js','stair.js','models.js','ceiling.js','facade.js','walk.js','devices.js','immersive.js','interactions.js','appliances.js','interaction-panel.js','lighting.js','surface-field.js','facade-light.js','studio.js','studio-panel.js', 'detail.js', 'detail-panel.js', 'review-panel.js', 'review.js', 'design.js', 'scene.js', 'surfaces.js', 'furnish.js', 'plan.js', 'plan-tools.js', 'pano-viewer.js', 'photo-walk.js', 'render-extras.js', 'geometry.js', 'editor.js', 'dxf.js', 'mep.js', 'calibrate.js', 'cad.js', 'validate.js', 'style.css']
     .map(name => ['/src/' + name, 'src/' + name]),
   ['/vendor/dxf.js','node_modules/@tarikjabiri/dxf/lib/index.mjs'],
   ...['three.module.js', 'three.core.js']
@@ -1045,6 +1045,12 @@ export async function createViewer({ root = here, example = false, driveId, driv
           await ordinary(folder, true)
           file = await checkAsset(folder, name)
         }
+      }
+      else if (!example && /^\/photo\/[a-z0-9_]{1,40}\.(json|glb|bin)$/i.test(url)) {
+        const folder = path.join(root, 'private', 'photo-walk')
+        await ordinary(folder, true)
+        file = path.join(folder, url.slice(7))
+        await ordinary(file, false, 512 * 1024 * 1024)
       }
       else if (!example && url.startsWith('/renders/')) {
         file = await renderManager.resolveRenderFile(url.slice(9))

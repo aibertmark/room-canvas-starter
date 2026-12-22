@@ -878,8 +878,8 @@ def furnish_luxury_room(room, mats, palette, col_furniture, layout_cfg=None):
             create_box(f"RC_Lux_IslandTop_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.90, 0.86, 1.54, 0.05, 0.0, palette["marble"], col_furniture, bevel=0.01)
             create_box(f"RC_Lux_IslandToe_{rid}", bx0 + 1.72, -(bz0 + 1.48), elev + 0.04, 0.76, 1.42, 0.08, 0.0, palette["brass"], col_furniture)
             create_box(f"RC_Lux_KitTall_{rid}", bx0 + 0.92, -(bz0 + 2.18), elev + 1.15, 1.58, 0.56, 2.30, 0.0, wood_mat, col_furniture, bevel=0.01)
-        # 客卫东侧整幅美国黑胡桃木连纹护墙板（含隐形门视觉，位于电梯右侧/北侧）
-        create_box(f"RC_Lux_BathWalnut_{rid}", bx0 + 1.88, -(bz0 + 3.55), elev + h * 0.5, 0.04, 2.10, h - 0.06, 0.0, wood_mat, col_furniture, bevel=0.004)
+        # 客卫东侧整幅美国黑胡桃木连纹护墙板（含隐形门视觉，位于电梯右侧/北侧）；只铺到客卫墙角，不伸进厨房
+        create_box(f"RC_Lux_BathWalnut_{rid}", bx0 + 1.88, -(bz0 + 3.845), elev + h * 0.5, 0.04, 1.49, h - 0.06, 0.0, wood_mat, col_furniture, bevel=0.004)
         # 2. 中轴西侧：正中电梯 + 上/下双跑弧形楼梯（支持 render.layout 实时调整位置、方向与造型）
         ex = bx0 + float(lay.get("elevatorX", 1.62))
         ez = bz0 + float(lay.get("elevatorZ", 6.27))

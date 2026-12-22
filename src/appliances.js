@@ -2,6 +2,19 @@ import * as T from 'three'
 import {catalog,identify,supported,stateFor,setState,sceneState,recommend,linkedDevices} from './interactions.js'
 
 const rad=Math.PI/180
+// Flames, water, air and running screens also sit on this layer, so the photo view can draw them over its baked picture.
+// Parts that open. The photo walk moves the matching baked geometry: object -> {rest, inside?, glow?}.
+// rest is the closed local matrix the bake was made with, inside is the body whose interior is revealed.
+export const movers=new Map()
+export function mover(object,info={}) {
+  object.updateMatrix()
+  movers.set(object,{rest:object.matrix.clone(),...info})
+  return ()=>movers.delete(object)
+}
+// Small lights that switch on in the walk, also shown in the photo view: light -> {gain, down?}.
+export const glows=new Map()
+export const effectLayer=7
+const effect=o=>{o.traverse(v=>v.layers.enable(effectLayer));return o}
 const charcoal=0x263138, ivory=0xe1e4de, steel=0x9fa9aa, brass=0xb69365
 function group(parent,x=0,y=0,z=0) {
   const g=new T.Group()
@@ -95,7 +108,7 @@ export function applianceModel(item) {
     const n=type==='shower'?9:1,len=tap?h*.83:h*.28
     for(let i=0;i<n;i++) {
       const flow=box(water,type==='coffee'?0x814421:0x80c5e2,.009,len,.009,(i-(n-1)/2)*w*.1,-len/2,0)
-      Object.assign(flow.material,{transparent:true,opacity:.8})
+      Object.assign(effect(flow).material,{transparent:true,opacity:.8})
     }
     a.push((s,f,dt,now)=>{water.visible=s.power;water.scale.y=.98+.03*Math.sin(now*.044);water.scale.x=.8+s.level*.003})
   } else if(fx==='lid') {
@@ -162,6 +175,35 @@ export function builtInMotion(item,part) {
     return {pivot:[x-.2,y,d/2],axis:'y',angle:-1.6}
   }
 }
+// Where water leaves the real model, in item coordinates: [x, y, z, fall]. Falls back to the drawn-in shape.
+function outlets(g,item,type) {
+  const [w,h,d]=item.size||[.9,.8,.9],sink=/水槽/.test(item.name)
+  if(type==='shower') return [-.1,-.05,0,.05,.1].flatMap(x=>[-.07,0,.07].map(z=>[x,h-.06,z,h-.1]))
+  g.updateMatrixWorld(true)
+  const inside=new T.Matrix4().copy(g.matrixWorld).invert()
+  const at=name=>{const o=g.getObjectByName(name);return o&&new T.Box3().setFromObject(o).applyMatrix4(inside)}
+  const tip=at('tip'),tap=at('FAUCET'),brass=at('brass')
+  if(tip) return [[(tip.min.x+tip.max.x)/2,tip.min.y+.004,(tip.min.z+tip.max.z)/2,sink?tip.min.y-h:.19]]
+  if(tap) return [-1,1].map(s=>[s*(tap.max.x-.02),1.006,-.068,.13])
+  if(brass) return [[0,1.072,-.052,.21]]
+  if(g.getObjectByName('Cylinder005')) return [[w*.04,1.02,-.065,.1]]
+  if(type==='bar') return [[w/2-.36,1.16,.01,.245]]
+  return (sink?[-w*.14]:w>1.35?[-w/4,w/4]:[0]).map(x=>[x,sink?h+.34:1.06,-d/2+(sink?.25:.21),sink?.33:.1])
+}
+// Soft-edged streak for moving air, so the sheets never read as cards.
+let streak
+function wisp() {
+  if(streak) return streak
+  const n=32,data=new Uint8Array(n*n*4)
+  for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
+    const u=(x+.5)/n*2-1,v=(y+.5)/n*2-1
+    data.fill(255*(1-u*u)**2*(1-v*v),(y*n+x)*4,(y*n+x)*4+4)
+  }
+  streak=new T.DataTexture(data,n,n)
+  streak.magFilter=streak.minFilter=T.LinearFilter
+  streak.needsUpdate=true
+  return streak
+}
 export function builtInEffects(g,item,moving) {
   const [w,h,d]=item.size||[.9,.8,.9],type=identify(item),animations=[]
   for(const {pivot,axis,angle} of moving) animations.push((s,f)=>{pivot.rotation[axis]=angle*f})
@@ -177,31 +219,29 @@ export function builtInEffects(g,item,moving) {
     }
   }
   if(['shower','faucet'].includes(type)||type==='bar'&&/水吧/.test(item.name)) {
-    const shower=type==='shower',sink=/水槽/.test(item.name),bar=type==='bar'
-    const top=shower?h-.11:bar?1.16:sink?h+.34:1.06
-    const z=shower?-d/2+.36:bar?.01:-d/2+(sink?.25:.21)
-    const len=shower?h-.15:bar?.245:sink?.33:.1
-    const xs=shower?[-.08,-.04,0,.04,.08]:bar?[w/2-.36]:sink?[-w*.14]:w>1.35?[-w/4,w/4]:[0]
-    for(const x of xs) {
-      const jet=box(g,0x6fbddd,.009,len,.009,x,top-len/2,z)
+    const water=new T.MeshBasicMaterial({color:0xc4dde6,transparent:true,opacity:.62,depthWrite:false}),thin=type==='shower'?.0022:.0055
+    for(const [x,y,z,fall] of outlets(g,item,type)) {
+      const jet=effect(new T.Mesh(new T.CylinderGeometry(thin,thin*.8,fall,8,1,true),water))
+      jet.position.set(x,y-fall/2,z);g.add(jet)
       jet.visible=false
-      animations.push(s=>{jet.visible=s.power;jet.scale.x=.4+s.level*.01})
+      animations.push((s,f,dt,now=0)=>{jet.visible=s.power;jet.scale.x=jet.scale.z=(.5+s.level*.006)*(1+.12*Math.sin(now*.03+x*90+z*50))})
     }
   }
   if(type==='hob') {
     // 每个灶眼一圈蓝色火苗，顶端偏橙，强度随火力变化。
-    const burners=/灶台/.test(item.name)?[-.2,.2]:[-w*.25,w*.25],top=/灶台/.test(item.name)?h+.036:h+.026
+    const real=!!g.getObjectByName('burner_cap'),burners=real?[-.293,.293]:/灶台/.test(item.name)?[-.2,.2]:[-w*.25,w*.25],top=real?h+.034:/灶台/.test(item.name)?h+.036:h+.026
     const flame=new T.MeshBasicMaterial({color:0x4f8dff,transparent:true,opacity:.85,depthWrite:false})
     const tip=new T.MeshBasicMaterial({color:0xff9a3c,transparent:true,opacity:.75,depthWrite:false})
     const light=new T.PointLight(0x6f9bff,0,1.2,2)
-    light.position.set(0,top+.12,.01);g.add(light)
+    light.position.set(0,top+.12,.01);g.add(light);glows.set(light,{gain:.05})
     for(const x of burners) {
-      const fire=group(g,x,top,/灶台/.test(item.name)?.01:0)
+      const fire=group(g,x,top,real?-.129:/灶台/.test(item.name)?.01:0)
       for(let i=0;i<14;i++) {
         const a=i/14*Math.PI*2,tongue=group(fire,Math.cos(a)*.055,0,Math.sin(a)*.055)
         const blue=new T.Mesh(new T.ConeGeometry(.009,.04,6),flame);blue.position.y=.02;tongue.add(blue)
         const end=new T.Mesh(new T.ConeGeometry(.005,.02,6),tip);end.position.y=.048;tongue.add(end)
         tongue.userData.phase=i*1.7
+        effect(tongue)
       }
       fire.visible=false
       animations.push((s,f,dt,now=0)=>{
@@ -221,23 +261,24 @@ export function builtInEffects(g,item,moving) {
     panel.position.set(0,-.012,0);g.add(panel)
     animations.push(s=>panel.material.emissive.setHex(s.power?0xfff1d6:0).multiplyScalar(s.level/60))
     const lamp=new T.SpotLight(0xfff1d6,0,1.6,Math.PI/3,.6,1.5)
-    lamp.position.set(0,-.02,0);lamp.target.position.set(0,-1,0);g.add(lamp,lamp.target)
+    lamp.position.set(0,-.02,0);lamp.target.position.set(0,-1,0);g.add(lamp,lamp.target);glows.set(lamp,{gain:.16,down:1})
+    effect(panel)
     animations.push(s=>{lamp.intensity=s.power?s.level*.03:0})
   }
   if(type==='ac'&&/出风口/.test(item.name)) {
     // 出风示意：风口下方几缕淡蓝气流向下飘散。
-    const air=group(g,0,0,0),mat=new T.MeshBasicMaterial({color:0xbfe3f5,transparent:true,opacity:0,depthWrite:false,side:T.DoubleSide})
+    const air=group(g,0,0,0),mat=new T.MeshBasicMaterial({color:0xbfe3f5,transparent:true,opacity:0,depthWrite:false,side:T.DoubleSide,alphaMap:wisp()})
     const n=Math.max(3,Math.round(w/.35))
     for(let i=0;i<n;i++) {
       const sheet=new T.Mesh(new T.PlaneGeometry(.2,.55),mat)
       sheet.position.set(-w/2+(i+.5)*w/n,-.3,d*.15);sheet.rotation.x=-.35
-      sheet.userData.phase=i*.9;air.add(sheet)
+      sheet.userData.phase=i*.9;air.add(effect(sheet))
     }
     air.visible=false
     animations.push((s,f,dt,now=0)=>{
       air.visible=s.power
       if(!s.power) return
-      mat.opacity=.1+s.level*.0012
+      mat.opacity=.07+s.level*.0008
       air.children.forEach(m=>{const t=((now*.0006+m.userData.phase)%1);m.position.y=-.12-t*.5;m.scale.y=.6+t*.8})
     })
   }
@@ -319,10 +360,10 @@ export function deviceBank({p,itemHolders,saved,act,texture}) {
     r.bound=bindings
     const videoScreen=mesh=>{
       const backup=mesh.material
-      const active=new T.MeshBasicMaterial({map:texture,toneMapped:false,side:T.DoubleSide})
+      const active=new T.MeshBasicMaterial({map:texture,toneMapped:false,side:T.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-8})
       const off=new T.MeshBasicMaterial({color:0x10171a})
-      updates.push(()=>{active.map=r.video?.readyState>=2?r.film:texture;active.color.setScalar(state.level/80);mesh.material=state.power?active:off})
-      dispose.push(()=>{mesh.material=backup;active.dispose();off.dispose()})
+      updates.push(()=>{active.map=r.video?.readyState>=2?r.film:texture;active.color.setScalar(state.level/80);mesh.material=state.power?active:off;mesh.layers[state.power?'enable':'disable'](effectLayer)})
+      dispose.push(()=>{mesh.material=backup;mesh.layers.disable(effectLayer);active.dispose();off.dispose()})
     }
     if(animated?.screen&&!bindings.some(b=>b.action==='screen')) videoScreen(animated.screen)
     if(type==='tv'&&!animated?.screen&&!item.asset&&!bindings.some(b=>b.action==='screen')) {
@@ -338,6 +379,8 @@ export function deviceBank({p,itemHolders,saved,act,texture}) {
       if(!node) {r.missing.push(b.node);continue}
       if(b.action==='button'||!bindings.some(v=>v.node===b.node&&v.action==='button')) setUse(node,b.trigger)
       if(['rotate','slide','spin'].includes(b.action)) {
+        const forget=b.action==='spin'?null:mover(node,{inside:holder,glow:()=>state.power?r.f*state.level/100:0})
+        if(forget) dispose.push(forget)
         const motion=bindMotion(node,b)
         updates.push(dt=>motion.apply(b.trigger==='power'?r.enabled:r.f,dt,state.level))
         dispose.push(motion.dispose)

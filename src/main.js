@@ -1387,7 +1387,7 @@ function start({ project: initial, source, readOnly, revision }) {
       panel.append(el('p', '暂无渲染记录。点击上方「开始渲染效果图」即可使用本机 Metal GPU 出图。'))
       return
     }
-    for (const job of renderJobs.slice(0, 12)) {
+    for (const job of renderJobs.slice(0, 50)) {
       const card = el('article', '', 'render-card')
       const head = el('header')
       const badgeCls = job.status === 'completed' ? 'badge ok' : job.status === 'failed' ? 'badge err' : 'badge'
@@ -1412,6 +1412,7 @@ function start({ project: initial, source, readOnly, revision }) {
         }, 'mini'))
       } else if (job.status === 'completed' && job.outputUrl) {
         const img = el('img')
+        img.loading = 'lazy'
         img.src = job.outputUrl
         img.alt = '渲染效果图 ' + job.id
         const showPicture = () => {
@@ -3809,7 +3810,7 @@ function start({ project: initial, source, readOnly, revision }) {
   $('#experience').onclick=()=>launchWalk(project.render?.walkQuality)
   function launchWalk(quality){
     if(!project.rooms.length) return notify('请先绘制房间')
-    const id=room||levelEntry(project.rooms,level)?.id||project.rooms[0].id
+    const id=room||levelEntry(project.rooms,level??1)?.id||project.rooms[0].id
     switchMode('real')
     tool=''
     enter(id)
