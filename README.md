@@ -194,12 +194,31 @@ Antigravity、Cursor 与 Claude Desktop 使用 JSON 配置，文件位置见[架
 
 ### 照片级画面
 
-`private/photo-walk/` 中有烘焙数据时，画质菜单会多出「照片级」并默认选中，「写实漫游」和「沉浸体验」都可使用。光照由 Cycles 预先算好，画面仍是可自由走动的三维场景。
+`private/photo-walk/` 中有烘焙数据时，画质菜单会多出「照片级」并默认选中，「写实漫游」「沉浸体验」和「3D 实景」都可使用。光照由 Cycles 预先算好，画面仍是可自由走动的三维场景。
 
 - 门、柜门、抽屉、窗扇和带开合节点的家电会移动对应的烘焙部件，窗帘、电梯门与轿厢、火苗、水流、屏幕等由实时模型叠加。
 - 灯具的光另存一份（清单中 `lamp` 为真）时，昼夜切换、灯光亮度与色温、布帘和纱帘都会改变照片级画面的明暗，按房间分别折算。同一房间的筒灯、灯带和主灯共用一个亮度，不逐盏区分。没有这份数据的分区，夜晚显示实时画面。
+- 「3D 实景」俯视时按窗台高度剖开墙体，下方楼层为实时画面。编辑家具、材质和水电，或设计与烘焙结果不一致时，自动换回实时画面。可在「照片级」面板关闭。
 - VR、乘电梯途中，以及没有烘焙数据的空间显示实时画面。
-- 数据由 `manifest.json`、按分区命名的 GLB 与光照贴图组成，属于个人项目素材，不进入仓库。改动几何、陈设或材质后需重新烘焙。`walk_status` 的 `stale` 不检查这部分数据。
+- 数据由 `manifest.json`、按分区命名的 GLB 与光照贴图组成，属于个人项目素材，不进入仓库。改动几何、陈设或材质后需重新烘焙。`walk_status` 的 `stale` 不检查这部分数据，请看 `photo_status`。
+
+#### 更新
+
+工具栏的「照片级」按钮列出每个楼层是否最新。点「更新照片级画面」后在本机后台计算，每层约 40 分钟（Apple M4）。可以随时停止，下次接着算。全部完成后才换上新画面。
+
+AI 客户端使用 `photo_status`、`photo_update`、`photo_stop`，并先读 `photo_guide`。它返回 [照片级做法](skills/photoreal/SKILL.md)，包含流程、材质与灯光思路、常见问题和验收标准。
+
+更新需要 Blender 5.2、至少 3 GB 可用磁盘，以及一次性的 Python 环境。
+
+```bash
+uv venv --python 3.13 private/photo-studio/.venv
+```
+
+```bash
+uv pip install --python private/photo-studio/.venv/bin/python -r blender/photo_requirements.txt
+```
+
+分区、灯光基准和布置脚本保存在 `private/photo-studio/`。新项目没有这些文件，要先按「照片级做法」里的“新户型”设置。Blender 不在 `/Applications` 时，用环境变量 `RC_OCIO` 指定它的 `config.ocio`。
 
 ### 通过 MCP 配置
 
@@ -211,6 +230,10 @@ Antigravity、Cursor 与 Claude Desktop 使用 JSON 配置，文件位置见[架
 | `set_walk_quality` | 传入 `quality`，可选 `standard`、`balanced`、`high`。 |
 | `set_walk_sky` | 用 `hdri` 指定已导入的 HDR 或 EXR 文件名，传 `none` 清除。全景仅表示窗外环境。 |
 | `bake_walk` | 本机 Blender Cycles 同步烘焙。可传 `room`，省略时处理全屋。采样数 `samples` 为 1–128，默认 12。先使用 `dryRun: true` 预览范围。 |
+| `photo_guide` | 返回照片级做法，做照片级画面前先读。 |
+| `photo_status` | 查询照片级画面每层是否最新，以及后台更新进度。 |
+| `photo_update` | 在本机后台更新照片级画面。`zones` 省略时只更新过期的楼层，先用 `dryRun: true` 查看范围与时间。 |
+| `photo_stop` | 停止更新，已完成的步骤保留。 |
 
 例如，在已保存的本地项目中，对 ID 为 lounge 的房间运行以下操作。
 

@@ -6,6 +6,8 @@
 2. **大模型 + Blender MCP 语义软装与视觉自检**：打开 `private/scene.blend` 后，由 Antigravity / Codex / Claude 通过 Blender MCP 调用 BlenderKit、Poly Haven CC0 资产库及 [blender/assets_helper.py](../blender/assets_helper.py) 进行资产标准化、布光和视口截图自检。
 3. **GLB 同步回显**：将确认摆放的家具模型导出为轻量化 `.glb` 放进 `private/assets/`，并在 `private/project.json` 的 `items[]` 中绑定，即可在 Room Canvas 网页 Three.js 中实时交互查看。
 
+要做照片级漫游或效果图，先读[照片级做法](../skills/photoreal/SKILL.md)，或通过 Room Canvas MCP 调用 `rc_blender_and_render` 的 `photo_guide`。
+
 ---
 
 ## 坐标系与集合约定

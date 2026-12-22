@@ -15,6 +15,10 @@
 
 新增或替换家具与设备时，优先匹配已有真实 GLB，再搜索 BlenderKit、Poly Haven 等许可允许的模型。核实尺寸、朝向、贴图和交互节点。定制件可组合实物素材并保留加工参数。缺少合适素材时明确标注程序模型。
 
+## 照片级画面
+
+用户要照片级、写实渲染，或要更新照片级画面时，先完整阅读 [skills/photoreal/SKILL.md](skills/photoreal/SKILL.md)，按其中的流程和验收标准做。通过 MCP 时，`rc_blender_and_render` 的 `photo_guide` 返回同一份内容。
+
 ## 资料边界
 
 - 用户特定的测量、地点、设备、样板、照片、导出、来源索引和缓存只进 `private/`。不要把本机路径写进仓库文件。

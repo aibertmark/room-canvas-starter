@@ -1,5 +1,5 @@
 import {hingeAtEnd, opensOut} from './geometry.js'
-import {applianceModel,builtInMotion,builtInEffects} from './appliances.js'
+import {applianceModel,builtInMotion,builtInEffects,movers} from './appliances.js'
 import { immerse } from './immersive.js'
 import { archParts, facadeDefaults } from './facade.js'
 import { hiddenGap, slidingDoor } from './walk.js'
@@ -13,6 +13,7 @@ import {cabinetReview} from './review.js'
 import {modelMaterials} from './models.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {ambientPass,roomLighting,washMesh} from './lighting.js'
+import {photoManifest,photoWalk,roomBalance} from './photo-walk.js'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -1663,6 +1664,48 @@ export function createScene(host, project, {
   }
 
   let post=null,aoFailed=false
+  // The baked picture replaces the live one while its floor matches the design and nothing is being edited.
+  let photo=null,photoInfo=null,photoWait=null,photoVersion
+  const paper=new THREE.Color()
+  function drawPhoto(topLevel) {
+    const fresh=state.photo
+    if(!fresh?.size||state.mode!=='real'||state.route||state.dragItems||draggingStair) return false
+    if(fresh.version!==photoVersion) {photo?.dispose();photo=photoInfo=photoWait=null;photoVersion=fresh.version}
+    if(!photoInfo) {
+      const asked=photoInfo=photoManifest().then(info=>{if(photoInfo===asked){photoInfo=info||{sets:[]};redraw()}})
+      return false
+    }
+    if(!photoInfo.sets?.length) return false
+    const host=active||rooms.find(r=>r.level===topLevel&&fresh.has(r.data.id)&&photoInfo.sets.some(s=>r.data.id in s.rooms))
+    const id=host?.data.id
+    photo??=photoWalk({renderer,info:photoInfo,failed(err){if(!disposed){console.error(err);redraw()}}})
+    if(!id||!fresh.has(id)||!photo.covers(id)||(state.lighting==='night'&&!photo.dims(id))) return false
+    const usable=photo.ready(id),loading=photo.loading
+    if(loading&&loading!==photoWait) {photoWait=loading;loading.then(redraw,redraw)}
+    if(!usable) return false
+    const level=host.level,open=active?smoothstep(travel,.6,.98):0
+    const cuts=open===1?[]:rooms.filter(r=>r.level===level).map(r=>{
+      const box=[r.bounds.x,r.bounds.z,r.bounds.maxX,r.bounds.maxZ],h=r.data.height
+      if(['courtyard','terrace'].includes(r.data.kind)) return {box,sill:r.elev+h+.6,top:r.elev+h+.6}
+      // Facade walls stand outside the room but are cut with it.
+      return {box,wall:.4,sill:r.elev+lerp(Math.min(.72,h*.38),h+.6,open),top:r.elev+h+lerp(-(r.data.ceiling?.drop||0)-.1,.6,open)}
+    })
+    const under=show=>{
+      const seen=[...rooms.map(r=>[r.root,r.level]),...customWalls.map(w=>[w.root,w.level])].map(([root,lv])=>[root,root.visible,lv])
+      for(const [root,was,lv] of seen) root.visible=was&&lv<level
+      const dim=state.lighting==='night'?.08:1,lamps=[[sky,sky.intensity],[sun,sun.intensity]],env=scene.environmentIntensity
+      for(const [l,v] of lamps) l.intensity=v*dim
+      scene.environmentIntensity=env*dim
+      show()
+      for(const [l,v] of lamps) l.intensity=v
+      scene.environmentIntensity=env
+      for(const [root,was] of seen) root.visible=was
+    }
+    const light=id=>roomBalance({down:1,cove:1,main:1,...photo.bakedAt(id),k:(photo.bakedAt(id)?.k||3000)*(state.kelvin||3000)/3000},{down:1,cove:1,main:1,k:3000,...photo.bakedAt(id)},{kelvinToColor})
+    if(photo.draw(camera,id,{scene,movers,light:{night:state.lighting==='night',room:light},
+      above:cuts.length?{cuts,under,background:paper.copy(scene.background).multiplyScalar(state.lighting==='night'?.12:1.15)}:null})) redraw()
+    return true
+  }
   function toggleCabinet(id,focus=false) {
     const entry=itemHolders.get(id)
     if (!entry?.cabinet) return false
@@ -1923,7 +1966,8 @@ export function createScene(host, project, {
       p.el.style.display = ''
     }
     animateCabinets(now)
-    if(state.ao && camera===lens && travel>.98 && state.mode==='real' && !state.route && !aoFailed && renderer.extensions.has('EXT_color_buffer_float')) {
+    if(drawPhoto(topLevel)) { /* drawn */ }
+    else if(state.ao && camera===lens && travel>.98 && state.mode==='real' && !state.route && !aoFailed && renderer.extensions.has('EXT_color_buffer_float')) {
       try {
         post??=ambientPass(renderer,scene,camera)
         post.draw(width,height)
@@ -2251,6 +2295,7 @@ export function createScene(host, project, {
     closeTour?.()
     disposed = true
     exterior?.dispose()
+    photo?.dispose()
     cancelAnimationFrame(frame)
     handlers.abort()
     observer.disconnect()
@@ -2349,6 +2394,8 @@ export function createScene(host, project, {
 
   function startExperience(id,scheme,commit,quality) {
     if(closeTour||disposed) return
+    // The walk loads its own copy; keep one in memory at a time.
+    photo?.dispose();photo=null;photoWait=null
     heldWalk.clear()
     clearFloorHover()
     for(const r of rooms) {r.root.visible=true;r.section(1,true)}

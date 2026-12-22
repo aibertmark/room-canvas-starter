@@ -688,3 +688,17 @@ test('漫游贴图只接受受管文件，房间几何改动标记烘焙过期',
   m.normalMap='../outside.png'
   assert.throws(()=>validateProject(p),/normalMap/)
 })
+
+test('照片级做法可由工具和资源读取，未配置时说明原因且不启动', async t => {
+  const root = await workspace(t)
+  const { client, call, fails } = await connect(t, { root })
+  const { guide } = await call('rc_blender_and_render', { action: 'photo_guide' })
+  for (const part of ['## 流程', '## 踩过的坑', '## 验收', '## 新户型']) assert.ok(guide.includes(part), part)
+  const { contents } = await client.readResource({ uri: 'roomcanvas://docs/photoreal' })
+  assert.equal(contents[0].text, guide)
+  assert.match(client.getInstructions(), /photo_guide/)
+  assert.equal((await call('rc_blender_and_render', { action: 'photo_status' })).ready, false)
+  assert.deepEqual((await call('rc_blender_and_render', { action: 'photo_update', dryRun: true })).zones, [])
+  await fails('rc_blender_and_render', { action: 'photo_update' }, /还没有照片级配置/)
+  await fails('rc_blender_and_render', { action: 'photo_stop' }, /没有正在进行/)
+})

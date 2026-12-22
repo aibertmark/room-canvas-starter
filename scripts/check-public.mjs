@@ -122,7 +122,27 @@ const allowed = new Set([
   'tests/server.test.mjs',
   'tests/stair.test.mjs',
   'tests/validate.test.mjs',
-  'tests/vision.test.mjs'
+  'tests/vision.test.mjs',
+  'blender/photo_bake.py',
+  'blender/photo_common.py',
+  'blender/photo_denoise.py',
+  'blender/photo_export.py',
+  'blender/photo_flipfix.py',
+  'blender/photo_geom.py',
+  'blender/photo_grade.py',
+  'blender/photo_mats.py',
+  'blender/photo_pack.py',
+  'blender/photo_prep.py',
+  'blender/photo_probe.py',
+  'blender/photo_requirements.txt',
+  'blender/photo_shell.py',
+  'blender/photo_zone.py',
+  'skills/photoreal/SKILL.md',
+  'src/photo-panel.js',
+  'src/photo-walk.js',
+  'src/render/photo-jobs.js',
+  'tests/photo-walk.test.mjs',
+  'tests/photo-jobs.test.mjs'
 ])
 const exampleHash = '4733fd8bacf2364595f96a6d9ea9fcab4ac152776c4a7f62df75555be420bfd4'
 const git = (...args) => execFileSync('git', args, { maxBuffer: 1024 * 1024 * 4 })

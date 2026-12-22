@@ -1,4 +1,5 @@
 import {interactionPanel,writeExperience} from './interaction-panel.js'
+import { photoPanel } from './photo-panel.js'
 import {catalog,identify} from './interactions.js'
 import {styleThemes,styleMaterials} from './visual.js'
 import {batchDialog,geometryDialog,repairDialog,servicesDialog} from './studio-panel.js'
@@ -734,6 +735,8 @@ function start({ project: initial, source, readOnly, revision }) {
       mode = 'plan'
     } else if (tool === 'blender') {
       refreshBlenderStatus()
+    } else if (tool === 'photo') {
+      photo.refresh()
     } else if (tool === 'render') {
       refreshRenderState()
     } else if (mode === 'plan') room = null
@@ -1476,6 +1479,7 @@ function start({ project: initial, source, readOnly, revision }) {
     ].join('\n')
   }
 
+  const photo = photoPanel({ el, button, notify, redraw: render, active: () => tool === 'photo', dirty: () => historyStack.dirty })
   function blenderPanel() {
     const st = blenderState
     const card = el('section', '', 'detail')
@@ -3593,6 +3597,7 @@ function start({ project: initial, source, readOnly, revision }) {
     pressed($('#lines'), tool === 'lines')
     pressed($('#cad'), tool === 'cad')
     pressed($('#blender'), tool === 'blender')
+    pressed($('#photo'), tool === 'photo')
     pressed($('#render'), tool === 'render')
     for (const b of all('[data-mode]')) pressed(b, b.dataset.mode === mode)
     for (const b of all('[data-light]')) pressed(b, b.dataset.light === lighting)
@@ -3611,6 +3616,7 @@ function start({ project: initial, source, readOnly, revision }) {
       tool === 'calibrate' ? '测绘尺寸联动校正' :
       tool === 'cad' ? 'CAD 施工图中心（含水电）' :
       tool === 'blender' ? 'Blender 3D 建模与 MCP' :
+      tool === 'photo' ? '照片级画面' :
       tool === 'render' ? '渲染中心与效果图画廊' :
       tool === 'furniture' ? '软装家具与 3D 模型' :
       tool === 'finish' ? '材质与墙面配色' : tool === 'lines' ? '水电三维管路示意' : getRoom(room)?.name || ''
@@ -3625,6 +3631,7 @@ function start({ project: initial, source, readOnly, revision }) {
     if (tool === 'calibrate') calibratePanel()
     if (tool === 'cad') cadPanel()
     if (tool === 'blender') blenderPanel()
+    if (tool === 'photo') photo.draw(panel)
     if (tool === 'render') renderPanel()
     if (tool === 'finish') finishes()
     if (tool === 'furniture') furniturePanel()
@@ -3710,7 +3717,9 @@ function start({ project: initial, source, readOnly, revision }) {
         return switchMode('plan')
       }
     }
-    scene.update({ mode, room, lighting, kelvin, ao, finishes: plans[scheme], route, mepRoom: tool === 'lines' ? (mepRoomId || null) : null, reduced: less, level, dragItems: tool === 'furniture' })
+    // Editing always shows the live model.
+    const baked = readOnly || ['furniture', 'finish', 'lines', 'edit', 'calibrate', 'cad'].includes(tool) ? null : photo.rooms(project, plans[scheme], historyStack.lastJson, !historyStack.dirty)
+    scene.update({ mode, room, lighting, kelvin, ao, finishes: plans[scheme], route, mepRoom: tool === 'lines' ? (mepRoomId || null) : null, reduced: less, level, dragItems: tool === 'furniture', photo: baked })
   }
 
   syncRoomCatalog()
@@ -3748,6 +3757,8 @@ function start({ project: initial, source, readOnly, revision }) {
   }
   $('#cad').onclick = () => show('cad')
   $('#blender').onclick = () => show('blender')
+  $('#photo').hidden = readOnly
+  $('#photo').onclick = () => show('photo')
   $('#render').onclick = () => show('render')
   $('#close').onclick = () => show('')
   $('#undo-btn').onclick = undoAction

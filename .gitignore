@@ -23,6 +23,10 @@
 !/docs/*.md
 !/blender/
 !/blender/*.py
+!/blender/photo_requirements.txt
+!/skills/
+!/skills/photoreal/
+!/skills/photoreal/SKILL.md
 !/cloud/
 !/cloud/*.py
 !/cloud/Dockerfile.runpod

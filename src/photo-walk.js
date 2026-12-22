@@ -3,7 +3,7 @@ import * as T from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 
-const root = '/photo/', PARTS = 40, BODIES = 8, LAMPS = 4
+const root = '/photo/', PARTS = 40, BODIES = 8, LAMPS = 4, CUTS = 12
 
 export async function photoManifest() {
   try {
@@ -205,7 +205,7 @@ export function photoWalk({ renderer, info, failed }) {
       return true
     },
     // effects: live meshes on one layer (flames, water, screens) drawn into the baked picture with correct depth.
-    draw(camera, id, effects) { current?.draw(camera, id, effects) },
+    draw(camera, id, effects) { return current?.draw(camera, id, effects) },
     get area() { return current },
     get loading() { return (waiting || current)?.loading },
     dispose() { waiting?.dispose(); current?.dispose(); waiting = current = null }
@@ -235,6 +235,7 @@ function photoArea({ renderer, info, lut }) {
     uBodies: { value: 0 }, uBody0: { value: Array.from({ length: BODIES }, () => new T.Vector3()) }, uBody1: { value: Array.from({ length: BODIES }, () => new T.Vector3()) },
     uBodyGlow: { value: new Array(BODIES).fill(0) },
     uDay: { value: probes.map(() => new T.Vector3(1, 1, 1)) }, uLit: { value: probes.map(() => new T.Vector3(1, 1, 1)) },
+    uCutN: { value: 0 }, uCuts: { value: Array.from({ length: CUTS }, () => new T.Vector4()) }, uCutY: { value: Array.from({ length: CUTS }, () => new T.Vector3()) },
     uHole: { value: new T.Vector4() }, uHoleWay: { value: new T.Vector3(0, 0, 2) },
     uSky: { value: new T.Vector3(1, 1, 1) }, uOutside: { value: new T.Vector3(1, 1, 1) },
     uLamps: { value: 0 }, uLampAt: { value: Array.from({ length: LAMPS }, () => new T.Vector4()) }, uLampColor: { value: Array.from({ length: LAMPS }, () => new T.Vector3()) }
@@ -272,9 +273,16 @@ function photoArea({ renderer, info, lut }) {
         .replace('#include <color_vertex>', '#include <color_vertex>\n#ifdef USE_COLOR_ALPHA\nvColor.rgb*=vColor.rgb;vColor.a=1.;\n#elif defined(USE_COLOR)\nvColor*=vColor;\n#endif')
       const light = glass ? 'vec3(0.)' : live ? '(mirrored(normal,normal,1.)*.75+mirrored(-normal,-normal,1.)*.35)' : vertex ? 'vLight' : 'texture2D(uLight,vLm).rgb'
       const lamp = glass || live ? '' : vertex ? 'vOwn' : lampMap ? 'texture2D(uOwn,vLm).rgb' : 'vec3(0.)'
+      // Seen from above, walls are cut at sill height and everything else below the ceiling, room by room.
+      const height = group === 'Vo' ? '' : `if(uCutN>0){vec3 cut=uCutY[0];float far=1e9,in0=1.;
+          for(int i=0;i<uCutN;i++){vec2 a=uCuts[i].xy-vWp.xz,b=vWp.xz-uCuts[i].zw;float d=max(max(a.x,a.y),max(b.x,b.y));
+            if(d-uCutY[i].z<far){far=d-uCutY[i].z;in0=d;cut=uCutY[i];}}
+          if(vWp.y>${group === 'A' || group === 'G' ? 'cut.x' : group === 'C' ? '(in0<-.02?cut.y:cut.x)' : 'cut.y'}) discard;}`
       shader.fragmentShader = shader.fragmentShader
+        .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + height)
+        .replace('#include <dithering_fragment>', '#include <dithering_fragment>\n' + (group === 'A' && !seeThrough ? 'if(uCutN>0&&!gl_FrontFacing) gl_FragColor=vec4(vec3(.62,.58,.52)*mix(.3,1.,min(1.,uOutside.x))/uGain,1.);' : ''))
         .replace('#include <envmap_physical_pars_fragment>', '#include <envmap_physical_pars_fragment>\n' + common(probes.length) +
-          (vertex ? 'varying vec3 vLight,vOwn;' : live ? '' : 'varying vec2 vLm;uniform sampler2D uLight,uOwn;') + 'uniform vec3 uOutside,uHoleWay;uniform vec4 uHole;' + 'uniform sampler2D uMirror;uniform vec2 uSize;uniform float uMirrorOn,uPlane,uGain;' +
+          (vertex ? 'varying vec3 vLight,vOwn;' : live ? '' : 'varying vec2 vLm;uniform sampler2D uLight,uOwn;') + 'uniform vec3 uOutside,uHoleWay;uniform vec4 uHole;' + `uniform int uCutN;uniform vec4 uCuts[${CUTS}];uniform vec3 uCutY[${CUTS}];` + 'uniform sampler2D uMirror;uniform vec2 uSize;uniform float uMirrorOn,uPlane,uGain;' +
           `varying float vMoved;uniform int uBodies,uLamps;uniform vec3 uBody0[${BODIES}],uBody1[${BODIES}],uLampColor[${LAMPS}];uniform float uBodyGlow[${BODIES}];uniform vec4 uLampAt[${LAMPS}];`)
         .replace('#include <lights_fragment_maps>', `
           vec3 up=normalize((viewMatrix*vec4(-.25,.75,.6,0.)).xyz);
@@ -287,6 +295,8 @@ function photoArea({ renderer, info, lut }) {
           float seen=vMoved*.7,inner=0.;
           for(int i=0;i<uBodies;i++){vec3 d=min(vWp-uBody0[i],uBody1[i]-vWp);if(min(min(d.x,d.y),d.z)>-.02){seen=max(seen,.4);inner=max(inner,uBodyGlow[i]);}}
           if(seen>0.) lit=max(lit,mirrored(normal,normal,1.)*seen);
+          // From above one also sees backs that stood against a wall in the bake.
+          if(uCutN>0) lit=max(lit,vec3(dot(mirrored(normal,normal,1.),vec3(.2,.7,.1)))*.55*(1.-smoothstep(0.,.05,max(lit.r,max(lit.g,lit.b))*uGain)));
           lit+=vec3(1.,.72,.45)*inner*.3/uGain;
           for(int i=0;i<uLamps;i++){vec3 to=uLampAt[i].xyz-vWp;float d2=dot(to,to)+.004;vec3 l=(viewMatrix*vec4(to,0.)).xyz/sqrt(d2);
             float cone=uLampAt[i].w>.5?smoothstep(.35,.8,to.y/sqrt(d2)):1.;
@@ -361,7 +371,7 @@ function photoArea({ renderer, info, lut }) {
     dusk = dusk === null ? night : dusk + (night - dusk) * step
     if (Math.abs(night - dusk) < .002) dusk = night
     const moon = (k, r, g, b) => want.set(1 + (r - 1) * night, 1 + (g - 1) * night, 1 + (b - 1) * night).multiplyScalar(k)
-    let moved = !settled
+    let moved = dusk === null || !settled
     const ease = (v, to) => {
       const far = v.distanceTo(to)
       if (far < 1e-5) return
@@ -381,7 +391,7 @@ function photoArea({ renderer, info, lut }) {
       mix.uniforms.day.value = uniforms.uDay.value[b.i]; mix.uniforms.lit.value = uniforms.uLit.value[b.i]
       shade(mix, b.mixed)
     }
-    settled = true
+    settled = !moved
     return dusk
   }
 
@@ -472,6 +482,18 @@ function photoArea({ renderer, info, lut }) {
     renderer.autoClear = autoClear
   }
 
+  // Floors below the baked one come from the live scene, into the same picture and with shared depth.
+  function beneath(camera, live, show, shadows) {
+    const { autoClear } = renderer, { background } = live
+    renderer.autoClear = false
+    renderer.shadowMap.enabled = shadows
+    live.background = null
+    show(() => renderer.render(live, camera))
+    live.background = background
+    renderer.shadowMap.enabled = false
+    renderer.autoClear = autoClear
+  }
+
   // Drawn curtains and an open lift exist only in the live scene; hang them in the photo while they show.
   function hang(meshes, hole) {
     const now = new Set(meshes)
@@ -521,7 +543,7 @@ function photoArea({ renderer, info, lut }) {
   return {
     id: info.id, ready, loading, scene, parts,
     draw(camera, id, effects) {
-      const room = info.rooms[id] || Object.values(info.rooms)[0], toneMapping = renderer.toneMapping, exposure = grade.uniforms.exposure
+      const above = effects?.above, all = Object.values(info.rooms), room = above ? { exposure: all.reduce((s, r) => s + r.exposure, 0) / all.length } : info.rooms[id] || all[0], toneMapping = renderer.toneMapping, exposure = grade.uniforms.exposure
       renderer.toneMapping = T.NoToneMapping
       // Eyes adapt to a room whose lamps are down. Sunlit rooms (negative exposure) are bright without them.
       const night = balance(effects?.light), lamp = info.lamp && effects?.light?.room(id)?.lamp
@@ -538,6 +560,10 @@ function photoArea({ renderer, info, lut }) {
       renderer.shadowMap.enabled = false
       sky.position.setFromMatrixPosition(camera.matrixWorld)
       sky.updateMatrixWorld()
+      sky.visible = !above
+      scene.background = above ? above.background : null
+      uniforms.uCutN.value = Math.min(CUTS, above?.cuts.length || 0)
+      above?.cuts.slice(0, CUTS).forEach(({ box, sill, top, wall = 0 }, i) => { uniforms.uCuts.value[i].set(...box); uniforms.uCutY.value[i].set(sill, top, wall) })
       parts.update(effects?.movers, scene, camera)
       hang(effects?.meshes, effects?.hole)
       glow(effects?.glows, camera)
@@ -547,7 +573,8 @@ function photoArea({ renderer, info, lut }) {
       renderer.setRenderTarget(target)
       renderer.clear()
       renderer.render(scene, camera)
-      if (effects) overlay(camera, effects)
+      if (above?.under) beneath(camera, effects.scene, above.under, wasAuto)
+      if (effects?.layer !== undefined) overlay(camera, effects)
       bright.uniforms.map.value = target.texture
       shade(bright, bloomA)
       for (const k of [1, 3]) {
@@ -561,6 +588,8 @@ function photoArea({ renderer, info, lut }) {
       renderer.toneMapping = mapping
       renderer.shadowMap.enabled = wasAuto
       renderer.shadowMap.needsUpdate = shadows
+      // Tells a caller that draws on demand whether the picture is still easing towards its final light.
+      return !settled || Math.abs(goal - exposure.value) > goal * .004
     },
     dispose() { closed = true; release() }
   }
