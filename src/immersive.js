@@ -1,5 +1,6 @@
+import {photoManifest,photoWalk,roomBalance} from './photo-walk.js'
 import {walkLighting} from './lighting.js'
-import {deviceBank} from './appliances.js'
+import {deviceBank,effectLayer,glows,mover,movers} from './appliances.js'
 import {catalog} from './interactions.js'
 import * as T from 'three'
 import {roomLevel,roomElevation,formatLevel,roomArea,roomBounds} from './geometry.js'
@@ -82,7 +83,7 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
   }
   for(const item of p.items) if(item.cabinetState) doors['cab:'+item.id]??=item.cabinetState.open
   for(const r of p.rooms) settings[r.id]={...mood('回家'),k:initial.kelvin||3500,...r.experience,...(restore?saved.rooms?.[r.id]:{})}
-  let night=(restore?saved.night:null)??p.experience?.night??initial.night,show=(restore?saved.show:null)??p.experience?.show??true,rotate=p.experience?.rotate??true
+  let night=(restore?saved.night:null)??p.experience?.night??initial.night,borrowedDay=false,show=(restore?saved.show:null)??p.experience?.show??true,rotate=p.experience?.rotate??true
   let room=p.rooms.find(r=>r.id===id)||p.rooms[0],pos,yaw=0,pitch=-.06
   let tour=null,trip=null,carAt=stops.find(s=>s.level===saved.car)||stops[0],sound=false,closed=false,xr
   const modal=document.createElement('dialog')
@@ -115,7 +116,7 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
   const message=text=>{ $('.rt-note').textContent=text;noticeUntil=performance.now()+3000 }
   function save() {
     try {
-      localStorage.setItem(key,JSON.stringify({version,units:bank.snapshot(),rooms:settings,doors,night,show,car:carAt?.level}))
+      localStorage.setItem(key,JSON.stringify({version,units:bank.snapshot(),rooms:settings,doors,night:night||borrowedDay,show,car:carAt?.level}))
     } catch {message('浏览器未允许保存，本次体验仍可继续')}
   }
   const setShow=()=>{nav.showSamples=show}
@@ -124,6 +125,16 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
   const world=devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders})
   const bank=deviceBank({p,itemHolders,saved:saved.units,act,texture:world.texture})
   bank.update(0,0)
+  // 照片级画面的灯光与日光分开烘焙，按各房间当前设置相对烘焙时的设置折算。
+  const curtained=new Set(world.targets.filter(v=>v.key==='curtain').map(v=>v.r.id))
+  const roomLight=id=>settings[id]&&roomBalance(settings[id],{...settings[id],...photo.bakedAt(id)},{kelvinToColor,curtained:curtained.has(id)})
+  const shut=[]
+  for(const {cabinet:c,holder} of itemHolders.values()) if(c) for(const pivot of c.groups.values()) {
+    const z=pivot.position.z,turn=pivot.rotation.y
+    if(c.progress) {if(pivot===c.groups.get('drawer')) pivot.position.z=0;pivot.rotation.y=0}
+    shut.push(mover(pivot,{inside:holder}))
+    pivot.position.z=z;pivot.rotation.y=turn
+  }
   setShow()
   for(const [key,e] of itemHolders) if(e.cabinet&&!!e.cabinet.target!==!!doors['cab:'+key]) toggleCabinet(key)
   function spawn(r,near) {return nav.spawn(r,near)}
@@ -359,7 +370,7 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
       slider.onchange=()=>{save();controls()}
       row.append(label,slider,value);area.append(row)
     }
-    btn(items,night?'切换白天':'切换夜晚',()=>{night=!night;save();controls()})
+    btn(items,night?'切换白天':'切换夜晚',()=>{night=!night;borrowedDay=false;save();controls()})
     btn(items,'灯光总开关',()=>act(room,'power'),t.main||t.down||t.cove)
     const available=k=>world.targets.some(v=>v.r===room&&v.key===k&&(show||!v.sample))
     for(const [k,label] of Object.entries({curtain:'布帘',sheer:'纱帘',window:'窗扇',tv:'电视',ac:'空调',bar:'迷你吧',fridge:'冰箱'})) {
@@ -416,7 +427,7 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
     }
     if(initial.commit) btn(options,'写回项目与 MCP',async()=>{
       if(trip||!confirm('将设备和环境状态随当前项目的全部修改一起保存？')) return
-      const ok=await initial.commit({units:bank.snapshot(),settings,doors,nav,night,show,rotate})
+      const ok=await initial.commit({units:bank.snapshot(),settings,doors,nav,night:night||borrowedDay,show,rotate})
       message(ok?'已写入本机项目':'未写入，请检查项目保存提示')
     })
     const s=stopHere()
@@ -435,13 +446,13 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
       for(const v of nav.doors) {v.sliding=slidingDoor(v.o);v.pose(0)}
       for(const k of Object.keys(doors)) delete doors[k]
       for(const [id,e] of itemHolders) if(e.cabinet?.target) toggleCabinet(id)
-      night=initial.night;show=true;setShow();save();controls()
+      night=initial.night;borrowedDay=false;show=true;setShow();save();controls()
     })
   }
   for(const name of Object.keys(presets)) btn($('.rt-moods'),name,()=>{
     if(trip) return
     bank.scene(name)
-    night=['睡眠','观影','回家'].includes(name)
+    night=['睡眠','观影','回家'].includes(name);borrowedDay=false
     for(const r of p.rooms) Object.assign(settings[r.id],mood(name))
     if(name==='离家') for(const v of nav.doors) if(v.level!==level()||segmentGap(pos,v.left,v.right)>.24) doors[v.id]=false
     if(world.video.src) {
@@ -781,7 +792,13 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
     horizon.visible=!p.render?.walkSky||night||quality.value==='standard'
     if(now-shadowTime>150) {shadowTime=now;renderer.shadowMap.needsUpdate=true}
     exterior?.set(night||xr||quality.value==='standard'?0:1,1)
-    lighting.draw(rm,daylight,night,xr)
+    const wanted=photo&&quality.value==='photo'&&!observation?.outer&&!xr&&!trip
+    const live=!wanted?'':photo.covers(room.id)?night&&!photo.dims(room.id)?'这一区域还没有照片级夜景，先显示实时画面':'':'这里还没有照片级画面，先显示实时画面'
+    if(live!==liveNote) {liveNote=live;if(live) message(live)}
+    if(wanted&&!live&&photo.ready(room.id)) {
+      photo.draw(camera,room.id,{scene,layer:effectLayer,movers,glows,...world.fittings(),light:{night,room:roomLight}})
+    }
+    else lighting.draw(rm,daylight,night,xr)
     if(now-lastMap>80) {
       lastMap=now
       radar($('.rt-map canvas'),nav,level(),pos,yaw,rotate,stops)
@@ -793,6 +810,20 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
   const quality=$('.rt-quality')
   quality.value=initial.quality||p.render?.walkQuality||'standard'
   const lighting=walkLighting({renderer,scene,camera,quality,settings:p.render||{},entries:initial.walkMaps||[],message})
+  let photo,liveNote=''
+  photoManifest().then(info=>{
+    if(closed||!info?.sets?.some(s=>p.rooms.some(r=>r.id in s.rooms))) return
+    quality.add(new Option('照片级','photo'))
+    quality.value='photo'
+    photo=photoWalk({renderer,info,failed(err){
+      if(closed) return
+      console.error(err)
+      message('这一区域的照片级画面载入失败，已使用实时画面')
+    }})
+    // The baked light is a sunset, so start in daylight without changing the saved setting.
+    if(night) {night=false;borrowedDay=true}
+    message('正在载入照片级画面…')
+  })
   const wasFull=!!document.fullscreenElement
   const initialShadows=renderer.shadowMap.autoUpdate
   renderer.shadowMap.autoUpdate=false
@@ -806,13 +837,14 @@ export function immerse({p,exterior,rooms,scene,renderer,canvas,id,sky,sun,lamp,
     if(!wasFull&&document.fullscreenElement) document.exitFullscreen().catch(()=>{})
     renderer.setAnimationLoop(null)
     lighting.dispose()
+    photo?.dispose()
     diffuse.dispose()
     backdrop.removeFromParent()
     for(const m of [ground,horizon]) {m.geometry.dispose();m.material.dispose()}
     renderer.shadowMap.autoUpdate=initialShadows;renderer.shadowMap.needsUpdate=true
     if(xr) xr.end().catch(()=>{})
     renderer.xr.enabled=false
-    audio.close();bank.dispose();world.dispose();rig.removeFromParent()
+    audio.close();for(const fn of shut) fn();bank.dispose();world.dispose();rig.removeFromParent()
     parent.append(canvas);modal.close();modal.remove()
     finish()
   }

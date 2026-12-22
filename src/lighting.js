@@ -313,7 +313,7 @@ export function walkLighting({renderer,scene,camera,quality,settings,entries,mes
 
   return {
     draw(room,daylight,night,xr) {
-      const next=xr?'standard':quality.value
+      const next=xr?'standard':quality.value==='photo'?'high':quality.value
       if(room!==active||next!==level) change(room,next)
       if(!xr) {
         const scale=next==='balanced'?Math.min(1,ratio):ratio

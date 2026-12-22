@@ -1,4 +1,5 @@
 import {identify} from './interactions.js'
+import {mover} from './appliances.js'
 import * as T from 'three'
 import {roomBounds,roomLevel,roomElevation,roomWalls,openingSill} from './geometry.js'
 import {along,doorSegment,distance,clamp,slidingDoor} from './walk.js'
@@ -48,7 +49,7 @@ function drape(g,width,h,z,sheer) {
 }
 
 export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}) {
-  const root=group(scene,[0,0]),targets=[],motions=[],lights=[],samples=[],hidden=[]
+  const root=group(scene,[0,0]),targets=[],motions=[],forget=[],curtains=[],lights=[],samples=[],hidden=[]
   const video=document.createElement('video')
   video.loop=true
   video.muted=true
@@ -136,6 +137,8 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       g.rotation.y=-Math.atan2(b[1]-a[1],b[0]-a[0])
     }
     v.pose=pose
+    // 照片级画面里的门扇在墙厚中间，厚度方向多找一些。
+    pose(0);forget.push(mover(g,{grow:[.03,.03,.16]}))
     animate(()=>doors[v.id],pose)
   }
   for(const v of nav.openings) {
@@ -152,6 +155,7 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
     pane.castShadow=false
     box(panel,.034,o.height,.035,o.width/2-.04,openingSill(o)+o.height/2,-.05,0x433d37)
     target(panel,r,'window','窗扇')
+    forget.push(mover(panel,{grow:[.02,.02,.2]}))
     animate(()=>t.window,f=>panel.position.x=-o.width*.77*f)
     const original=rooms.find(q=>q.data===r)?.meshes.filter(([m])=>m.userData.windowId===o.id)||[]
     for(const [m] of original) {hidden.push(m);m.visible=false}
@@ -159,6 +163,7 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
       const rail=group(g,[0,0])
       target(rail,r,key,key==='sheer'?'纱帘':'布帘')
       animate(()=>t[key],drape(rail,o.width+.14,h,key==='sheer'?.04:.12,key==='sheer'))
+      curtains.push(...rail.children)
     }
   }
   for(const r of p.rooms) {
@@ -264,7 +269,7 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
   const shaft=p._stair?.style.elevator, round=!!p._stair&&shaft!=='none'&&shaft!=='square-glass'
   const square=!!p._stair&&shaft==='square-glass', R=p._stair?.rElev??.5
   const facing=stops[0]?Math.atan2(stops[0].at[0]-stops[0].center[0],stops[0].at[1]-stops[0].center[1]):0
-  const car=group(root,[0,0],0,facing)
+  const car=group(root,[0,0],0,facing),landings=[]
   if(round) {
     const disc=(y,h,color)=>{const m=new T.Mesh(new T.CylinderGeometry(R-.03,R-.03,h,48),new T.MeshStandardMaterial({color,roughness:.55}));m.position.y=y;car.add(m);return m}
     disc(-.025,.05,0x645348);disc(2.1,.08,0xb3a286)
@@ -283,12 +288,15 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
     const room=p.rooms.find(r=>r.id===s.room)
     if(round) {
       // 两扇弧形门贴着玻璃井外侧，各占门洞一半，开门时沿井壁绕圆心滑开。
-      const half=Math.PI/4
+      const half=Math.PI/4,landing={center:[s.center[0],s.elev,s.center[1]],radius:R,yaw,half,open:0,leaves:[]}
+      landings.push(landing)
       for(const sign of [-1,1]) {
         const pivot=group(cab,[0,0])
         const leaf=shell(pivot,R+.012,2.08,1.04,sign>0?0:-half,half,shaft==='bronze-panel'?0x8c6244:0x9d8974)
         if(shaft==='bronze-panel') leaf.children[0].material.emissive.setHex(0x1c1008)
-        animate(()=>s.open,f=>pivot.rotation.y=sign*f*(half+.04))
+        forget.push(mover(pivot,{grow:[.03,.03,.03]}))
+        landing.leaves.push(...leaf.children)
+        animate(()=>s.open,f=>{landing.open=f;pivot.rotation.y=sign*f*(half+.04)})
         target(leaf.children[0],room,'lift','电梯')
         leaf.children[1].userData.use=leaf.children[0].userData.use
       }
@@ -329,6 +337,12 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
   }
   const enclose=on=>{interior.visible=on}
   enclose(false)
+  // 照片级画面里没有的部件：拉上的窗帘，以及开着门的电梯（门扇、轿厢和门洞）。
+  function fittings() {
+    const meshes=curtains.filter(m=>m.scale.x>.12),hole=landings.find(v=>v.open>0)
+    if(hole) {meshes.push(...hole.leaves);car.traverse(m=>{if(m.isMesh) meshes.push(m)})}
+    return {meshes,hole}
+  }
   function update(dt,now,room,show,screenOn) {
     for(const m of samples) m.visible=show
     for(const apply of motions) apply(dt)
@@ -354,6 +368,7 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
     return video.play()
   }
   function dispose() {
+    for(const fn of forget) fn()
     video.pause()
     if(url) URL.revokeObjectURL(url)
     root.removeFromParent()
@@ -361,5 +376,5 @@ export function devices({scene,p,rooms,nav,stops,settings,doors,act,itemHolders}
     root.traverse(o=>{o.userData.cleanup?.();o.geometry?.dispose();o.material?.dispose()})
     texture.dispose();film.dispose()
   }
-  return {root,car,targets,update,play,video,dispose,enclose,texture}
+  return {root,car,targets,fittings,update,play,video,dispose,enclose,texture}
 }
