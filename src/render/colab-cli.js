@@ -97,6 +97,8 @@ export const colabCliBackend = {
         '--env', 'RC_HEIGHT=' + String(job.height),
         '--env', 'RC_DENOISE=' + String(job.denoise),
         '--env', 'RC_CAMERA=' + (job.camera || ''),
+        '--env', 'RC_PROJECTION=' + (job.projection || 'perspective'),
+        '--env', 'RC_REGION=' + (job.region ? job.region.join(',') : ''),
         '-f', workerScript
       ]
       const { stdout } = await runColab(info.binary, execArgs, { signal: ctx.signal, timeout: 900000 })

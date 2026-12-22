@@ -63,6 +63,8 @@ export const colabDriveBackend = {
       width: job.width,
       height: job.height,
       denoise: job.denoise,
+      projection: job.projection || 'perspective',
+      region: job.region || null,
       createdAt: job.createdAt
     }
     const tmpManifest = path.join(queueDir, '.' + job.id + '.json.tmp')

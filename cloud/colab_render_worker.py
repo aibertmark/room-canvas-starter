@@ -81,6 +81,10 @@ def main():
     cam = os.environ.get("RC_CAMERA", "").strip()
     if cam:
         cmd.extend(["--camera", cam])
+    if os.environ.get("RC_PROJECTION") == "panorama":
+        cmd.extend(["--projection", "panorama"])
+    if os.environ.get("RC_REGION", "").strip():
+        cmd.extend(["--region", os.environ["RC_REGION"].strip()])
 
     proc = subprocess.run(cmd, check=False)
     if proc.returncode != 0:

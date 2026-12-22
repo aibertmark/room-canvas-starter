@@ -29,6 +29,19 @@ async function fileExists(filePath) {
   }
 }
 
+/** 局部试渲区域：[x0, y0, x1, y1]，0–1，左上为原点；全图返回 null。 */
+export function normalizeRegion(region) {
+  if (region == null || region === '') return null
+  const bad = () => Object.assign(new Error('局部区域须为 [x0, y0, x1, y1]，取 0–1，且宽高不小于 0.02。'), { status: 400 })
+  if (!Array.isArray(region) || region.length !== 4) throw bad()
+  const r = region.map(Number)
+  if (r.some(v => !Number.isFinite(v))) throw bad()
+  const [x0, y0, x1, y1] = r.map(v => Math.round(v * 10000) / 10000)
+  if (!(x0 >= 0 && y0 >= 0 && x1 <= 1 && y1 <= 1 && x1 - x0 >= 0.02 && y1 - y0 >= 0.02)) throw bad()
+  if (x0 === 0 && y0 === 0 && x1 === 1 && y1 === 1) return null
+  return [x0, y0, x1, y1]
+}
+
 export function createRenderManager({ root, backends = null } = {}) {
   const registry = new Map()
   const defaults = backends || [
@@ -131,7 +144,21 @@ export function createRenderManager({ root, backends = null } = {}) {
     if (camera && !/^[a-z0-9_-]{1,64}$/i.test(camera)) {
       throw Object.assign(new Error('相机 ID 格式不合法。'), { status: 400 })
     }
+    if (raw.projection && !['panorama', 'perspective'].includes(raw.projection)) {
+      throw Object.assign(new Error('画面类型只能是 perspective 或 panorama。'), { status: 400 })
+    }
+    const projection = raw.projection === 'panorama' ? 'panorama' : 'perspective'
+    if (projection === 'panorama') {
+      if (engine !== 'cycles') throw Object.assign(new Error('360° 全景只支持 Cycles。'), { status: 400 })
+      if (width !== height * 2) throw Object.assign(new Error('360° 全景的宽须为高的 2 倍，例如 4096×2048。'), { status: 400 })
+    }
+    const region = normalizeRegion(raw.region)
+    const baseJob = raw.baseJob ? String(raw.baseJob) : ''
+    if (baseJob && !/^job_[a-z0-9_]{1,40}$/i.test(baseJob)) throw Object.assign(new Error('原图任务 ID 不合法。'), { status: 400 })
     return {
+      ...(region ? { region } : {}),
+      ...(region && baseJob ? { baseJob } : {}),
+      projection,
       backend: backendId,
       engine,
       samples,
@@ -163,6 +190,9 @@ export function createRenderManager({ root, backends = null } = {}) {
       height: params.height,
       denoise: params.denoise,
       camera: params.camera || '',
+      projection: params.projection,
+      ...(params.region ? { region: params.region } : {}),
+      ...(params.baseJob ? { baseJob: params.baseJob } : {}),
       status: 'queued',
       progress: 0,
       stage: '排队中…',

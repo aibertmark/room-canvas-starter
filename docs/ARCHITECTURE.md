@@ -91,6 +91,7 @@ scene.update({
 | `rc_plan_mep` | 水电生成与增补、线路复核状态、暖通吊顶与地漏沉箱 |
 | `rc_run_audit` | 分级风险、待补资料与材料造价 |
 | `rc_measure` | 平面两点测距（吸附墙角、墙面、家具边）与家具离墙距离、净距 |
+| `rc_blender_and_render` 的 `asset_qa` | 烘焙前素材体检：`src/render/asset-qa.js` 先查文件，再由 `blender/asset_qa.py` 按烘焙方式建场景，检查缺失贴图、缺 UV、无材质、法线朝里、面重叠与高面数 |
 | `rc_check_circulation` | 同层连续通行与跨层无障碍路径 |
 | `rc_export_cad` | DXF、SVG、CSV，写入 `private/exports/` |
 | `rc_blender_and_render` | Blender 建模、GLB 导出与渲染任务 |
@@ -165,5 +166,7 @@ claude mcp add room-canvas -- node /absolute/path/to/room-canvas-starter/mcp/ser
 ## 漫游光照
 
 `src/blender.js` 将 visualModel 快照传给 `blender/bake_walk.py`，在独立场景里生成房间间接光 PNG 与线性 HDR 环境探针。两项完成后 MCP 事务才登记 `render.walkMaps`。每条记录含 room、light、probe 和 signature。素材需要通过文件类型校验和服务端项目白名单。
+
+`blender/render_scene.py` 支持 `--projection panorama`（水平朝向的 2:1 等距柱状全景，仅 Cycles）和 `--region x0,y0,x1,y1`（只渲染并裁出局部，0–1，左上为原点）。渲染任务记录 `projection`、`region` 与 `baseJob`，网页画廊据此用 `src/pano-viewer.js` 环视全景，并把局部试渲叠在原图上对照。
 
 `src/scene.js` 在原始项目上校验房间签名。`src/lighting.js` 按房间加载有效贴图，切换时丢弃过时的异步结果，夜间优先使用灯具照度。退出时释放漫游纹理和后处理缓存，恢复编辑器的环境、地面材质和像素比例。观察视角不改变导航落脚点。

@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { drive } from '../src/render/drive.js'
 import { flow } from '../src/render/flow.js'
 import { walkJobs } from '../src/render/walk-jobs.js'
+import { assetQa } from '../src/render/asset-qa.js'
 import { walkSignature } from '../src/geometry.js'
 import { bakeWalk, buildBlenderScene, exportBlenderGlb, getBlenderStatus, openInBlender } from '../src/blender.js'
 import { generateBoqCsv, generateCadDxf, generateCadSvg, sheetTitles } from '../src/cad.js'
@@ -996,6 +997,10 @@ export function createTools(store) {
       exportGlb: flag('同时导出 GLB').optional(), collection: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('只导出指定集合').optional(), room: roomKey.optional(), scheme: scheme.optional(), dryRun: dryRun.optional(),
       backend: choice(['local-metal', 'modal', 'runpod', 'colab-cli', 'colab-drive'], '默认 local-metal').optional(), engine: choice(['cycles', 'eevee'], '引擎').optional(), samples: int(1, 4096, '采样').optional(),
       width: int(128, 7680, '像素宽').optional(), height: int(128, 7680, '像素高').optional(), denoise: flag('降噪').optional(), camera: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('机位 ID').optional(), rebuild: flag('渲染前重建场景，默认 true').optional(),
+      projection: choice(['perspective', 'panorama'], 'perspective 普通透视，panorama 输出 2:1 等距柱状 360° 全景（仅 Cycles，宽须为高的 2 倍）').optional(),
+      region: z.array(z.number().min(0).max(1)).length(4).describe('局部试渲 [x0, y0, x1, y1]，0–1，左上为原点，只渲染并输出这部分画面').optional(),
+      baseJob: text(64, '局部试渲对应的整图任务 ID，便于对照').optional(),
+      sceneCheck: flag('asset_qa 是否用 Blender 检查场景，默认 true；false 只查文件').optional(),
       confirmCloud: flag('云端后端与 AI 精修必填。确认用户同意上传场景或图片并可能产生费用').optional(), job: text(64, '任务 ID').optional(), waitSeconds: int(0, 45, '等待任务结束的秒数').optional(),
       position: point3('机位位置').optional(), target: point3('机位看向的点').optional(), name: text(80, '机位名称').optional(), fov: number(15, 120, '视角，度').optional(),
       hdri: text(100, 'private/assets 内的 .hdr/.exr 文件名，none 为清除').optional(), hdriStrength: number(.05, 10, '环境光强度').optional(),
@@ -1112,7 +1117,13 @@ export function createTools(store) {
         store.writable()
         return openInBlender({ root: store.root })
       } },
-      submit: { about: '提交渲染任务。', may: ['backend', 'engine', 'samples', 'width', 'height', 'denoise', 'camera', 'rebuild', 'confirmCloud'], run: async ({ confirmCloud, rebuild = true, ...params }) => {
+      asset_qa: { about: '烘焙或出图前的素材体检：模型和贴图文件缺失或损坏、贴图没有 UV、没有材质、法线朝里、面重叠闪烁、面数过高。按烘焙同样的方式在 Blender 中建场景，约 30 秒，只读。', may: ['scheme', 'sceneCheck'], run: async ({ scheme, sceneCheck = true }) => {
+        if (store.example) throw Error('只读示例没有素材可查。')
+        const { project } = await store.view(scheme)
+        const result = await assetQa({ root: store.root, project, scene: sceneCheck })
+        return { ...result, issues: result.issues.slice(0, 40), ...(result.issues.length > 40 ? { more: result.issues.length - 40 } : {}) }
+      } },
+      submit: { about: '提交渲染任务。projection=panorama 出 360° 全景；region 只渲染局部用于快速试渲。', may: ['backend', 'engine', 'samples', 'width', 'height', 'denoise', 'camera', 'rebuild', 'confirmCloud', 'projection', 'region', 'baseJob'], run: async ({ confirmCloud, rebuild = true, ...params }) => {
         store.writable()
         if (params.backend && params.backend !== 'local-metal' && !confirmCloud) throw Error('云端渲染会上传场景，并可能产生费用。请先征得用户同意，再以 confirmCloud=true 提交。')
         if (params.camera) find((await store.view()).design.project.cameras, params.camera, '机位')

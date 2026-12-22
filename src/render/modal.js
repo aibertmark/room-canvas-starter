@@ -35,7 +35,9 @@ export const modalBackend = {
         samples: job.samples,
         width: job.width,
         height: job.height,
-        denoise: job.denoise
+        denoise: job.denoise,
+        projection: job.projection || 'perspective',
+        region: job.region || null
       })
     })
     const data = await res.json().catch(() => ({}))
