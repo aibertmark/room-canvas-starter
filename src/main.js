@@ -16,7 +16,7 @@ import { ceilingDefaults } from './ceiling.js'
 import { stairCore, stairOptions, suggestStair, withStair, removeStair } from './stair.js'
 import { buildBreakerSchedule, generateArchitecturalMep } from './mep.js'
 import { drawPlan, planCommand } from './plan.js'
-import { assetQaSection, pickRegion } from './render-extras.js'
+import { assetQaSection, pickRegion, renderCloudConfigSection } from './render-extras.js'
 import { halfExtent, localOf, roomAt } from './plan-tools.js'
 import { createScene } from './scene.js'
 
@@ -75,7 +75,7 @@ function start({ project: initial, source, readOnly, revision }) {
   function activeDesign() {
     return { ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) }
   }
-  const layers = { furniture:true, dims:true, underlay:true, cameras:true }
+  const layers = { furniture:true, dims:true, underlay:true, cameras:false }
   let clearance = 0.8
   let ao=true
   const panel = $('#panel')
@@ -98,6 +98,9 @@ function start({ project: initial, source, readOnly, revision }) {
   let renderJobs = []
   let cloudConfig = null
   let renderPollTimer = 0
+  let renderSubTab = 'render'
+  let renderStateLoaded = false
+  let renderStateLoading = false
   let aiBusy = false
   let furnitureRoomId = project.rooms[0]?.id || ''
   let planItemId = null
@@ -745,6 +748,7 @@ function start({ project: initial, source, readOnly, revision }) {
 
   async function refreshRenderState() {
     clearTimeout(renderPollTimer)
+    renderStateLoading = true
     try {
       const [bRes, jRes, cRes] = await Promise.all([
         fetch('/api/render/backends'),
@@ -754,108 +758,19 @@ function start({ project: initial, source, readOnly, revision }) {
       if (bRes.ok) renderBackends = (await bRes.json()).backends || []
       if (jRes.ok) renderJobs = (await jRes.json()).jobs || []
       if (cRes.ok) cloudConfig = (await cRes.json()).config || {}
+      renderStateLoaded = true
       if (tool === 'render') {
         render()
         if (renderJobs.some(j => j.status === 'queued' || j.status === 'running')) {
           renderPollTimer = setTimeout(refreshRenderState, 1100)
         }
       }
-    } catch { /* ignore */ }
-  }
-
-  function buildColabAgentPrompt() {
-    const [w, h] = renderOpts.resolution.split('x')
-    const gpu = cloudConfig?.colabGpu || 'T4'
-    const auth = cloudConfig?.colabAuth || 'oauth2'
-    return [
-      '请使用官方 google-colab-cli（colab）在 Google Colab GPU 上渲染当前 Room Canvas 场景（详见 docs/CLOUD_RENDER.md）：',
-      `1. 检查本机 private/scene.blend（若过期可先运行 Blender build_scene.py 重建）。`,
-      `2. 执行 colab --auth=${auth} new -s rc_render --gpu ${gpu}（若高配 GPU 报 400 配额不足，自动降级为 --gpu T4）。`,
-      '3. 上传文件：colab upload -s rc_render private/scene.blend /content/scene.blend 与 blender/render_scene.py /content/render_scene.py。',
-      `4. 远程渲染：colab exec -s rc_render --env RC_ENGINE=${renderOpts.engine} --env RC_SAMPLES=${renderOpts.samples} --env RC_WIDTH=${w} --env RC_HEIGHT=${h} --env RC_DENOISE=${renderOpts.denoise} --env RC_CAMERA=${renderOpts.camera || ''} -f cloud/colab_render_worker.py。`,
-      '5. 下载成图到 private/renders/ 并务必执行 colab stop -s rc_render 释放 GPU，防止空转消耗算力。'
-    ].join('\n')
-  }
-
-  function renderCloudConfigSection(parent) {
-    const cfg = cloudConfig || {}
-    const id = renderOpts.backend
-    if (id === 'local-metal') return
-
-    const box = el('section', '', 'detail edit-form')
-    const saveCfg = async patch => {
-      try {
-        const res = await fetch('/api/render/config', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(patch)
-        })
-        const data = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(data.error || '保存云端配置失败。')
-        cloudConfig = data.config
-        renderBackends = data.backends || renderBackends
-        notify('云端配置已加密保存至 private/cloud-config.json（不会纳入 Git）。')
-        render()
-      } catch (err) {
-        notify(err.message || '保存配置失败。')
-      }
+    } catch {
+      renderStateLoaded = true
+      if (tool === 'render') render()
+    } finally {
+      renderStateLoading = false
     }
-
-    if (id === 'modal') {
-      const urlIn = el('input')
-      urlIn.placeholder = 'https://your-app--render.modal.run'
-      urlIn.value = cfg.modalEndpointUrl || ''
-      const tokIn = el('input')
-      tokIn.type = 'password'
-      tokIn.placeholder = cfg.hasModalApiToken ? '已保存 Token（留空保持不变）' : '可选 Bearer Token'
-      box.append(
-        el('small', 'Modal Endpoint URL（部署 cloud/modal_blender.py）'), urlIn,
-        el('small', 'Modal Bearer Token'), tokIn,
-        button('保存 Modal 配置', () => saveCfg({ modalEndpointUrl: urlIn.value, modalApiToken: tokIn.value }), 'muted full')
-      )
-    } else if (id === 'runpod') {
-      const epIn = el('input')
-      epIn.placeholder = '例如 x8a9b2c3d4e5'
-      epIn.value = cfg.runpodEndpointId || ''
-      const keyIn = el('input')
-      keyIn.type = 'password'
-      keyIn.placeholder = cfg.hasRunpodApiKey ? '已保存 API Key（留空保持不变）' : 'RunPod API Key'
-      box.append(
-        el('small', 'RunPod Endpoint ID（部署 cloud/Dockerfile.runpod）'), epIn,
-        el('small', 'RunPod API Key'), keyIn,
-        button('保存 RunPod 配置', () => saveCfg({ runpodEndpointId: epIn.value, runpodApiKey: keyIn.value }), 'muted full')
-      )
-    } else if (id === 'colab-cli') {
-      const gpuSel = el('select')
-      for (const g of ['T4', 'L4', 'A100', 'H100', 'G4', 'CPU']) gpuSel.add(new Option(g, g))
-      gpuSel.value = cfg.colabGpu || 'T4'
-      const authSel = el('select')
-      authSel.add(new Option('oauth2（默认浏览器授权）', 'oauth2'))
-      authSel.add(new Option('adc（gcloud 凭据，适合无头 Agent）', 'adc'))
-      authSel.value = cfg.colabAuth || 'oauth2'
-      box.append(
-        el('small', 'Colab 目标 GPU（高配不足自动降级 T4）'), gpuSel,
-        el('small', 'google-colab-cli 认证方式'), authSel,
-        button('保存 Colab CLI 配置', () => saveCfg({ colabGpu: gpuSel.value, colabAuth: authSel.value }), 'muted full'),
-        button('复制大模型 Colab CLI 调度指令', async () => {
-          try {
-            await navigator.clipboard.writeText(buildColabAgentPrompt())
-            notify('已复制官方 colab CLI 调度指令，可直接交给 Antigravity / Codex / Claude 执行。')
-          } catch {
-            notify('无法访问剪贴板，请直接查看 docs/CLOUD_RENDER.md。')
-          }
-        }, 'muted full')
-      )
-    } else if (id === 'colab-drive') {
-      const dirIn = el('input')
-      dirIn.placeholder = '本地 Google Drive 同步文件夹绝对路径'
-      dirIn.value = cfg.colabDrivePath || ''
-      box.append(
-        el('small', '本地 Google Drive 队列目录（配合 cloud/colab_drive_runner.py）'), dirIn,
-        button('保存 Drive 队列路径', () => saveCfg({ colabDrivePath: dirIn.value }), 'muted full')
-      )
-    }
-    parent.append(box)
   }
 
   const cloudDrive={id:'',jobs:[],snapshots:[],images:[],image:'',note:'',job:'',busy:false,connecting:false,turn:0}
@@ -1122,243 +1037,23 @@ function start({ project: initial, source, readOnly, revision }) {
   }
 
   function renderPanel() {
-    panel.append(el('h3', '算力后端与画质'))
-    const form = el('section', '', 'detail edit-form')
-
-    const backendSel = el('select')
-    backendSel.setAttribute('aria-label', '渲染算力后端')
-    const backends = renderBackends.length ? renderBackends : [{ id: 'local-metal', name: '本机 Metal GPU (Blender)', available: true, reason: '检测中…' }]
-    for (const b of backends) {
-      backendSel.add(new Option(b.name + (b.available ? '' : '（未就绪）'), b.id))
+    if (!renderStateLoaded && !renderStateLoading) refreshRenderState()
+    const subTabs = el('div', '', 'tabs render-subtabs')
+    for (const [id, label] of [
+      ['render', '出图与精修'],
+      ['cloud', '烘焙与云端'],
+      ['gallery', `画廊 (${renderJobs.length})`]
+    ]) {
+      const tb = button(label, () => { renderSubTab = id; render() })
+      pressed(tb, renderSubTab === id)
+      subTabs.append(tb)
     }
-    if (backends.some(b => b.id === renderOpts.backend)) backendSel.value = renderOpts.backend
-    else renderOpts.backend = backends[0].id
-    backendSel.onchange = () => { renderOpts.backend = backendSel.value; render() }
-    const activeBackend = backends.find(b => b.id === renderOpts.backend)
-
-    const camSel = el('select')
-    camSel.add(new Option('默认主相机', ''))
-    for (const c of project.cameras || []) camSel.add(new Option(c.name, c.id))
-    camSel.value = renderOpts.camera
-    camSel.onchange = () => { renderOpts.camera = camSel.value; render() }
-
-    const camActRow = el('div', '', 'edit-row')
-    const activeCamObj = (project.cameras || []).find(c => c.id === renderOpts.camera)
-    const jumpCamBtn = button('飞至该机位', () => {
-      if (!activeCamObj) return notify('请先在上方选择一个已保存机位。')
-      if (mode === 'plan') mode = 'real'
-      if (!scene) render()
-      const rmId = scene?.jumpToCamera(activeCamObj)
-      if (rmId) { room = rmId; notify(`已飞至渲染机位「${activeCamObj.name}」，可微调后重存。`) }
-      else notify('请先切至 3D 视图再预览机位。')
-    }, 'mini')
-    const renameCamBtn = button('重命名', () => {
-      if (!activeCamObj) return
-      const nextName = window.prompt('输入新的机位名称：', activeCamObj.name)
-      if (!nextName || !nextName.trim()) return
-      activeCamObj.name = nextName.trim().slice(0, 60)
-      notify(`已将机位重命名为「${activeCamObj.name}」。`)
-      render()
-    }, 'mini')
-    const delCamBtn = button('删除机位', () => {
-      if (!activeCamObj) return
-      project.cameras = (project.cameras || []).filter(c => c.id !== activeCamObj.id)
-      renderOpts.camera = project.cameras[0]?.id || ''
-      notify(`已删除机位「${activeCamObj.name}」（可按 Ctrl+Z 撤销）。`)
-      render()
-    }, 'mini')
-    jumpCamBtn.disabled = !activeCamObj
-    renameCamBtn.disabled = !activeCamObj
-    delCamBtn.disabled = !activeCamObj
-    camActRow.append(jumpCamBtn, renameCamBtn, delCamBtn)
-    const autoViews = button('生成本房间三个机位', () => {
-      const selected = getRoom(room)
-      if (!selected) return notify('请先进入要拍摄的房间。')
-      const cameras = project.cameras || []
-      const views = cameraSet(selected)
-      if (cameras.length + views.length > 64) return notify('机位数量将超过 64 个。')
-      for (const v of views) {
-        const id = v.id
-        let n=1
-        while (cameras.some(c=>c.id===v.id)) v.id = id+'_'+n++
-        cameras.push(v)
-      }
-      project.version=2
-      project.cameras=cameras
-      renderOpts.camera=views[0].id
-      scene?.jumpToCamera(views[0])
-      render()
-    },'muted full')
-
-    const pano = renderOpts.projection === 'panorama'
-    const projSel = el('select')
-    projSel.add(new Option('普通透视效果图', 'perspective'))
-    projSel.add(new Option('360° 全景（可在网页里环视）', 'panorama'))
-    projSel.value = renderOpts.projection
-    projSel.onchange = () => {
-      renderOpts.projection = projSel.value
-      if (projSel.value === 'panorama') {
-        renderOpts.engine = 'cycles'
-        renderOpts.resolution = '4096x2048'
-      } else if (!['960x540', '1280x720', '1920x1080', '3840x2160'].includes(renderOpts.resolution)) renderOpts.resolution = '1280x720'
-      render()
-    }
-
-    const engineSel = el('select')
-    engineSel.add(new Option('Cycles 光追（推荐）', 'cycles'))
-    engineSel.add(new Option('EEVEE 快速预览', 'eevee'))
-    engineSel.value = pano ? 'cycles' : renderOpts.engine
-    engineSel.disabled = pano
-    engineSel.onchange = () => { renderOpts.engine = engineSel.value }
-
-    const resSel = el('select')
-    const resChoices = pano
-      ? [['2048x1024', '2048×1024（快速草图）'], ['4096x2048', '4096×2048（推荐）'], ['6144x3072', '6144×3072（高清）'], ['7680x3840', '7680×3840（8K 终稿）']]
-      : [['960x540', '960×540（快速草图）'], ['1280x720', '1280×720（HD 高清）'], ['1920x1080', '1920×1080（Full HD）'], ['3840x2160', '3840×2160（4K 终稿）']]
-    for (const [val, label] of resChoices) resSel.add(new Option(label, val))
-    if (!resChoices.some(([v]) => v === renderOpts.resolution)) resSel.add(new Option(renderOpts.resolution, renderOpts.resolution))
-    resSel.value = renderOpts.resolution
-    resSel.onchange = () => { renderOpts.resolution = resSel.value }
-
-    const smpSel = el('select')
-    for (const s of [32, 64, 128, 256, 512]) smpSel.add(new Option(s + ' 采样', String(s)))
-    if (![32, 64, 128, 256, 512].includes(renderOpts.samples)) smpSel.add(new Option(renderOpts.samples + ' 采样', String(renderOpts.samples)))
-    smpSel.value = String(renderOpts.samples)
-    smpSel.onchange = () => { renderOpts.samples = Number(smpSel.value) }
-
-    const denoiseLabel = el('label', '', 'render-check')
-    const denoiseBox = el('input')
-    denoiseBox.type = 'checkbox'
-    denoiseBox.checked = renderOpts.denoise
-    denoiseBox.onchange = () => { renderOpts.denoise = denoiseBox.checked }
-    denoiseLabel.append(denoiseBox, document.createTextNode('开启 OpenImageDenoise AI 降噪'))
-
-    const running = renderJobs.some(j => j.status === 'queued' || j.status === 'running')
-    const submitBtn = button(running ? '渲染进行中…' : '开始渲染效果图', async () => {
-      const [width, height] = renderOpts.resolution.split('x').map(Number)
-      try {
-        const res = await fetch('/api/render/jobs', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            backend: renderOpts.backend,
-            camera: renderOpts.camera,
-            engine: renderOpts.engine,
-            samples: renderOpts.samples,
-            width,
-            height,
-            denoise: renderOpts.denoise,
-            projection: renderOpts.projection
-          })
-        })
-        const data = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(data.error || '提交渲染失败。')
-        notify('已提交渲染任务，正在实时更新进度…')
-        await refreshRenderState()
-      } catch (err) {
-        notify(err.message || '提交渲染任务失败。')
-      }
-    }, 'primary')
-    submitBtn.disabled = running || !activeBackend?.available
-
-    const captureCamBtn = button('把当前 3D 视角存为新渲染机位', async () => {
-      const cap = scene?.captureCamera()
-      if (!cap) return notify('请先切换到「3D 实景」并转到您想要的拍摄角度。')
-      project.version = 2
-      if (!project.cameras) project.cameras = []
-      const idx = project.cameras.length + 1
-      const camId = 'cam_custom_' + Date.now().toString(36).slice(-4)
-      const roomLabel = cap.room ? (getRoom(cap.room)?.name || '') : '全屋透视'
-      const newCam = {
-        id: camId,
-        name: `自定义视角 ${idx}${roomLabel ? ' · ' + roomLabel : ''}`,
-        position: cap.position,
-        target: cap.target,
-        fov: cap.fov
-      }
-      if (cap.room) newCam.room = cap.room
-      project.cameras.push(newCam)
-      renderOpts.camera = camId
-      const ok = await persistProject({ ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) })
-      if (ok) {
-        notify(`已将当前 3D 角度保存为「${newCam.name}」，点击下方「开始渲染效果图」即可按此角度出图！`)
-        render()
-      }
-    }, 'muted full')
-
-    form.append(
-      el('small', '渲染算力方案（可插拔）'), backendSel,
-      el('p', activeBackend?.reason || ''),
-      el('small', '相机机位（支持飞回预览/重命名/删除）'), camSel, camActRow, autoViews, captureCamBtn,
-      el('small', '画面类型'), projSel,
-      ...(pano ? [el('p', '全景从机位所在点向四周拍摄，保持水平朝向，只用 Cycles。完成后在画廊点「360° 查看」。')] : []),
-      el('small', '渲染引擎'), engineSel,
-      el('small', '输出分辨率'), resSel,
-      el('small', '采样数'), smpSel,
-      denoiseLabel,
-      submitBtn
-    )
-    panel.append(form)
-    renderCloudConfigSection(panel)
-    if(!readOnly) {drivePanel(panel);assetQaSection(panel, { state: qaState, scheme, getRoom, set: next => { qaState = next; if (tool === 'render') render() }, goRoom: id => { room = id; render() } });renderWalkCloud(panel);flowPanel(panel)}
-
-    // AI 照片级写实精修模块（以 Blender 3D 透视底图锁定 1:1 户型结构 + 风格参考图精修材质与光影）
-    panel.append(el('h3', 'AI 照片级写实精修（锁定 1:1 户型）'))
-    const aiBox = el('section', '', 'detail edit-form')
-    const styleSel = el('select')
-    for (const [k, label] of aiStylePresets) styleSel.add(new Option(label, k))
-    styleSel.value = aiEnhanceOpts.style
-    styleSel.onchange = () => { aiEnhanceOpts.style = styleSel.value }
-
-    const refInput = el('input')
-    refInput.type = 'file'
-    refInput.accept = '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp'
-    refInput.multiple = true
-    refInput.hidden = true
-    // 最多三张参考图，例如室内一张、外立面一张。上传后风格默认切换为“按参考图识别”。
-    refInput.onchange = async () => {
-      const files = [...(refInput.files || [])].slice(0, 3 - aiEnhanceOpts.referenceAssetFiles.length)
-      if (!files.length) { refInput.value = ''; return notify('参考图最多 3 张，请先清空再上传。') }
-      try {
-        for (const [i, f] of files.entries()) {
-          const safeName = 'styleref_' + Date.now().toString(36) + i + (f.name.match(/\.(?:png|jpe?g|webp)$/i)?.[0]?.toLowerCase() || '.jpg')
-          const res = await fetch('/api/assets', { method: 'POST', headers: { 'x-asset-name': safeName }, body: await f.arrayBuffer() })
-          const data = await res.json().catch(() => ({}))
-          if (!res.ok) throw new Error(data.error || '上传参考图失败。')
-          aiEnhanceOpts.referenceAssetFiles.push(data.file)
-        }
-        if (aiEnhanceOpts.style === 'italian-luxury') aiEnhanceOpts.style = 'from-reference'
-        notify('已载入 ' + aiEnhanceOpts.referenceAssetFiles.length + ' 张风格参考图。精修时会从参考图识别材质、配色与光线，只学风格不照搬布局。')
-        render()
-      } catch (err) {
-        notify(err.message || '上传参考图失败。')
-      }
-      refInput.value = ''
-    }
-    const promptIn = el('input')
-    promptIn.placeholder = '可选补充要求，如：黄昏暖光、古铜圆柱电梯、雪花石膏吊灯…'
-    promptIn.value = aiEnhanceOpts.customPrompt
-    promptIn.oninput = () => { aiEnhanceOpts.customPrompt = promptIn.value }
-
-    aiBox.append(
-      el('small', '写实风格预设'), styleSel,
-      refInput,
-      button(aiEnhanceOpts.referenceAssetFiles.length ? '添加风格参考图（已载入 ' + aiEnhanceOpts.referenceAssetFiles.length + '/3）' : '上传风格参考图（可选，最多 3 张，如实景照片或喜欢的效果图）', () => refInput.click(), 'muted full'),
-      ...aiEnhanceOpts.referenceAssetFiles.map((file, i) => {
-        const preview = el('img', '', 'ai-ref-preview')
-        preview.src = '/assets/' + encodeURIComponent(file)
-        preview.alt = '风格参考图 ' + (i + 1)
-        return preview
-      }),
-      ...(aiEnhanceOpts.referenceAssetFiles.length ? [button('清空参考图', () => { aiEnhanceOpts.referenceAssetFiles = []; render() }, 'muted full')] : []),
-      el('small', '补充风格描述（可选）'), promptIn,
-      el('p', '原理：用下方 Blender 渲染出的精确 3D 透视图锁定墙体/门窗/比例，再用 Gemini 图像模型精修出照片级材质与灯光。')
-    )
-    panel.append(aiBox)
+    panel.append(subTabs)
 
     async function runAiEnhance(job) {
       if (aiBusy) return
       aiBusy = true
+      renderSubTab = 'gallery'
       notify('正在以 3D 渲染底图锁定户型结构并生成照片级实景图（约 15–30 秒）…', true)
       render()
       try {
@@ -1383,6 +1078,266 @@ function start({ project: initial, source, readOnly, revision }) {
         aiBusy = false
         render()
       }
+    }
+
+    if (renderSubTab === 'cloud') {
+      renderCloudConfigSection(panel, {
+        cloudConfig,
+        renderOpts,
+        setCloudState: (cfg, backs) => {
+          cloudConfig = cfg
+          if (backs) renderBackends = backs
+        },
+        notify,
+        render
+      })
+      if (!readOnly) {
+        drivePanel(panel)
+        assetQaSection(panel, { state: qaState, scheme, getRoom, set: next => { qaState = next; if (tool === 'render') render() }, goRoom: id => { room = id; render() } })
+        renderWalkCloud(panel)
+        flowPanel(panel)
+      } else {
+        panel.append(el('p', '只读示例模式下不开放云端烘焙、Drive 与 Flow 写入。'))
+      }
+      return
+    }
+
+    if (renderSubTab === 'render') {
+      panel.append(el('h3', '算力后端与画质'))
+      const form = el('section', '', 'detail edit-form')
+
+      const backendSel = el('select')
+      backendSel.setAttribute('aria-label', '渲染算力后端')
+      const backends = renderBackends.length
+        ? renderBackends
+        : [{ id: 'local-metal', name: '本机 Metal GPU (Blender)', available: true, reason: renderStateLoaded ? '已就绪（本地默认后端）' : '检测中…' }]
+      for (const b of backends) {
+        backendSel.add(new Option(b.name + (b.available ? '' : '（未就绪）'), b.id))
+      }
+      if (backends.some(b => b.id === renderOpts.backend)) backendSel.value = renderOpts.backend
+      else renderOpts.backend = backends[0].id
+      backendSel.onchange = () => { renderOpts.backend = backendSel.value; render() }
+      const activeBackend = backends.find(b => b.id === renderOpts.backend)
+
+      const camSel = el('select')
+      camSel.add(new Option('默认主相机', ''))
+      for (const c of project.cameras || []) camSel.add(new Option(c.name, c.id))
+      camSel.value = renderOpts.camera
+      camSel.onchange = () => { renderOpts.camera = camSel.value; render() }
+
+      const camActRow = el('div', '', 'edit-row')
+      const activeCamObj = (project.cameras || []).find(c => c.id === renderOpts.camera)
+      const jumpCamBtn = button('飞至该机位', () => {
+        if (!activeCamObj) return notify('请先在上方选择一个已保存机位。')
+        if (mode === 'plan') mode = 'real'
+        if (!scene) render()
+        const rmId = scene?.jumpToCamera(activeCamObj)
+        if (rmId) { room = rmId; notify(`已飞至渲染机位「${activeCamObj.name}」，可微调后重存。`) }
+        else notify('请先切至 3D 视图再预览机位。')
+      }, 'mini')
+      const renameCamBtn = button('重命名', () => {
+        if (!activeCamObj) return
+        const nextName = window.prompt('输入新的机位名称：', activeCamObj.name)
+        if (!nextName || !nextName.trim()) return
+        activeCamObj.name = nextName.trim().slice(0, 60)
+        notify(`已将机位重命名为「${activeCamObj.name}」。`)
+        render()
+      }, 'mini')
+      const delCamBtn = button('删除机位', () => {
+        if (!activeCamObj) return
+        project.cameras = (project.cameras || []).filter(c => c.id !== activeCamObj.id)
+        renderOpts.camera = project.cameras[0]?.id || ''
+        notify(`已删除机位「${activeCamObj.name}」（可按 Ctrl+Z 撤销）。`)
+        render()
+      }, 'mini')
+      jumpCamBtn.disabled = !activeCamObj
+      renameCamBtn.disabled = !activeCamObj
+      delCamBtn.disabled = !activeCamObj
+      camActRow.append(jumpCamBtn, renameCamBtn, delCamBtn)
+      const autoViews = button('生成本房间三个机位', () => {
+        const selected = getRoom(room)
+        if (!selected) return notify('请先进入要拍摄的房间。')
+        const cameras = project.cameras || []
+        const views = cameraSet(selected)
+        if (cameras.length + views.length > 64) return notify('机位数量将超过 64 个。')
+        for (const v of views) {
+          const id = v.id
+          let n=1
+          while (cameras.some(c=>c.id===v.id)) v.id = id+'_'+n++
+          cameras.push(v)
+        }
+        project.version=2
+        project.cameras=cameras
+        renderOpts.camera=views[0].id
+        scene?.jumpToCamera(views[0])
+        render()
+      },'muted full')
+
+      const pano = renderOpts.projection === 'panorama'
+      const projSel = el('select')
+      projSel.add(new Option('普通透视效果图', 'perspective'))
+      projSel.add(new Option('360° 全景（可在网页里环视）', 'panorama'))
+      projSel.value = renderOpts.projection
+      projSel.onchange = () => {
+        renderOpts.projection = projSel.value
+        if (projSel.value === 'panorama') {
+          renderOpts.engine = 'cycles'
+          renderOpts.resolution = '4096x2048'
+        } else if (!['960x540', '1280x720', '1920x1080', '3840x2160'].includes(renderOpts.resolution)) renderOpts.resolution = '1280x720'
+        render()
+      }
+
+      const engineSel = el('select')
+      engineSel.add(new Option('Cycles 光追（推荐）', 'cycles'))
+      engineSel.add(new Option('EEVEE 快速预览', 'eevee'))
+      engineSel.value = pano ? 'cycles' : renderOpts.engine
+      engineSel.disabled = pano
+      engineSel.onchange = () => { renderOpts.engine = engineSel.value }
+
+      const resSel = el('select')
+      const resChoices = pano
+        ? [['2048x1024', '2048×1024（快速草图）'], ['4096x2048', '4096×2048（推荐）'], ['6144x3072', '6144×3072（高清）'], ['7680x3840', '7680×3840（8K 终稿）']]
+        : [['960x540', '960×540（快速草图）'], ['1280x720', '1280×720（HD 高清）'], ['1920x1080', '1920×1080（Full HD）'], ['3840x2160', '3840×2160（4K 终稿）']]
+      for (const [val, label] of resChoices) resSel.add(new Option(label, val))
+      if (!resChoices.some(([v]) => v === renderOpts.resolution)) resSel.add(new Option(renderOpts.resolution, renderOpts.resolution))
+      resSel.value = renderOpts.resolution
+      resSel.onchange = () => { renderOpts.resolution = resSel.value }
+
+      const smpSel = el('select')
+      for (const s of [32, 64, 128, 256, 512]) smpSel.add(new Option(s + ' 采样', String(s)))
+      if (![32, 64, 128, 256, 512].includes(renderOpts.samples)) smpSel.add(new Option(renderOpts.samples + ' 采样', String(renderOpts.samples)))
+      smpSel.value = String(renderOpts.samples)
+      smpSel.onchange = () => { renderOpts.samples = Number(smpSel.value) }
+
+      const denoiseLabel = el('label', '', 'render-check')
+      const denoiseBox = el('input')
+      denoiseBox.type = 'checkbox'
+      denoiseBox.checked = renderOpts.denoise
+      denoiseBox.onchange = () => { renderOpts.denoise = denoiseBox.checked }
+      denoiseLabel.append(denoiseBox, document.createTextNode('开启 OpenImageDenoise AI 降噪'))
+
+      const running = renderJobs.some(j => j.status === 'queued' || j.status === 'running')
+      const submitBtn = button(running ? '渲染进行中…' : '开始渲染效果图', async () => {
+        const [width, height] = renderOpts.resolution.split('x').map(Number)
+        try {
+          const res = await fetch('/api/render/jobs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              backend: renderOpts.backend,
+              camera: renderOpts.camera,
+              engine: renderOpts.engine,
+              samples: renderOpts.samples,
+              width,
+              height,
+              denoise: renderOpts.denoise,
+              projection: renderOpts.projection
+            })
+          })
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok) throw new Error(data.error || '提交渲染失败。')
+          renderSubTab = 'gallery'
+          notify('已提交渲染任务，正在实时更新进度…')
+          await refreshRenderState()
+        } catch (err) {
+          notify(err.message || '提交渲染任务失败。')
+        }
+      }, 'primary')
+      submitBtn.disabled = running || !activeBackend?.available
+
+      const captureCamBtn = button('把当前 3D 视角存为新渲染机位', async () => {
+        const cap = scene?.captureCamera()
+        if (!cap) return notify('请先切换到「3D 实景」并转到您想要的拍摄角度。')
+        project.version = 2
+        if (!project.cameras) project.cameras = []
+        const idx = project.cameras.length + 1
+        const camId = 'cam_custom_' + Date.now().toString(36).slice(-4)
+        const roomLabel = cap.room ? (getRoom(cap.room)?.name || '') : '全屋透视'
+        const newCam = {
+          id: camId,
+          name: `自定义视角 ${idx}${roomLabel ? ' · ' + roomLabel : ''}`,
+          position: cap.position,
+          target: cap.target,
+          fov: cap.fov
+        }
+        if (cap.room) newCam.room = cap.room
+        project.cameras.push(newCam)
+        renderOpts.camera = camId
+        const ok = await persistProject({ ...project, rooms: project.rooms.map(r => ({ ...r, finishes: plans[scheme][r.id] || r.finishes })) })
+        if (ok) {
+          notify(`已将当前 3D 角度保存为「${newCam.name}」，点击下方「开始渲染效果图」即可按此角度出图！`)
+          render()
+        }
+      }, 'muted full')
+
+      form.append(
+        el('small', '渲染算力方案（可插拔）'), backendSel,
+        el('p', activeBackend?.reason || ''),
+        el('small', '相机机位（支持飞回预览/重命名/删除）'), camSel, camActRow, autoViews, captureCamBtn,
+        el('small', '画面类型'), projSel,
+        ...(pano ? [el('p', '全景从机位所在点向四周拍摄，保持水平朝向，只用 Cycles。完成后在画廊点「360° 查看」。')] : []),
+        el('small', '渲染引擎'), engineSel,
+        el('small', '输出分辨率'), resSel,
+        el('small', '采样数'), smpSel,
+        denoiseLabel,
+        submitBtn
+      )
+      panel.append(form)
+
+      // AI 照片级写实精修模块（以 Blender 3D 透视底图锁定 1:1 户型结构 + 风格参考图精修材质与光影）
+      panel.append(el('h3', 'AI 照片级写实精修（锁定 1:1 户型）'))
+      const aiBox = el('section', '', 'detail edit-form')
+      const styleSel = el('select')
+      for (const [k, label] of aiStylePresets) styleSel.add(new Option(label, k))
+      styleSel.value = aiEnhanceOpts.style
+      styleSel.onchange = () => { aiEnhanceOpts.style = styleSel.value }
+
+      const refInput = el('input')
+      refInput.type = 'file'
+      refInput.accept = '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp'
+      refInput.multiple = true
+      refInput.hidden = true
+      // 最多三张参考图，例如室内一张、外立面一张。上传后风格默认切换为“按参考图识别”。
+      refInput.onchange = async () => {
+        const files = [...(refInput.files || [])].slice(0, 3 - aiEnhanceOpts.referenceAssetFiles.length)
+        if (!files.length) { refInput.value = ''; return notify('参考图最多 3 张，请先清空再上传。') }
+        try {
+          for (const [i, f] of files.entries()) {
+            const safeName = 'styleref_' + Date.now().toString(36) + i + (f.name.match(/\.(?:png|jpe?g|webp)$/i)?.[0]?.toLowerCase() || '.jpg')
+            const res = await fetch('/api/assets', { method: 'POST', headers: { 'x-asset-name': safeName }, body: await f.arrayBuffer() })
+            const data = await res.json().catch(() => ({}))
+            if (!res.ok) throw new Error(data.error || '上传参考图失败。')
+            aiEnhanceOpts.referenceAssetFiles.push(data.file)
+          }
+          if (aiEnhanceOpts.style === 'italian-luxury') aiEnhanceOpts.style = 'from-reference'
+          notify('已载入 ' + aiEnhanceOpts.referenceAssetFiles.length + ' 张风格参考图。精修时会从参考图识别材质、配色与光线，只学风格不照搬布局。')
+          render()
+        } catch (err) {
+          notify(err.message || '上传参考图失败。')
+        }
+        refInput.value = ''
+      }
+      const promptIn = el('input')
+      promptIn.placeholder = '可选补充要求，如：黄昏暖光、古铜圆柱电梯、雪花石膏吊灯…'
+      promptIn.value = aiEnhanceOpts.customPrompt
+      promptIn.oninput = () => { aiEnhanceOpts.customPrompt = promptIn.value }
+
+      aiBox.append(
+        el('small', '写实风格预设'), styleSel,
+        refInput,
+        button(aiEnhanceOpts.referenceAssetFiles.length ? '添加风格参考图（已载入 ' + aiEnhanceOpts.referenceAssetFiles.length + '/3）' : '上传风格参考图（可选，最多 3 张，如实景照片或喜欢的效果图）', () => refInput.click(), 'muted full'),
+        ...aiEnhanceOpts.referenceAssetFiles.map((file, i) => {
+          const preview = el('img', '', 'ai-ref-preview')
+          preview.src = '/assets/' + encodeURIComponent(file)
+          preview.alt = '风格参考图 ' + (i + 1)
+          return preview
+        }),
+        ...(aiEnhanceOpts.referenceAssetFiles.length ? [button('清空参考图', () => { aiEnhanceOpts.referenceAssetFiles = []; render() }, 'muted full')] : []),
+        el('small', '补充风格描述（可选）'), promptIn,
+        el('p', '原理：用画廊中 Blender 渲染出的精确 3D 透视图锁定墙体/门窗/比例，再用 Gemini 图像模型精修出照片级材质与灯光。')
+      )
+      panel.append(aiBox)
+      return
     }
 
     panel.append(el('h3', '任务队列与效果图画廊（' + renderJobs.length + '）'))
@@ -3177,13 +3132,6 @@ function start({ project: initial, source, readOnly, revision }) {
     const comparison = estimate(other)
     panel.append(el('h3', `方案 ${scheme} · 碰撞/风险 ${criticalIssues.length} · 待补资料 ${infoIssues.length}`))
     const change = applyAndSave
-    for(const it of project.items||[]) if(it.cabinet) panel.append(button('3D 开合 · '+it.name,()=>{
-      mode='real'
-      room=it.room
-      level=roomLevel(getRoom(room))
-      render()
-      scene?.toggleCabinet(it.id,true)
-    },'full'))
     panel.append(button('连续通行复核',()=>routeDialog(project,room,change,downloadText),'primary full'))
     const toolGrid = el('div', '', 'review-grid')
     toolGrid.append(
@@ -3200,6 +3148,23 @@ function start({ project: initial, source, readOnly, revision }) {
           ...infoIssues.map(i=>[scheme,'待补资料',getRoom(i.room)?.name || '',i.text])]),'text/csv'))
     )
     panel.append(toolGrid)
+    const cabItems = (project.items || []).filter(it => it.cabinet)
+    if (cabItems.length) {
+      const cabBox = el('details', '', 'review-group review-cabinets')
+      cabBox.append(el('summary', `3D 柜门开合测试（${cabItems.length} 件，点此展开）`))
+      const cabGrid = el('div', '', 'review-grid')
+      for (const it of cabItems) {
+        cabGrid.append(button(it.name, () => {
+          mode = 'real'
+          room = it.room
+          level = roomLevel(getRoom(room))
+          render()
+          scene?.toggleCabinet(it.id, true)
+        }))
+      }
+      cabBox.append(cabGrid)
+      panel.append(cabBox)
+    }
     const gap = el('select')
     for (const n of [0.6,0.8,0.9,1,1.2]) gap.add(new Option('门前预留 ' + n*1000 + ' mm', String(n)))
     gap.value = String(clearance)
@@ -3599,6 +3564,13 @@ function start({ project: initial, source, readOnly, revision }) {
     pressed($('#blender'), tool === 'blender')
     pressed($('#photo'), tool === 'photo')
     pressed($('#render'), tool === 'render')
+    const moreToolLabels = { calibrate: '校尺', lines: '水电', cad: '施工图', blender: 'Blender', render: '渲染' }
+    const moreBtn = $('#tools-more-btn')
+    if (moreBtn) {
+      const activeMore = moreToolLabels[tool]
+      moreBtn.textContent = activeMore ? `更多·${activeMore} ▾` : '更多 ▾'
+      pressed(moreBtn, Boolean(activeMore))
+    }
     for (const b of all('[data-mode]')) pressed(b, b.dataset.mode === mode)
     for (const b of all('[data-light]')) pressed(b, b.dataset.light === lighting)
     const kRange = $('#kelvin-range'), kVal = $('#kelvin-val')
@@ -3760,6 +3732,25 @@ function start({ project: initial, source, readOnly, revision }) {
   $('#photo').hidden = readOnly
   $('#photo').onclick = () => show('photo')
   $('#render').onclick = () => show('render')
+  const moreBtnEl = $('#tools-more-btn'), moreMenuEl = $('#tools-more-menu')
+  const closeMoreMenu = () => {
+    if (!moreMenuEl || moreMenuEl.hidden) return
+    moreMenuEl.hidden = true
+    moreBtnEl?.setAttribute('aria-expanded', 'false')
+  }
+  if (moreBtnEl && moreMenuEl) {
+    moreBtnEl.onclick = e => {
+      e.stopPropagation()
+      const nextOpen = moreMenuEl.hidden
+      moreMenuEl.hidden = !nextOpen
+      moreBtnEl.setAttribute('aria-expanded', String(nextOpen))
+    }
+    moreMenuEl.addEventListener('click', () => closeMoreMenu())
+    document.addEventListener('click', e => {
+      if (!moreMenuEl.hidden && !e.target.closest('.tools-more')) closeMoreMenu()
+    })
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMoreMenu() })
+  }
   $('#close').onclick = () => show('')
   $('#undo-btn').onclick = undoAction
   $('#redo-btn').onclick = redoAction

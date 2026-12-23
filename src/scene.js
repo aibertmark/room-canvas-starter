@@ -1514,12 +1514,14 @@ export function createScene(host, project, {
       }
     }
     if (active === next && next) {
-      let view = cameraSet(next.data)[0]
-      const cabinet=(itemsByRoom.get(next.data.id)||[]).find(i=>i.cabinet)
-      if(cabinet) view=cabinetView(next.data,cabinet)||view
+      const savedCam = (project.cameras || []).find(c =>
+        c.room === next.data.id && Array.isArray(c.position) && Array.isArray(c.target) &&
+        pointInPolygon(c.position[0], c.position[2], roomContours.get(next.data.id) || [])
+      )
+      const view = savedCam || cameraSet(next.data)[0]
       const [x,y,z] = view.position
       const [tx,ty,tz] = view.target
-      const field = THREE.MathUtils.degToRad(view.fov)
+      const field = THREE.MathUtils.degToRad(view.fov || 55)
       Object.assign(interior, { yaw: Math.atan2(x-tx,z-tz), tilt: Math.atan2(y-ty,Math.hypot(x-tx,z-tz)),
         zoom: idealField(next)/field, eyeX:x, eyeY:y, eyeZ:z, field })
     }
